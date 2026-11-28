@@ -50,6 +50,65 @@ class SetupConfigurationTests(unittest.TestCase):
             self.assertEqual(config.read_bytes(), original)
             self.assertFalse((root / "gallery-dl-backend/.venv").exists())
 
+    @unittest.skipUnless((3, 11) <= sys.version_info < (3, 15), "custom Python profile")
+    def test_legacy_executor_setup_is_optional(self) -> None:
+        for mode, flags, has_source, expect_git, expect_pip, success in (
+            ("default without source", [], False, False, False, True),
+            ("skip submodule without source", ["--skip-submodule"], False, False, False, True),
+            ("explicit without source", ["--with-executor-deps", "--skip-submodule"], False, False, False, False),
+            ("explicit fetch", ["--with-executor-deps"], False, True, True, True),
+            ("default with source", [], True, False, True, True),
+            ("skip deps with source", ["--skip-executor-deps"], True, False, False, True),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                scripts = root / "scripts"
+                scripts.mkdir()
+                backend = root / "gallery-dl-backend"
+                backend.mkdir()
+                (root / "backend").mkdir()
+                installer = scripts / "setup-linux.sh"
+                shutil.copy(ROOT / "scripts/setup-linux.sh", installer)
+                shutil.copyfile(ROOT / "gallery-dl-backend/config.example.json", backend / "config.example.json")
+                (scripts / "go").symlink_to("/bin/true")
+                git = scripts / "git"
+                git.write_text(
+                    '#!/usr/bin/env bash\nset -eu\n: > "$GIT_LOG"\n'
+                    'mkdir -p "$2/gallery-dl-codeberg/gallery_dl"\n'
+                    ': > "$2/gallery-dl-codeberg/gallery_dl/__init__.py"\n',
+                    encoding="utf-8",
+                )
+                git.chmod(0o700)
+                (scripts / "pip.py").write_text(
+                    'import os, sys\nfrom pathlib import Path\n'
+                    'Path(os.environ["PIP_LOG"]).write_text(sys.argv[-1], encoding="utf-8")\n',
+                    encoding="utf-8",
+                )
+                if has_source:
+                    gallery = root / "gallery-dl-codeberg/gallery_dl"
+                    gallery.mkdir(parents=True)
+                    (gallery / "__init__.py").touch()
+
+                git_log, pip_log = root / "git.log", root / "pip.log"
+                result = subprocess.run(
+                    [installer, "--python", sys.executable, "--skip-mihomo", "--skip-dedup-deps", *flags],
+                    env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}", "PYTHONPATH": str(scripts),
+                         "GIT_LOG": str(git_log), "PIP_LOG": str(pip_log)},
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
+                self.assertEqual(git_log.exists(), expect_git)
+                self.assertEqual(pip_log.exists(), expect_pip)
+                if expect_pip:
+                    self.assertEqual(pip_log.read_text(encoding="utf-8"),
+                                     str(root / "desktop/release/requirements-executors.txt"))
+                if success:
+                    self.assertTrue((backend / "config.json").is_file())
+                    # The service smoke still uses this interpreter for its stdlib probes.
+                    self.assertTrue(os.access(backend / ".venv/bin/python", os.X_OK))
+                else:
+                    self.assertIn("--with-executor-deps 需要完整的 gallery-dl 源码", result.stderr)
+
     def test_fresh_install_allows_manual_proxy_start_without_auto_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             backend = Path(tmp)

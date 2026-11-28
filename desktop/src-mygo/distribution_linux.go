@@ -49,10 +49,10 @@ func isFile(path string) bool {
 func packagedSpec(resourceDir string, paths applicationPaths, origin string, getenv func(string) string) (launchSpec, error) {
 	backendRoot := packagedBackendRoot(resourceDir)
 	appRoot := filepath.Join(backendRoot, "app")
+	// Dedup and tagging still require the bundled Python runtime.
 	python := filepath.Join(backendRoot, "runtime", "python", "bin", "python3.13")
 	for _, path := range []string{
-		python, filepath.Join(backendRoot, "bin", "ldos-backend"), filepath.Join(appRoot, "executors", "ldos_gallery", "worker_entry.py"),
-		filepath.Join(appRoot, "gallery-dl-codeberg", "gallery_dl", "__init__.py"),
+		python, filepath.Join(backendRoot, "bin", "ldos-backend"),
 		filepath.Join(appRoot, "dedup_review_worker.py"), filepath.Join(appRoot, "dedup_core.py"),
 		filepath.Join(backendRoot, "release-manifest.json"),
 	} {

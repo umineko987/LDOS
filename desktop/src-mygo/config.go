@@ -118,7 +118,7 @@ type launchSpec struct {
 }
 
 func specFromPaths(executable, backendDir, executorsDir, configPath, origin string, environment map[string]string, getenv func(string) string) (launchSpec, error) {
-	for _, path := range []string{executable, filepath.Join(executorsDir, "ldos_gallery", "worker_entry.py"), configPath} {
+	for _, path := range []string{executable, configPath} {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || (path == executable && info.Mode().Perm()&0111 == 0) {
 			return launchSpec{}, errors.New("missing backend resource")
@@ -136,6 +136,10 @@ func specFromPaths(executable, backendDir, executorsDir, configPath, origin stri
 	ep, err := endpointFromConfig(data, getenv)
 	if err != nil {
 		return launchSpec{}, err
+	}
+	// Without a local legacy worker, leave executor discovery to the backend.
+	if !isFile(filepath.Join(executorsDir, "ldos_gallery", "worker_entry.py")) {
+		executorsDir = ""
 	}
 	return launchSpec{executable, backendDir, executorsDir, configPath, origin, ep, environment}, nil
 }
@@ -180,7 +184,10 @@ func developmentSpec(projectDir, origin string, getenv func(string) string) (lau
 }
 
 func (s launchSpec) command() *exec.Cmd {
-	cmd := exec.Command(s.executable, "--config", s.configPath, "--executors-dir", s.executorsDir)
+	cmd := exec.Command(s.executable, "--config", s.configPath)
+	if s.executorsDir != "" {
+		cmd.Args = append(cmd.Args, "--executors-dir", s.executorsDir)
+	}
 	cmd.Dir = s.backendDir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	// AppImage Python variables must not override the controlled runtime.

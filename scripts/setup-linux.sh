@@ -16,7 +16,7 @@ skip_models=1
 tagger_torch=0
 skip_mihomo=0
 skip_submodule=0
-skip_backend_deps=0
+executor_deps=auto
 skip_dedup_deps=0
 
 usage() {
@@ -31,8 +31,10 @@ usage() {
   --skip-models           不下载权重（默认）
   --tagger-torch          安装 CPU 版 Canary/PixAI 附加依赖
   --skip-mihomo           跳过 Mihomo 安装
-  --skip-submodule        跳过 git submodule 初始化
-  --skip-executor-deps    跳过 gallery-dl 执行器依赖安装（venv 仍会检查/创建）
+  --with-executor-deps    安装可选 gallery-dl 执行器依赖（仅用于旧版手动目标兼容）
+                          默认仅在已有 gallery-dl 源码时安装，不下载源码
+  --skip-submodule        与 --with-executor-deps 一起使用时，仅使用已有 gallery-dl 源码
+  --skip-executor-deps    不安装可选执行器依赖（venv 仍会检查/创建）
   --skip-dedup-deps       跳过去重依赖安装（venv 仍会检查/创建）
   -h, --help              显示帮助
 EOF
@@ -98,7 +100,8 @@ while [[ $# -gt 0 ]]; do
         --tagger-torch) tagger_torch=1; shift ;;
         --skip-mihomo) skip_mihomo=1; shift ;;
         --skip-submodule) skip_submodule=1; shift ;;
-        --skip-executor-deps|--skip-backend-deps) skip_backend_deps=1; shift ;;
+        --with-executor-deps) executor_deps=required; shift ;;
+        --skip-executor-deps|--skip-backend-deps) executor_deps=skip; shift ;;
         --skip-dedup-deps) skip_dedup_deps=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf '错误：未知选项：%s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -122,7 +125,7 @@ case "$(uname -m)" in
         ;;
 esac
 
-for command_name in go git gzip chmod mkdir cp find; do
+for command_name in go gzip chmod mkdir cp find; do
     command -v "$command_name" >/dev/null 2>&1 || fail_missing "$command_name"
 done
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
@@ -172,15 +175,20 @@ done
 printf 'LDOS Linux 安装：device=%s，Python=%s，下载代理=%s\n' \
     "$device" "$python_version" "$(proxy_description)"
 
-if [[ $skip_submodule -eq 0 ]]; then
-    git -C "$root_dir" submodule update --init --recursive || stage_failed "submodule 初始化"
-else
-    printf '跳过 submodule 初始化。\n'
+gallery_source="$root_dir/gallery-dl-codeberg/gallery_dl/__init__.py"
+if [[ "$executor_deps" == required ]]; then
+    if [[ $skip_submodule -eq 0 ]]; then
+        command -v git >/dev/null 2>&1 || fail_missing git
+        git -C "$root_dir" submodule update --init --recursive -- gallery-dl-codeberg || stage_failed "可选 gallery-dl submodule 初始化"
+    fi
+    if [[ ! -f "$gallery_source" ]]; then
+        printf '错误：--with-executor-deps 需要完整的 gallery-dl 源码；请补全源码或移除 --skip-submodule 后重试。\n' >&2
+        exit 1
+    fi
+elif [[ "$executor_deps" == auto && ! -f "$gallery_source" ]]; then
+    printf '未找到 gallery-dl 源码；如需手动目标兼容，请使用 --with-executor-deps。\n'
+    executor_deps=skip
 fi
-[[ -f "$root_dir/gallery-dl-codeberg/gallery_dl/__init__.py" ]] || {
-    printf '错误：gallery-dl submodule 不完整；请移除 --skip-submodule 后重试。\n' >&2
-    exit 1
-}
 
 printf '构建 Go 业务后端（推荐 Go 1.27.3）。\n'
 mkdir -p "$root_dir/backend/build"
@@ -198,12 +206,12 @@ done
 backend_python="$backend_venv/bin/python"
 dedup_python="$dedup_venv/bin/python"
 
-if [[ $skip_backend_deps -eq 0 ]]; then
+if [[ "$executor_deps" != skip ]]; then
     "$backend_python" -m pip install --disable-pip-version-check --no-input \
         --require-hashes --only-binary=:all: \
         -r "$root_dir/desktop/release/requirements-executors.txt" || stage_failed "gallery-dl 执行器锁定依赖安装"
 else
-    printf '跳过gallery-dl 执行器依赖安装。\n'
+    printf '跳过可选 gallery-dl 执行器依赖安装。\n'
 fi
 
 if [[ $skip_dedup_deps -eq 0 ]]; then

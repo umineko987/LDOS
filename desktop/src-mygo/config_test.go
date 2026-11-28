@@ -67,7 +67,6 @@ func TestProductionSourceModeIsExplicitAndKeepsEmbeddedOrigin(t *testing.T) {
 	root := t.TempDir()
 	backend := filepath.Join(root, "gallery-dl-backend")
 	fixtureFile(t, filepath.Join(root, "backend/build/ldos-backend"), "#!/bin/sh\nexit 0\n", 0700)
-	fixtureFile(t, filepath.Join(root, "backend/executors/ldos_gallery/worker_entry.py"), "", 0600)
 	fixtureFile(t, filepath.Join(backend, "config.json"), `{}`, 0600)
 	config := filepath.Join(root, "isolated.json")
 	fixtureFile(t, config, `{}`, 0600)
@@ -81,6 +80,9 @@ func TestProductionSourceModeIsExplicitAndKeepsEmbeddedOrigin(t *testing.T) {
 	}
 	if spec.desktopOrigin != "mygo://localhost" || spec.configPath != config {
 		t.Fatal(spec)
+	}
+	if args := spec.command().Args; !reflect.DeepEqual(args, []string{spec.executable, "--config", config}) {
+		t.Fatalf("source launch without a legacy executor: %v", args)
 	}
 }
 
@@ -155,6 +157,10 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	executors := filepath.Join(backendRoot, "app/executors")
+	if args := spec.command().Args; !reflect.DeepEqual(args, []string{spec.executable, "--config", spec.configPath, "--executors-dir", executors}) {
+		t.Fatalf("packaged launch with a legacy executor: %v", args)
+	}
 	configPath := filepath.Join(paths.config, "backend.json")
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -192,6 +198,12 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	data, _ = os.ReadFile(configPath)
 	if string(data) != original {
 		t.Fatal("rewrote existing user config")
+	}
+	if err := os.Remove(filepath.Join(backendRoot, "runtime/python/bin/python3.13")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := packagedSpec(resourceDir, paths, "mygo://localhost", noEnv); err == nil {
+		t.Fatal("accepted missing bundled Python runtime for dedup and tagging")
 	}
 }
 

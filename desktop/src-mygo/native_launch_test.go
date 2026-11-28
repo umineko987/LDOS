@@ -23,7 +23,7 @@ func TestNativeBackendHelper(t *testing.T) {
 	for len(args) > 0 && args[0] != "--" {
 		args = args[1:]
 	}
-	if len(args) != 5 || args[1] != "--config" || args[3] != "--executors-dir" {
+	if len(args) != 3 || args[1] != "--config" {
 		os.Exit(2)
 	}
 	data, err := os.ReadFile(args[2])
@@ -61,7 +61,7 @@ func TestPackagedNativeProcessContract(t *testing.T) {
 	resource := filepath.Join(root, "resources")
 	backend := filepath.Join(resource, "backend")
 	paths := applicationPaths{config: filepath.Join(root, "config"), data: filepath.Join(root, "data"), cache: filepath.Join(root, "cache")}
-	for _, relative := range []string{"runtime/python/bin/python3.13", "app/executors/ldos_gallery/worker_entry.py", "app/gallery-dl-codeberg/gallery_dl/__init__.py", "app/dedup_review_worker.py", "app/dedup_core.py", "release-manifest.json"} {
+	for _, relative := range []string{"runtime/python/bin/python3.13", "app/dedup_review_worker.py", "app/dedup_core.py", "release-manifest.json"} {
 		fixtureFile(t, filepath.Join(backend, relative), "", 0700)
 	}
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
@@ -96,7 +96,7 @@ func TestPackagedNativeProcessContract(t *testing.T) {
 	if err := json.Unmarshal(payload, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"args": []any{"--config", config, "--executors-dir", filepath.Join(backend, "app/executors")}, "parent": "1", "origin": "mygo://localhost", "python": filepath.Join(backend, "runtime/python/bin/python3.13"), "resource": backend, "data": paths.data}
+	want := map[string]any{"args": []any{"--config", config}, "parent": "1", "origin": "mygo://localhost", "python": filepath.Join(backend, "runtime/python/bin/python3.13"), "resource": backend, "data": paths.data}
 	if !reflect.DeepEqual(snapshot, want) {
 		t.Fatalf("launch contract: got %#v, want %#v", snapshot, want)
 	}
