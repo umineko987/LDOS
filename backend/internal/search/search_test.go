@@ -137,6 +137,38 @@ func TestImplicitArtistDiscoveryAndSourceOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestExhentaiArtistSearchScopesOnlyEHQueries(t *testing.T) {
+	observed := make(chan discovery.Request, 4)
+	s := fixtureService(t, fakeEngine{
+		artists: func(context.Context, discovery.Request) (map[string]any, error) {
+			return map[string]any{"authors": []map[string]any{{"id": 1, "name": "artist name", "display_name": "Artist Name", "other_names": []string{"Alias Name"}}}}, nil
+		},
+		search: func(_ context.Context, request discovery.Request) (map[string]any, error) {
+			observed <- request
+			return emptyResult(), nil
+		},
+	})
+	_, err := s.Perform(context.Background(), request(t, `{"keyword":"Artist Name","sites":["exhentai","pawchive"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for range 4 {
+		call := <-observed
+		got[call.Site+":"+*call.Keyword]++
+	}
+	want := map[string]int{
+		`exhentai:artist:"Artist Name$"`: 1,
+		`exhentai:artist:"Alias Name$"`:  1,
+		"pawchive:Artist Name":           1,
+		"pawchive:Alias Name":            1,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("search queries = %#v, want %#v", got, want)
+	}
+}
+
 func TestUpstreamFailureIsPartialForAccounts(t *testing.T) {
 	s := fixtureService(t, fakeEngine{search: func(context.Context, discovery.Request) (map[string]any, error) {
 		return nil, &discovery.Error{Code: "encrypted_dns_unavailable", Message: "upstream unavailable"}
@@ -167,9 +199,9 @@ func TestPrimaryRunsBeforeAliasDirectoryAndSharesLookup(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}, search: func(_ context.Context, r discovery.Request) (map[string]any, error) {
-		if *r.Keyword == "fixture" {
+		if (r.Site == "exhentai" && *r.Keyword == `artist:"fixture$"`) || (r.Site == "pawchive" && *r.Keyword == "fixture") {
 			once.Do(func() { close(started) })
-		} else if *r.Keyword == "alias" {
+		} else if (r.Site == "exhentai" && *r.Keyword == `artist:"alias$"`) || (r.Site == "pawchive" && *r.Keyword == "alias") {
 			aliasCalls.Add(1)
 		}
 		result := emptyResult()

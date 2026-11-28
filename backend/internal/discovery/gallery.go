@@ -67,6 +67,9 @@ func BuildGalleryPlan(request Request) (GalleryPlan, error) {
 type GalleryAdapter struct{ Transport *Transport }
 
 func (a *GalleryAdapter) Discover(ctx context.Context, request Request) (map[string]any, error) {
+	if a.Transport.Native != nil {
+		return a.discoverNative(ctx, request)
+	}
 	plan, err := BuildGalleryPlan(request)
 	if err != nil {
 		return nil, err

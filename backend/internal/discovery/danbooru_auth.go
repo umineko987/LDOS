@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 )
 
 // The runner implements this optional interface without widening Capturer for
@@ -21,6 +22,13 @@ func danbooruRequestHeaders(ctx context.Context) http.Header {
 }
 
 func (a *DanbooruAdapter) danAuthContext(ctx context.Context, request Request, target string) (context.Context, error) {
+	if a.Transport.Native != nil {
+		headers, err := nativesites.DanbooruHeaders(nativesites.Input{Site: "danbooru", URL: target, ConfigFile: request.ConfigFile, CookiesFile: request.CookiesFile, CredentialsRef: request.CredentialsRef})
+		if err != nil {
+			return nil, &Error{Code: "danbooru_auth_unavailable", Message: "无法解析 Danbooru 凭据，请检查用户名、API key 或 Cookie"}
+		}
+		return context.WithValue(ctx, danbooruHeadersKey{}, headers), nil
+	}
 	resolver, ok := a.Transport.Gallery.(danbooruAuthResolver)
 	if !ok {
 		if request.CredentialsRef != "" || request.CookiesFile != "" || request.ConfigFile != "" || len(request.ExtraArgs) != 0 {

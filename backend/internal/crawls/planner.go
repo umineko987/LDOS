@@ -15,17 +15,19 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/scheduler"
 )
 
 type Unit struct {
-	URL       string   `json:"url"`
-	Site      string   `json:"site"`
-	Kind      string   `json:"kind"`
-	SourceID  string   `json:"source_id"`
-	ExtraArgs []string `json:"extra_args"`
-	SourceKey *string  `json:"source_key"`
-	SourceURL *string  `json:"source_url"`
+	URL         string                         `json:"url"`
+	Site        string                         `json:"site"`
+	Kind        string                         `json:"kind"`
+	SourceID    string                         `json:"source_id"`
+	ExtraArgs   []string                       `json:"extra_args"`
+	SourceKey   *string                        `json:"source_key"`
+	SourceURL   *string                        `json:"source_url"`
+	NativeImage *gallerycatalog.NativeImageKey `json:"-"`
 }
 type HashedUnit struct {
 	Unit   Unit
@@ -151,9 +153,12 @@ func mediaCount(v any) (int, error) {
 	return max(1, int(n)), nil
 }
 
-// PlanMedia expands works into media tasks without downloading media. EH indexes
-// are fetched natively; gallery-dl remains exclusively an extraction/download worker.
+// PlanMedia expands works into media tasks without downloading media.
 func (s *Service) PlanMedia(ctx context.Context, items []map[string]any, policy scheduler.Policy, mode, cookies string, maxTasks int) ([]Unit, []map[string]any, error) {
+	return s.planMedia(ctx, items, policy, mode, cookies, maxTasks, nil, nil)
+}
+
+func (s *Service) planMedia(ctx context.Context, items []map[string]any, policy scheduler.Policy, mode, cookies string, maxTasks int, completed map[gallerycatalog.NativeImageKey]string, skipped *int) ([]Unit, []map[string]any, error) {
 	units := []Unit{}
 	proxies := []map[string]any{}
 	for _, item := range items {
@@ -212,7 +217,29 @@ func (s *Service) PlanMedia(ctx context.Context, items []map[string]any, policy 
 			proxies = append(proxies, proxy)
 			continue
 		}
-		count, err := mediaCount(item["media_count"])
+		pages, count, native, err := nativePagePlan(item)
+		if err != nil {
+			return nil, nil, err
+		}
+		if native {
+			for i := 0; i < count; i++ {
+				page := i + 1
+				if pages != nil {
+					page = pages[i]
+				}
+				key := gallerycatalog.NativeImageKey{Site: site, WorkID: sourceID, Page: page}
+				if completed[key] != "" {
+					(*skipped)++
+					continue
+				}
+				if len(units) == maxTasks {
+					return nil, nil, tooLarge(len(units)+1, maxTasks)
+				}
+				units = append(units, Unit{URL: target, Site: site, Kind: "media", SourceID: fmt.Sprintf("%s:%d", sourceID, page), ExtraArgs: append(append([]string{}, args...), "--range", strconv.Itoa(page)), SourceKey: sourceKey, SourceURL: optional(sourceURL), NativeImage: &key})
+			}
+			continue
+		}
+		count, err = mediaCount(item["media_count"])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -246,6 +273,16 @@ func (s *Service) PlanMedia(ctx context.Context, items []map[string]any, policy 
 	}
 	return units, proxies, nil
 }
+func nativePagePlan(item map[string]any) ([]int, int, bool, error) {
+	if pages, ok := item["native_image_pages"].([]int); ok {
+		return pages, len(pages), true, nil
+	}
+	if v, ok := item["native_page_count"]; ok {
+		count, err := mediaCount(v)
+		return nil, count, true, err
+	}
+	return nil, 0, false, nil
+}
 func tooLarge(planned, maximum int) error {
 	return &Error{Code: "crawl_plan_too_large", Message: fmt.Sprintf("规划任务数超过 max_tasks=%d", maximum), Details: map[string]any{"planned": planned, "max_tasks": maximum}}
 }
@@ -256,11 +293,16 @@ func CandidateDigest(unit Unit) string {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)
-	args := unit.ExtraArgs
-	if args == nil {
-		args = []string{}
+	if image := unit.NativeImage; image != nil {
+		// Retain task identity when a signed page URL changes during replan.
+		_ = e.Encode([]any{image.Site, image.WorkID, image.Page})
+	} else {
+		args := unit.ExtraArgs
+		if args == nil {
+			args = []string{}
+		}
+		_ = e.Encode([]any{unit.Site, unit.URL, args})
 	}
-	_ = e.Encode([]any{unit.Site, unit.URL, args})
 	raw := bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 	var out bytes.Buffer
 	for i := 0; i < len(raw); i++ {

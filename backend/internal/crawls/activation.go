@@ -10,8 +10,10 @@ import (
 	"sort"
 	"strings"
 
+	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/discoverydata"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/redaction"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/store"
@@ -321,6 +323,7 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	mode := str(address["proxy_mode"])
 	target := str(address["url"])
 	cookies := str(address["cookies_file"])
+	native := s.deps.Discovery.Transport.Native != nil
 	if site == "exhentai" {
 		var pages []int
 		if raw, exists := address["download_options"]; exists {
@@ -338,11 +341,14 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 				sort.Ints(pages)
 			}
 		}
-		units, _, err := s.planEHPages(ctx, target, policy, mode, cookies, maximum, pages)
-		return units, 0, err
+		if !native {
+			units, _, err := s.planEHPages(ctx, target, policy, mode, cookies, maximum, pages)
+			return units, 0, err
+		}
+		return s.planNativeEHPages(ctx, str(batch["id"]), target, policy, mode, cookies, maximum, pages)
 	}
 	sourceKeys := map[string]bool{}
-	if site == "pixiv" || site == "twitter" {
+	if !native && (site == "pixiv" || site == "twitter") {
 		rows, err := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT ctsk.source_key
 			FROM crawl_task_source_keys ctsk
 			JOIN tasks t ON t.id=ctsk.task_id
@@ -392,6 +398,9 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	discoverLimit := maximum + len(sourceKeys) + 1
 	if !exactWork && itemLimit > 0 {
 		discoverLimit = min(maximum, itemLimit)
+		if native {
+			discoverLimit = itemLimit
+		}
 	}
 	result, err := s.deps.Discovery.Discover(ctx, discovery.Request{Site: site, URL: target, Limit: discoverLimit, Policy: policy, ProxyMode: mode, CredentialsRef: str(address["credentials_ref"]), CookiesFile: cookies, ConfigFile: str(address["config_file"]), ExtraArgs: discoveryArgs, TimeoutSeconds: number(address["timeout_seconds"])})
 	if err != nil {
@@ -412,27 +421,51 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	skipped := 0
 	kept := make([]map[string]any, 0, len(candidates))
 	for _, item := range candidates {
+		if native && site == "danbooru" && item["native_image_pages"] == nil {
+			item["native_image_pages"] = []int{1}
+		}
 		if excludedSet[str(item["id"])] {
-			count, err := mediaCount(item["media_count"])
-			if err != nil {
-				count = 1
-			}
-			skipped += count
+			skipped += candidateMediaCount(item)
 			continue
 		}
 		key := CandidateSourceKey(site, item["id"], candidateURL(item))
 		if key != nil && sourceKeys[*key] {
-			count, err := mediaCount(item["media_count"])
-			if err != nil {
-				count = 1
-			}
-			skipped += count
+			skipped += candidateMediaCount(item)
 		} else {
 			kept = append(kept, item)
 		}
 	}
-	units, _, err := s.PlanMedia(ctx, kept, policy, mode, cookies, maximum)
+	var completed map[gallerycatalog.NativeImageKey]string
+	if native {
+		workIDs := make([]string, 0, len(kept))
+		for _, item := range kept {
+			workIDs = append(workIDs, str(item["id"]))
+		}
+		completed, err = s.completedNativeImages(ctx, str(batch["id"]), site, workIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	units, _, err := s.planMedia(ctx, kept, policy, mode, cookies, maximum, completed, &skipped)
 	return units, skipped, err
+}
+
+func (s *Service) completedNativeImages(ctx context.Context, batchID, site string, workIDs []string) (map[gallerycatalog.NativeImageKey]string, error) {
+	links, err := s.deps.Store.QueryRows(ctx, "SELECT dataset_id FROM dataset_crawls WHERE batch_id=? LIMIT 2", batchID)
+	if err != nil || len(links) != 1 {
+		return nil, err
+	}
+	return datasets.NativeImageAssets(ctx, s.deps.Store, str(links[0]["dataset_id"]), site, workIDs)
+}
+func candidateMediaCount(item map[string]any) int {
+	if _, count, native, err := nativePagePlan(item); native && err == nil {
+		return count
+	}
+	count, err := mediaCount(item["media_count"])
+	if err != nil {
+		return 1
+	}
+	return count
 }
 
 func exactWorkCandidates(site, target string, candidates []map[string]any) ([]map[string]any, error) {

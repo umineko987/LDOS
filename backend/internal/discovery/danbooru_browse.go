@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"ldos/backend/internal/nativesites"
 )
 
 type DanbooruBrowseOptions struct {
@@ -376,21 +378,51 @@ func (a *DanbooruAdapter) danBrowsePosts(ctx context.Context, request Request, o
 		page.NextCursor = danBrowseEncode(danBrowseCursor{Version: 1, Kind: opt.Kind, Key: key, Limit: opt.Limit, Page: next})
 	}
 	if opt.Count && cursor == nil {
-		countCtx, cancelCount := context.WithTimeout(ctx, 3*time.Second)
-		count, countErr := a.APIJSON(countCtx, danBaseURL+"/counts/posts.json", url.Values{"tags": {query}}, request.Policy, request.ProxyMode, true)
+		countCtx, cancelCount := context.WithTimeout(ctx, danBrowseCountTimeout)
+		page.Total = a.danPostCount(countCtx, request, query)
 		cancelCount()
-		if countErr == nil {
-			root, _ := count.Value.(map[string]any)
-			counts, _ := root["counts"].(map[string]any)
-			if n, err := strconv.Atoi(stringValue(counts["posts"])); err == nil && n >= 0 {
-				page.Total = &n
-			}
-		}
 		if page.Total == nil {
 			page.Warnings = append(page.Warnings, "Danbooru 匹配数量暂不可用")
 		}
 	}
 	return page, nil
+}
+
+const danBrowseCountTimeout = 3 * time.Second
+
+// CountSearch uses the same authenticated, rate-limited count endpoint as Browse,
+// without reading posts or resolving collection membership.
+func (a *DanbooruAdapter) CountSearch(ctx context.Context, request Request, query string) (*int, error) {
+	if len(query) > 1000 {
+		return nil, danBrowseInvalid("Danbooru 浏览参数超出允许范围")
+	}
+	query = strings.TrimSpace(query)
+	request.Policy = danTargetPolicy(request.Policy)
+	timeout := danBrowseCountTimeout
+	if request.TimeoutSeconds > 0 {
+		timeout = min(timeout, duration(request.TimeoutSeconds))
+	}
+	bounded, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	authCtx, err := a.danAuthContext(bounded, request, danBaseURL+"/posts?tags="+url.QueryEscape(query))
+	if err != nil {
+		return nil, err
+	}
+	return a.danPostCount(authCtx, request, query), ctx.Err()
+}
+
+func (a *DanbooruAdapter) danPostCount(ctx context.Context, request Request, query string) *int {
+	outcome, err := a.APIJSON(ctx, danBaseURL+"/counts/posts.json", url.Values{"tags": {query}}, request.Policy, request.ProxyMode, true)
+	if err != nil {
+		return nil
+	}
+	root, _ := outcome.Value.(map[string]any)
+	counts, _ := root["counts"].(map[string]any)
+	n, err := strconv.Atoi(stringValue(counts["posts"]))
+	if err != nil || n < 0 {
+		return nil
+	}
+	return &n
 }
 
 func danBrowsePostIDs(value any) ([]string, bool) {
@@ -569,7 +601,7 @@ func danBrowsePost(id string, row map[string]any) DanbooruPost {
 			fileURL = danBrowseRemoteURL(variant["url"])
 		}
 	}
-	post.Downloadable = fileURL != ""
+	post.Downloadable = fileURL != "" || nativesites.DanbooruDisplayURL(post.FileExt, stringValue(row["large_file_url"])) != ""
 	if !post.Downloadable {
 		post.UnavailableReason = "missing_file_url"
 	}

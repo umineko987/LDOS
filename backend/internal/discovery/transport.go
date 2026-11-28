@@ -39,6 +39,7 @@ type Validator interface {
 }
 type Transport struct {
 	Gallery          Capturer
+	Native           *NativeReader
 	Pool             Pool
 	Validator        Validator
 	RuntimeDir       string

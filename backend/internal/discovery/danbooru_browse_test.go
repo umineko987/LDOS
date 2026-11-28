@@ -94,6 +94,30 @@ func TestDanbooruBrowseSearchPagination(t *testing.T) {
 	}
 }
 
+func TestDanbooruCountSearchWithoutPosts(t *testing.T) {
+	a, _, _ := danTestAdapter()
+	request := danTestRequest()
+	request.CredentialsRef = "fixture-credential"
+	a.Transport.Gallery = danAuthTestCapturer{resolve: func(_ context.Context, got gallery.Request) (http.Header, error) {
+		if got.CredentialsRef != request.CredentialsRef || got.URL != danBaseURL+"/posts?tags=fixture" {
+			t.Fatalf("unexpected auth request: site=%s url=%s", got.Site, got.URL)
+		}
+		return http.Header{"Authorization": {"Basic fixture"}}, nil
+	}}
+	calls := 0
+	a.Transport.HTTPRequest = func(ctx context.Context, _ string, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
+		calls++
+		if target != danBaseURL+"/counts/posts.json" || params.Get("tags") != "fixture" || danbooruRequestHeaders(ctx).Get("Authorization") != "Basic fixture" {
+			t.Fatalf("unexpected count endpoint or missing credentials: %s %s", target, params.Encode())
+		}
+		return HTTPResult{StatusCode: 200, Payload: map[string]any{"counts": map[string]any{"posts": 0}}}, nil
+	}
+	n, err := a.CountSearch(context.Background(), request, " fixture ")
+	if err != nil || n == nil || *n != 0 || calls != 1 {
+		t.Fatalf("total=%v calls=%d error=%v", n, calls, err)
+	}
+}
+
 func TestDanbooruBrowseCountAndDefaultLimit(t *testing.T) {
 	for _, status := range []int{200, 403} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

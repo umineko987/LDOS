@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discoverydata"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/store"
@@ -431,6 +432,11 @@ func (s *Service) Create(ctx context.Context, body Request, idempotencyKey *stri
 		stamp := now()
 		if _, e := tx.ExecContext(ctx, `INSERT INTO crawl_batches(id,idempotency_key,status,output_dir,concurrency,max_tasks,created_at,updated_at) VALUES(?,?,'queued',?,?,?,?,?)`, batchID, nullable(key), output, concurrency, body.MaxTasks, stamp, stamp); e != nil {
 			return e
+		}
+		if datasetID := datasets.CrawlDatasetID(ctx); datasetID != "" {
+			if _, e := tx.ExecContext(ctx, "INSERT INTO dataset_crawls(dataset_id,batch_id,state,created_at,updated_at) VALUES(?,?,'pending',?,?)", datasetID, batchID, stamp, stamp); e != nil {
+				return e
+			}
 		}
 		for _, a := range addresses {
 			_, e := tx.ExecContext(ctx, `INSERT INTO crawl_addresses(id,batch_id,site,source_order,address_order,url,label,address_type,status,proxy_mode,max_attempts,priority,credentials_ref,cookies_file,config_file,download_options_json,extra_args_json,discovery_args_json,timeout_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?)`, a["id"], batchID, a["site"], a["source_order"], a["address_order"], a["url"], a["label"], a["address_type"], a["proxy_mode"], a["max_attempts"], a["priority"], a["credentials_ref"], a["cookies_file"], a["config_file"], jsonText(a["download_options"]), jsonText(a["extra_args"]), jsonText(a["discovery_args"]), a["timeout_seconds"], stamp, stamp)

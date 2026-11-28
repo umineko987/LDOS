@@ -234,6 +234,14 @@ func (a *DanbooruAdapter) SearchArtists(ctx context.Context, request Request) (m
 	return a.danGalleryFallback(ctx, request, true)
 }
 func (a *DanbooruAdapter) danGalleryFallback(ctx context.Context, request Request, artists bool) (map[string]any, error) {
+	if a.Transport.Native != nil {
+		return danBounded(ctx, request.TimeoutSeconds, "Danbooru 检索超时", func(ctx context.Context) (map[string]any, error) {
+			if artists {
+				return a.SearchArtistsAPI(ctx, request)
+			}
+			return a.SearchPostsAPI(ctx, request)
+		})
+	}
 	result, err := a.GalleryDiscover(ctx, request)
 	if err != nil {
 		var public *Error
