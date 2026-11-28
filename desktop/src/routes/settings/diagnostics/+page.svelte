@@ -105,35 +105,45 @@
   {/snippet}
 </PageHeader>
 
-<div class="flex max-w-[980px] flex-col gap-6 px-7 py-5" data-testid="diagnostics">
+<div class="flex max-w-[1040px] flex-col gap-6 px-7 py-5" data-testid="diagnostics">
   {#if readiness.error}
-    <p class="text-sm text-danger" role="alert" data-testid="diag-error">
+    <p class="rounded-lg border border-danger/30 bg-danger-12/45 px-4 py-3 text-sm text-danger" role="alert" data-testid="diag-error">
       {m.diag_load_failed({ reason: apiErrorMessage(readiness.error) })}
     </p>
   {:else if overall}
-    <div class="flex items-center gap-2.5" data-testid="diag-overall" data-status={overall}>
+    <div
+      class="flex items-center gap-2.5 rounded-lg border px-4 py-3 {overall === 'ok'
+        ? 'border-ok/30 bg-ok-12/35'
+        : overall === 'warning'
+          ? 'border-warn/30 bg-warn-12/35'
+          : overall === 'error'
+            ? 'border-danger/35 bg-danger-12/40'
+            : 'border-line bg-bg1'}"
+      data-testid="diag-overall"
+      data-status={overall}
+    >
       <StatusDot status={overall} />
-      <span class="text-sm text-fg">{OVERALL[overall]()}</span>
-      {#if checkedAt}<span class="text-2xs text-fg3">{m.diag_checked_at({ time: checkedAt })}</span>{/if}
+      <span class="text-sm font-medium text-fg">{OVERALL[overall]()}</span>
+      {#if checkedAt}<span class="ml-auto font-mono text-2xs text-fg3">{m.diag_checked_at({ time: checkedAt })}</span>{/if}
     </div>
   {/if}
 
   {#if groups.length}
     <section aria-labelledby="diag-components" class="flex flex-col gap-4">
-      <h2 id="diag-components" class="text-sm font-semibold">{m.diag_section_components()}</h2>
+      <h2 id="diag-components" class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.diag_section_components()}</h2>
       {#each groups as group (group.domain)}
-        <div class="flex flex-col">
-          <h3 class="pb-1.5 text-xs font-medium text-fg2">{DOMAINS[group.domain]()}</h3>
-          <ul class="flex flex-col border-t border-line">
+        <div class="overflow-hidden rounded-lg border border-line bg-bg1/70">
+          <h3 class="border-b border-line bg-bg2/45 px-4 py-2 text-xs font-medium text-fg2">{DOMAINS[group.domain]()}</h3>
+          <ul class="flex flex-col">
             {#each group.components as component (component.id)}
               {@const summary = component.id === "gallery_native" && component.status === "ok" ? m.diag_component_gallery_native_summary() : component.summary}
               <li
-                class="grid min-h-row grid-cols-[14px_180px_minmax(0,1fr)_auto_64px] items-center gap-x-2 border-b border-line py-1.5"
+                class="grid min-h-row grid-cols-[14px_180px_minmax(0,1fr)_auto_68px] items-center gap-x-2.5 border-b border-line px-4 py-2 transition-colors last:border-b-0 hover:bg-bg2/40"
                 data-component={component.id}
                 data-status={component.status}
               >
                 <StatusDot status={component.status} />
-                <span class="truncate text-sm text-fg">{componentLabel(component.id)}</span>
+                <span class="truncate text-sm font-medium text-fg">{componentLabel(component.id)}</span>
                 <span class="truncate text-xs text-fg3" title={summary}>{summary}</span>
                 <Badge variant="outline">{component.required ? m.diag_required() : m.diag_optional()}</Badge>
                 <span class="text-right text-xs text-fg2">{STATUS[component.status]()}</span>
@@ -146,27 +156,29 @@
     </section>
   {/if}
 
-  <section aria-labelledby="diag-environment" class="flex flex-col gap-2">
-    <h2 id="diag-environment" class="text-sm font-semibold">{m.diag_section_environment()}</h2>
-    <dl class="grid grid-cols-[180px_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-      <dt class="text-fg2">{m.diag_mode()}</dt>
-      <dd data-testid="diag-mode">{platform.mode === "mygo" ? "MyGo" : m.diag_mode_browser()}</dd>
-      <dt class="text-fg2">{m.diag_api_origin()}</dt>
-      <dd class="font-mono text-xs leading-5">{api.origin}</dd>
-    </dl>
-  </section>
-
-  {#if config.error}
-    <p class="text-sm text-danger" role="alert">{m.diag_load_failed({ reason: apiErrorMessage(config.error) })}</p>
-  {:else if configRows.length}
-    <section aria-labelledby="diag-config" class="flex flex-col gap-2">
-      <h2 id="diag-config" class="text-sm font-semibold">{m.diag_section_config()}</h2>
-      <dl class="grid grid-cols-[180px_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm" data-testid="diag-config">
-        {#each configRows as row (row.id)}
-          <dt class="text-fg2">{row.label}</dt>
-          <dd data-config={row.id}>{row.value}</dd>
-        {/each}
+  <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <section aria-labelledby="diag-environment" class="flex flex-col gap-2 rounded-lg border border-line bg-bg1/65 p-4">
+      <h2 id="diag-environment" class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.diag_section_environment()}</h2>
+      <dl class="grid grid-cols-[136px_minmax(0,1fr)] gap-x-4 gap-y-2 pt-1 text-sm">
+        <dt class="text-fg2">{m.diag_mode()}</dt>
+        <dd class="font-medium text-fg" data-testid="diag-mode">{platform.mode === "mygo" ? "MyGo" : m.diag_mode_browser()}</dd>
+        <dt class="text-fg2">{m.diag_api_origin()}</dt>
+        <dd class="truncate font-mono text-xs leading-5 text-fg">{api.origin}</dd>
       </dl>
     </section>
-  {/if}
+
+    {#if config.error}
+      <p class="text-sm text-danger" role="alert">{m.diag_load_failed({ reason: apiErrorMessage(config.error) })}</p>
+    {:else if configRows.length}
+      <section aria-labelledby="diag-config" class="flex flex-col gap-2 rounded-lg border border-line bg-bg1/65 p-4">
+        <h2 id="diag-config" class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.diag_section_config()}</h2>
+        <dl class="grid grid-cols-[164px_minmax(0,1fr)] gap-x-4 gap-y-1.5 pt-1 text-sm" data-testid="diag-config">
+          {#each configRows as row (row.id)}
+            <dt class="text-fg2">{row.label}</dt>
+            <dd class="font-mono text-xs text-fg" data-config={row.id}>{row.value}</dd>
+          {/each}
+        </dl>
+      </section>
+    {/if}
+  </div>
 </div>

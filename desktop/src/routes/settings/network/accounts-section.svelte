@@ -56,7 +56,12 @@
   const site = (item: AccountView) => item.site as Site;
 </script>
 
-<section aria-labelledby="network-accounts" class="flex flex-col gap-3" data-testid="network-accounts" data-profile={view ? (view.legacy ? "legacy" : "vault") : null}>
+<section
+  aria-labelledby="network-accounts"
+  class="flex flex-col gap-3 rounded-lg border border-line bg-bg1/65 p-5"
+  data-testid="network-accounts"
+  data-profile={view ? (view.legacy ? "legacy" : "vault") : null}
+>
   <div class="flex items-center gap-2">
     <h2 id="network-accounts" class="text-sm font-semibold">{m.network_accounts_title()}</h2>
     {#if view?.legacy}<Badge variant="outline" data-testid="network-accounts-legacy">{m.network_legacy()}</Badge>{/if}

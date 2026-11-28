@@ -144,7 +144,12 @@
   }
 </script>
 
-<section aria-labelledby="network-proxy" class="flex flex-col gap-3" data-testid="network-proxy" data-profile={view ? (view.legacy ? "legacy" : "desktop") : null}>
+<section
+  aria-labelledby="network-proxy"
+  class="flex flex-col gap-3.5 rounded-lg border border-line bg-bg1/65 p-5"
+  data-testid="network-proxy"
+  data-profile={view ? (view.legacy ? "legacy" : "desktop") : null}
+>
   <div class="flex items-center gap-2">
     <h2 id="network-proxy" class="text-sm font-semibold">{m.network_proxy_title()}</h2>
     {#if view?.legacy || source?.legacy}<Badge variant="outline" data-testid="network-proxy-legacy">{m.network_legacy()}</Badge>{/if}

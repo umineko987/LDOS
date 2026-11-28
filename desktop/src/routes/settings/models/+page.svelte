@@ -39,9 +39,9 @@
   {/snippet}
 </PageHeader>
 
-<div class="flex max-w-[1080px] flex-col gap-8 px-7 py-5" data-testid="models">
+<div class="flex max-w-[1120px] flex-col gap-6 px-7 py-5" data-testid="models">
   {#if installer.error}
-    <p class="text-sm text-danger" role="alert" data-testid="models-error">
+    <p class="rounded-lg border border-danger/30 bg-danger-12/45 px-4 py-3 text-sm text-danger" role="alert" data-testid="models-error">
       {m.models_load_failed({ reason: apiErrorMessage(installer.error) })}
     </p>
   {:else if installer.loaded && !groups.length}
@@ -49,70 +49,72 @@
   {/if}
 
   {#each groups as group (group.id)}
-    <section aria-labelledby="models-{group.id}" class="flex flex-col gap-2">
-      <h2 id="models-{group.id}" class="text-sm font-semibold">{group.label()}</h2>
-      <table class="w-full table-fixed border-collapse text-left">
-        <colgroup>
-          <col />
-          <col class="w-[150px]" />
-          <col class="w-[84px]" />
-          <col class="w-[150px]" />
-          <col class="w-[150px]" />
-          <col class="w-[92px]" />
-        </colgroup>
-        <thead>
-          <tr class="border-b border-line text-2xs text-fg3">
-            <th scope="col" class="py-1.5 font-normal">{m.models_column_model()}</th>
-            <th scope="col" class="py-1.5 font-normal">{m.models_column_status()}</th>
-            <th scope="col" class="py-1.5 text-right font-normal">{m.models_column_size()}</th>
-            <th scope="col" class="py-1.5 pl-4 font-normal">{m.models_column_license()}</th>
-            <th scope="col" class="py-1.5 font-normal">{m.models_column_used_by()}</th>
-            <th scope="col" class="py-1.5"><span class="sr-only">{m.models_install()}</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each group.items as item (item.key)}
-            {@const size = formatBytes(item.size_bytes, i18n.current)}
-            {@const together = companions(item)}
-            <tr class="h-row border-b border-line align-middle" data-model={item.key} data-status={item.status}>
-              <td class="py-1.5 pr-3">
-                <div class="flex min-w-0 flex-col">
-                  <span class="truncate text-sm text-fg">{item.display_name}</span>
-                  <span class="truncate text-2xs text-fg3">
-                    <span class="font-mono">{item.key}</span>{#if together}<span> · {together}</span>{/if}
-                  </span>
-                </div>
-              </td>
-              <td class="py-1.5 pr-3"><ModelStatus {item} /></td>
-              <td class="py-1.5 text-right text-xs text-fg2 tabular-nums">{size ?? "—"}</td>
-              <td class="py-1.5 pl-4">
-                <div class="flex min-w-0 items-center gap-1.5">
-                  <a
-                    href={item.source_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    class="truncate text-xs text-fg2 underline-offset-4 hover:text-fg hover:underline"
-                    title={item.source_url}
-                  >
-                    {item.license ?? m.models_license_unknown()}
-                  </a>
-                  {#if item.gated}<Badge variant="outline">{m.models_license_gated()}</Badge>{/if}
-                </div>
-              </td>
-              <td class="py-1.5">
-                <div class="flex flex-wrap gap-1">
-                  {#each item.used_by as use (use)}<Badge variant="secondary">{MODEL_USE_LABELS[use]()}</Badge>{/each}
-                </div>
-              </td>
-              <td class="py-1.5 text-right">
-                {#if canInstall(item)}
-                  <InstallButton {installer} keys={[item.key]} label={item.status === "failed" ? m.models_retry() : undefined} variant="ghost" size="xs" />
-                {/if}
-              </td>
+    <section aria-labelledby="models-{group.id}" class="flex flex-col gap-2.5">
+      <h2 id="models-{group.id}" class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{group.label()}</h2>
+      <div class="overflow-hidden rounded-lg border border-line bg-bg1/70">
+        <table class="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col />
+            <col class="w-[150px]" />
+            <col class="w-[88px]" />
+            <col class="w-[200px]" />
+            <col class="w-[132px]" />
+            <col class="w-[96px]" />
+          </colgroup>
+          <thead>
+            <tr class="border-b border-line bg-bg2/45 text-2xs text-fg3">
+              <th scope="col" class="py-2 pl-4 font-medium">{m.models_column_model()}</th>
+              <th scope="col" class="py-2 font-medium">{m.models_column_status()}</th>
+              <th scope="col" class="py-2 text-right font-medium">{m.models_column_size()}</th>
+              <th scope="col" class="py-2 pl-4 font-medium">{m.models_column_license()}</th>
+              <th scope="col" class="py-2 font-medium">{m.models_column_used_by()}</th>
+              <th scope="col" class="py-2 pr-4"><span class="sr-only">{m.models_install()}</span></th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each group.items as item (item.key)}
+              {@const size = formatBytes(item.size_bytes, i18n.current)}
+              {@const together = companions(item)}
+              <tr class="h-row border-b border-line align-middle transition-colors last:border-b-0 hover:bg-bg2/45" data-model={item.key} data-status={item.status}>
+                <td class="py-2 pr-3 pl-4">
+                  <div class="flex min-w-0 flex-col">
+                    <span class="truncate text-sm font-medium text-fg">{item.display_name}</span>
+                    <span class="truncate text-2xs text-fg3">
+                      <span class="font-mono">{item.key}</span>{#if together}<span> · {together}</span>{/if}
+                    </span>
+                  </div>
+                </td>
+                <td class="py-2 pr-3"><ModelStatus {item} /></td>
+                <td class="py-2 text-right font-mono text-xs text-fg2 tabular-nums">{size ?? "—"}</td>
+                <td class="py-2 pl-4">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <a
+                      href={item.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      class="truncate text-xs text-fg2 underline-offset-4 hover:text-fg hover:underline"
+                      title={item.source_url}
+                    >
+                      {item.license ?? m.models_license_unknown()}
+                    </a>
+                    {#if item.gated}<Badge variant="outline">{m.models_license_gated()}</Badge>{/if}
+                  </div>
+                </td>
+                <td class="py-2">
+                  <div class="flex flex-wrap gap-1">
+                    {#each item.used_by as use (use)}<Badge variant="secondary">{MODEL_USE_LABELS[use]()}</Badge>{/each}
+                  </div>
+                </td>
+                <td class="py-2 pr-4 text-right">
+                  {#if canInstall(item)}
+                    <InstallButton {installer} keys={[item.key]} label={item.status === "failed" ? m.models_retry() : undefined} variant="outline" size="xs" />
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </section>
   {/each}
 
