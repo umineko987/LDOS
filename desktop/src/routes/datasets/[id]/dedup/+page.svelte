@@ -164,7 +164,7 @@
       options={runOptions}
     />
   {:else}
-    <div class="flex h-11 flex-none items-center gap-3 border-b border-line px-7" data-testid="dedup-toolbar">
+    <div class="flex h-10 flex-none items-center gap-3 border-b border-line bg-bg1/30 px-7" data-testid="dedup-toolbar">
       <Segmented
         options={[
           { value: "deck", label: m.dedup_view_deck({ count: counts?.groups ?? 0 }) },
@@ -249,15 +249,15 @@
       </div>
     {:else}
       {#if finished}
-        <div class="flex items-center gap-3 border-b border-line bg-bg1 px-7 py-2 text-xs" role="status" data-testid="dedup-done">
-          <span class="text-fg">{m.dedup_done_title()}</span>
+        <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="dedup-done">
+          <span class="font-medium text-ok">{m.dedup_done_title()}</span>
           <span class="text-fg2">{m.triage_done_body()}</span>
           <span class="grow"></span>
           <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/tag`}>{m.dedup_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
-      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 px-7 pt-3.5 pb-2" data-testid="dedup-deckbar">
-        <h2 class="text-sm font-medium tabular-nums" data-testid="dedup-counter">
+      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="dedup-deckbar">
+        <h2 class="text-sm font-semibold tabular-nums" data-testid="dedup-counter">
           {m.triage_group_counter({ n: triage.group + 1, total })}
         </h2>
         {#if group}
@@ -270,10 +270,10 @@
           <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
         </Button>
         <Button variant="primary" size="sm" onclick={() => session.adopt()} disabled={!group || session.undoing} data-testid="dedup-adopt">
-          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current">Enter</Kbd>
+          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">Enter</Kbd>
         </Button>
       </div>
-      <div class="px-7 pb-3"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
+      <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
       {#if group}
         <div class="flex min-h-0 flex-1 px-7">
           <CompareDeck
@@ -290,7 +290,7 @@
       {:else}
         <span class="px-7 py-4 text-xs text-fg3" role="status">{m.triage_loading()}</span>
       {/if}
-      <div class="px-7 py-3"><KeyHints count={group?.members.length ?? 0} zoom /></div>
+      <div class="border-t border-line/70 px-7 py-2"><KeyHints count={group?.members.length ?? 0} zoom /></div>
     {/if}
   {/if}
 </div>

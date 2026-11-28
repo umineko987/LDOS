@@ -56,19 +56,28 @@
     record.error_code ? (Object.hasOwn(ERRORS, record.error_code) ? ERRORS[record.error_code]!() : record.error_code) : "",
   );
   const tone = $derived(
-    record.status === "failed" ? "text-danger" : record.status === "interrupted" ? "text-warn" : record.status === "succeeded" ? "text-fg" : "text-fg2",
+    record.status === "failed"
+      ? "border-danger/30 bg-danger-12 text-danger"
+      : record.status === "interrupted"
+        ? "border-warn/30 bg-warn-12 text-warn"
+        : record.status === "succeeded"
+          ? "border-ok/30 bg-ok-12 text-ok"
+          : "border-info/30 bg-info-12 text-info",
   );
+  const errorTone = $derived(record.status === "failed" ? "text-danger" : record.status === "interrupted" ? "text-warn" : "text-fg2");
 </script>
 
 <article
-  class={cn("flex flex-col gap-2", prominent ? "rounded-lg border border-line bg-bg1 px-4 py-3" : "border-b border-line py-2.5 last:border-b-0")}
+  class={cn("flex flex-col gap-1.5", prominent ? "rounded-lg border border-line2 bg-bg1 px-4 py-3.5" : "border-b border-line py-3 last:border-b-0")}
   data-testid={prominent ? "export-current" : "export-record"}
   data-status={record.status}
   data-export={record.export_id}
 >
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-    <span class={cn("text-xs", tone)} data-testid="export-status">{STATUS[record.status]()}</span>
-    <span class="min-w-0 truncate font-mono text-xs text-fg" title={record.output_path}>{record.folder_name}</span>
+  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <span class={cn("rounded-full border px-2 py-px text-2xs font-medium", tone)} data-testid="export-status">
+      {STATUS[record.status]()}
+    </span>
+    <span class="min-w-0 truncate font-mono text-xs font-medium text-fg" title={record.output_path}>{record.folder_name}</span>
     <span class="text-2xs text-fg3 tabular-nums">{formatTimestamp(record.created_at, i18n.current)}</span>
     <span class="grow"></span>
     {#if active}
@@ -100,7 +109,7 @@
       {m.export_done_stats({ count: record.total_items, size: formatBytes(record.total_bytes, i18n.current) ?? "" })}
     </p>
   {/if}
-  {#if reason}<p class={cn("text-2xs", tone)} data-testid="export-error">{reason}</p>{/if}
+  {#if reason}<p class={cn("text-2xs", errorTone)} data-testid="export-error">{reason}</p>{/if}
   {#if record.gallery_warning}
     <p class="text-2xs text-warn" role="status" data-testid="export-gallery-warning">
       {record.gallery_warning === "gallery_scan_failed" ? m.export_gallery_scan_warning() : m.export_gallery_registration_warning()}

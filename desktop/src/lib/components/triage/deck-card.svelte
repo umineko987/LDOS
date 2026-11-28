@@ -57,8 +57,12 @@
 <button
   type="button"
   class={cn(
-    "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-bg1 text-left transition-colors duration-(--t-color)",
-    focused ? "border-line3 outline-[1.5px] outline-offset-2 outline-gold outline-solid" : "border-line hover:border-line2",
+    "group flex min-w-0 flex-col overflow-hidden rounded-lg border bg-bg1 text-left transition-[border-color,background-color] duration-(--t-color)",
+    focused
+      ? "border-line3 outline-2 outline-offset-2 outline-gold outline-solid"
+      : kept
+        ? "border-ok/30 hover:border-ok/55"
+        : "border-line hover:border-line3",
   )}
   style:width={width ? `${width}px` : undefined}
   aria-pressed={kept}
@@ -70,7 +74,7 @@
   {onclick}
 >
   <div
-    class={cn("relative overflow-hidden bg-bg2", !width && "aspect-[3/4]")}
+    class={cn("relative overflow-hidden bg-bg2", !width && "aspect-[5/4]")}
     style:height={height ? `${height}px` : undefined}
     data-zoom-tile={zoomable || undefined}
   >
@@ -84,33 +88,40 @@
         class={cn(
           "absolute inset-0 size-full transition-opacity duration-(--t-color) select-none",
           fit === "cover" ? "object-cover" : "object-contain",
-          !kept && "opacity-30",
+          !kept && "opacity-35",
         )}
         style:transform
       />
     {:else}
       <ImageOffIcon class="absolute top-1/2 left-1/2 size-6 -translate-1/2 text-fg3" />
     {/if}
-    <div class="absolute top-2 left-2 flex items-center gap-1.5">
+    <div class="absolute top-2 left-2 flex flex-wrap items-center gap-1">
       {#if index < 9}
-        <kbd class="rounded-[4px] border border-line2 bg-bg0/85 px-1.5 font-mono text-2xs text-fg2">{index + 1}</kbd>
+        <kbd class="rounded-sm border border-line2 bg-bg0/90 px-1.5 py-px font-mono text-2xs font-medium text-fg">{index + 1}</kbd>
       {/if}
       <span
-        class={cn("rounded-[4px] bg-bg0/85 px-1.5 text-2xs", kept ? "text-fg" : "text-danger")}
+        class={cn(
+          "rounded-sm border px-1.5 py-px text-2xs font-medium",
+          kept ? "border-ok/40 bg-bg0/90 text-ok" : "border-danger/45 bg-bg0/90 text-danger",
+        )}
         data-testid="deck-card-verdict"
       >
         {verdict}
       </span>
       {#if suggested}
-        <span class="rounded-[4px] bg-bg0/85 px-1.5 text-2xs text-fg2">{m.triage_chip_suggested()}</span>
+        <span class="rounded-sm border border-gold/45 bg-bg0/90 px-1.5 py-px text-2xs font-medium text-gold">
+          {m.triage_chip_suggested()}
+        </span>
       {/if}
       {#if failed}
-        <span class="rounded-[4px] bg-bg0/85 px-1.5 text-2xs text-warn">{m.triage_chip_failed()}</span>
+        <span class="rounded-sm border border-warn/45 bg-bg0/90 px-1.5 py-px text-2xs font-medium text-warn">
+          {m.triage_chip_failed()}
+        </span>
       {/if}
     </div>
   </div>
-  <div class="flex min-w-0 flex-col gap-1 px-3 py-2 text-xs">
-    {#if chips}<div class="flex flex-wrap gap-1">{@render chips()}</div>{/if}
+  <div class="flex min-w-0 flex-col gap-1 border-t border-line/70 px-2.5 py-2 text-xs">
+    {#if chips}<div class="flex flex-wrap items-center gap-1">{@render chips()}</div>{/if}
     {@render meta?.()}
     <span class="truncate font-mono text-2xs text-fg3" title={alt}>{alt}</span>
   </div>

@@ -328,7 +328,7 @@
       <div class="flex gap-2">{@render addButtons("default")}</div>
     </div>
   {:else}
-    <div class="flex items-start gap-3 border-b border-line px-7 py-2.5">
+    <div class="flex items-center gap-3 border-b border-line bg-bg1/25 px-7 py-2">
       <div class="min-w-0 flex-1">
         {#if roots.isError}
           <p class="text-xs text-danger" role="alert">{apiErrorMessage(roots.error)}</p>
@@ -339,7 +339,7 @@
       <div class="flex flex-none gap-1.5">{@render addButtons("sm")}</div>
     </div>
 
-    <div class="flex h-11 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
+    <div class="flex h-10 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
       <Segmented
         options={filters}
         value={filter}
@@ -352,7 +352,12 @@
         data-testid="collect-filter"
       />
       {#if selection.size > 0}
-        <span class="text-xs text-fg2" data-testid="collect-selection">{m.collect_selected({ count: selection.size })}</span>
+        <span
+          class="rounded-full border border-gold/30 bg-gold-12/70 px-2.5 py-0.5 text-2xs font-medium text-fg tabular-nums"
+          data-testid="collect-selection"
+        >
+          {m.collect_selected({ count: selection.size })}
+        </span>
         <Button variant="outline" size="sm" onclick={() => selectionExcluded(true)}>
           {m.collect_exclude()} <Kbd>X</Kbd>
         </Button>

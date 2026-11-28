@@ -24,6 +24,12 @@
     crawl: m.collect_origin_crawl,
   } as const;
 
+  const ORIGIN_TONE = {
+    import: "bg-bg3 text-fg2",
+    library: "bg-info-12 text-info",
+    crawl: "bg-ok-12 text-ok",
+  } as const;
+
   const pending = $derived(crawls.filter((crawl) => crawl.state !== "attached"));
 </script>
 
@@ -31,16 +37,18 @@
   {#each roots as root (root.root_id)}
     <li
       class={cn(
-        "flex h-7 items-center gap-1.5 rounded-full border border-line2 bg-bg1 pr-1 pl-2.5 text-xs",
+        "flex h-7 items-center gap-1.5 rounded-full border border-line2 bg-bg2/70 pr-1 pl-2 text-xs transition-colors hover:border-line3",
         !root.available && "border-dashed text-fg3",
       )}
       data-root={root.root_id}
       data-origin={root.origin}
       title={root.relative_path ? `${root.source_display_name} / ${root.relative_path}` : root.source_display_name}
     >
-      <span class="rounded-sm bg-bg3 px-1 text-2xs text-fg2" data-testid="root-origin">{ORIGINS[root.origin]()}</span>
+      <span class={cn("rounded-full px-1.5 py-px text-2xs font-medium", ORIGIN_TONE[root.origin])} data-testid="root-origin">
+        {ORIGINS[root.origin]()}
+      </span>
       <span class="max-w-[220px] truncate text-fg">{root.name || root.source_display_name}</span>
-      <span class="text-2xs text-fg3 tabular-nums">{root.recursive_asset_count}</span>
+      <span class="font-mono text-2xs text-fg3 tabular-nums">{root.recursive_asset_count}</span>
       {#if !root.available}<span class="text-2xs text-warn">{m.collect_root_unavailable()}</span>{/if}
       <button
         type="button"

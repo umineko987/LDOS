@@ -154,6 +154,7 @@
   );
   const estimate = $derived(mode === "merge");
   const frequency = $derived(plan ? (showAll ? plan.frequency : plan.frequency.slice(0, FREQUENCY_ROWS)) : []);
+  const maxFrequency = $derived(Math.max(1, plan?.frequency[0]?.count ?? 1));
   const request = $derived<CaptionsFromTaggerRequest | null>(
     models.length && categories.length ? fromTaggerRequest({ models, thresholds: overrides, categories, format, mode }) : null,
   );
@@ -270,7 +271,7 @@
 {/snippet}
 
 <div class="flex min-h-0 flex-1" data-testid="tag-page">
-  <aside class="flex w-[300px] flex-none flex-col border-r border-line" aria-label={m.tag_settings()}>
+  <aside class="flex w-[304px] flex-none flex-col border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
     <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
       <section class="flex flex-col gap-2">
         {@render section(m.tag_models())}
@@ -436,11 +437,14 @@
       {/if}
 
       {#if plan}
-        <section class="grid grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line" data-testid="tag-stats">
+        <section
+          class="grid flex-none grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line"
+          data-testid="tag-stats"
+        >
           {#snippet tile(label: string, value: string, testid: string, count: number, tone = "text-fg")}
-            <div class="flex flex-col gap-0.5 bg-bg0 px-4 py-3" data-testid={testid} data-count={count}>
-              <span class="text-2xs text-fg3">{label}</span>
-              <span class={cn("font-mono text-lg tabular-nums", tone)}>{value}</span>
+            <div class="flex flex-col gap-1 bg-bg1 px-4 py-3" data-testid={testid} data-count={count}>
+              <span class="text-2xs font-medium tracking-[0.04em] text-fg3">{label}</span>
+              <span class={cn("font-mono text-[20px] leading-6 font-semibold tabular-nums", tone)}>{value}</span>
             </div>
           {/snippet}
           {@render tile(
@@ -456,23 +460,28 @@
         {#if estimate}<p class="-mt-3 text-2xs text-fg3">{m.tag_estimate_hint()}</p>{/if}
         {#if plan.skipped}<p class="-mt-3 text-2xs text-fg3">{m.tag_skipped({ count: plan.skipped })}</p>{/if}
 
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-none flex-col gap-2">
           <div class="flex items-baseline gap-3">
             {@render section(m.tag_frequency())}
-            <span class="text-2xs text-fg3">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
+            <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
                 <li
-                  class="grid h-6 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 border-b border-line text-xs"
+                  class="relative grid h-7 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line/80 px-1.5 text-xs"
                   data-tag={row.tag}
                   data-count={row.count}
                   data-delta={row.delta}
                 >
-                  <span class={cn("truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
-                  <span class="font-mono text-fg2 tabular-nums">{row.count}</span>
-                  <span class={cn("text-right font-mono text-2xs tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
+                  <span
+                    aria-hidden="true"
+                    class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-[3px] bg-bg2/85"
+                    style:transform="scaleX({Math.min(1, row.count / maxFrequency)})"
+                  ></span>
+                  <span class={cn("relative truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
+                  <span class="relative font-mono text-fg2 tabular-nums">{row.count}</span>
+                  <span class={cn("relative text-right font-mono text-2xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
                     {formatDelta(row.delta)}
                   </span>
                 </li>
@@ -488,21 +497,21 @@
           {/if}
         </section>
 
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-none flex-col gap-2 pb-4">
           {@render section(m.tag_samples())}
           {#if plan.changes.length}
-            <ul class="flex flex-col" data-testid="tag-samples">
+            <ul class="flex flex-col gap-1.5" data-testid="tag-samples">
               {#each plan.changes.slice(0, SAMPLE_ROWS) as change (change.asset_id)}
-                <li class="flex items-center gap-3 border-b border-line py-1.5">
+                <li class="flex items-center gap-3 rounded-md border border-line bg-bg1/70 px-3 py-2">
                   <img
                     crossorigin="anonymous"
                     src={api.resourceUrl(assetThumbnailPath(change.asset_id, 128))}
                     alt=""
-                    class="size-10 flex-none rounded-sm bg-bg2 object-cover"
+                    class="size-10 flex-none rounded-sm border border-line2/60 bg-bg2 object-cover"
                     loading="lazy"
                   />
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span class="truncate text-xs text-fg2">{nameOf(change.asset_id)}</span>
+                    <span class="truncate font-mono text-2xs text-fg2">{nameOf(change.asset_id)}</span>
                     <TagDiff added={change.added} removed={change.removed} />
                   </div>
                 </li>

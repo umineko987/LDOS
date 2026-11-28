@@ -57,6 +57,9 @@
   const focused = $derived(members[focus] ?? null);
   const focusImage = $derived(focused && focused.readable && focused.width > 0 ? { width: focused.width, height: focused.height } : null);
   const transform = $derived(isZoomed(zoom) ? zoomTransform(zoom) : undefined);
+  const maxPixels = $derived(
+    members.reduce((best, member) => (member.readable ? Math.max(best, member.width * member.height) : best), 0),
+  );
 
   const clamp = (next: Zoom) => clampZoom(next, focusImage, tile);
 
@@ -151,9 +154,14 @@
           onclick={() => toggle(index)}
         >
           {#snippet meta()}
-            <span class="truncate text-fg2 tabular-nums">
-              {member.readable ? `${member.width}×${member.height} · ` : ""}{member.format.toUpperCase()} · {formatBytes(member.size_bytes, i18n.current)}
-            </span>
+            {@const topRes = member.readable && maxPixels > 0 && member.width * member.height === maxPixels}
+            <div class="flex min-w-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
+              {#if member.readable}
+                <span class={topRes ? "font-semibold text-fg" : "text-fg2"}>{member.width}×{member.height}</span>
+              {/if}
+              <span class="rounded-sm bg-bg2 px-1 text-fg2">{member.format.toUpperCase()}</span>
+              <span class="ml-auto truncate text-fg3">{formatBytes(member.size_bytes, i18n.current)}</span>
+            </div>
           {/snippet}
         </DeckCard>
     {/each}

@@ -300,7 +300,7 @@
 
 <div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] overflow-hidden" data-testid="export">
   <form
-    class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line px-7 py-5"
+    class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
     onsubmit={(event) => {
       event.preventDefault();
       void preview();
@@ -315,7 +315,9 @@
     {/if}
     {@render field(m.export_folder(), folderControl, hint ? m.export_folder_hint({ name: hint }) : undefined)}
     {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
-    {@render field(m.export_captions_section(), captionControl)}
+    <div class="border-t border-line/80 pt-4">
+      {@render field(m.export_captions_section(), captionControl)}
+    </div>
 
     <!-- 还没填目录只是提示；其余是填错了。 -->
     {#if issue}
@@ -323,7 +325,7 @@
     {/if}
     {#if planError}<p class="text-xs text-danger" role="alert" data-testid="export-plan-error">{planError}</p>{/if}
 
-    <div class="flex items-center gap-2">
+    <div class="mt-1 flex items-center gap-2 border-t border-line/80 pt-4">
       <Button type="submit" variant="outline" disabled={!canPreview} data-testid="export-preview">
         {#if planning}<LoaderCircleIcon class="animate-spin" />{/if}{m.export_preview()}
       </Button>
@@ -351,11 +353,15 @@
     {#if plan}
       <ExportPlanView {plan} stale={!fresh} />
     {:else if !pinned}
-      <p class="text-xs leading-5 text-fg3" data-testid="export-plan-empty">{m.export_plan_hint()}</p>
+      <div class="flex max-w-[540px] flex-col gap-1.5 rounded-lg border border-dashed border-line2 bg-bg1/50 px-5 py-4" data-testid="export-plan-empty">
+        <h2 class="text-sm font-semibold text-fg">{m.export_preview_guide_title()}</h2>
+        <p class="text-xs leading-5 text-fg2">{m.export_plan_hint()}</p>
+        <p class="text-xs leading-5 text-fg3">{m.export_preview_guide_body()}</p>
+      </div>
     {/if}
 
-    <section class="flex flex-col" data-testid="export-history">
-      <h2 class="mb-1 text-xs font-medium text-fg2">{m.export_history()}</h2>
+    <section class="flex flex-col gap-2" data-testid="export-history">
+      <h2 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.export_history()}</h2>
       {#if history.isPending}
         <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
       {:else if history.isError}
@@ -366,17 +372,19 @@
       {:else if past.length === 0}
         <span class="text-xs text-fg3">{m.export_history_empty()}</span>
       {:else}
-        {#each past as record (record.export_id)}
-          <ExportRecord
-            {record}
-            job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
-            canReveal={platform.capabilities.revealInFileManager}
-            busy={acting}
-            oncancel={cancel}
-            onresume={resume}
-            onreveal={reveal}
-          />
-        {/each}
+        <div class="overflow-hidden rounded-lg border border-line bg-bg1/60 px-4">
+          {#each past as record (record.export_id)}
+            <ExportRecord
+              {record}
+              job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
+              canReveal={platform.capabilities.revealInFileManager}
+              busy={acting}
+              oncancel={cancel}
+              onresume={resume}
+              onreveal={reveal}
+            />
+          {/each}
+        </div>
       {/if}
     </section>
   </div>
