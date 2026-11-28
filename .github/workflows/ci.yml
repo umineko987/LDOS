@@ -33,7 +33,14 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Run native backend race tests
         working-directory: backend
-        run: go test -race ./...
+        run: |
+          go mod download
+          # The direct HTTPS fixture needs 443, but neither the tests nor the backend need root.
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+            exec sudo -Hu "$1" env PATH="$2" GOPROXY=off go test -race ./...
+          ' _ "$(id -un)" "$PATH"
       - name: Vet native backend
         working-directory: backend
         run: go vet ./...
