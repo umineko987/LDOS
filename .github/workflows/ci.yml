@@ -46,10 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Check out source and submodules
+      - name: Check out source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Set up Go for the native service
         uses: actions/setup-go@v6
@@ -57,7 +55,7 @@ jobs:
           go-version-file: desktop/go.mod
           cache-dependency-path: backend/go.sum
 
-      - name: Deploy clean locked CPU environments
+      - name: Deploy clean locked CPU model environment
         run: ./scripts/setup-linux.sh --device cpu --skip-mihomo
 
       - name: Verify locked interpreter and real CPU inference
@@ -66,41 +64,40 @@ jobs:
           .venv/bin/python dedup/dedup_core.py --prepare-models --model-dir "$PWD/.models" --device cpu
           .venv/bin/python scripts/run-real-model-smoke.py --base-images 2 --workers 1 --torch-threads 2 --torch-interop-threads 1
 
-      - name: Install locked test tools in both environments
-        shell: bash
+      - name: Install locked test tools
         run: |
-          for python_bin in ./.venv/bin/python ./gallery-dl-backend/.venv/bin/python; do
-            "$python_bin" -m pip install \
-              --disable-pip-version-check --no-input \
-              --require-hashes --only-binary=:all: \
-              -r gallery-dl-backend/requirements-test.txt
-          done
-
-      - name: Test native search with the real gallery executor
-        run: |
-          ./gallery-dl-backend/.venv/bin/python -c "import requests; import pathlib; assert pathlib.Path('gallery-dl-codeberg/gallery_dl/__init__.py').is_file()"
-          cd backend
-          go test -race -timeout 5m -count=1 ./internal/gallery ./internal/discovery
+          .venv/bin/python -m pip install \
+            --disable-pip-version-check --no-input \
+            --require-hashes --only-binary=:all: \
+            -r gallery-dl-backend/requirements-test.txt
 
       - name: Run repository tests
         run: ./.venv/bin/python -m unittest discover -s tests -v
 
-      - name: Run standalone gallery executor tests
-        run: PYTHONPATH=backend/executors ./gallery-dl-backend/.venv/bin/python -m unittest discover -s backend/executors/tests -v
-
       - name: Run Linux service smoke test
         run: ./scripts/smoke-linux-service.sh
 
+      - name: Set up Node.js for golden E2E
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: desktop/.node-version
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Run golden E2E against the native backend
+        working-directory: desktop
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e:golden
 
   frontend:
     name: Frontend checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Check out source and submodules
+      - name: Check out source
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Set up Go for mygo and the native backend
         uses: actions/setup-go@v6

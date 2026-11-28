@@ -11,5 +11,4 @@ fi
 
 # Preserve the original config location and relative-path semantics.
 cd "$script_dir"
-exec "$native_bin" --config "${GDL_BACKEND_CONFIG:-$script_dir/config.json}" \
-    --executors-dir "$script_dir/../backend/executors" "$@"
+exec "$native_bin" --config "${GDL_BACKEND_CONFIG:-$script_dir/config.json}" "$@"

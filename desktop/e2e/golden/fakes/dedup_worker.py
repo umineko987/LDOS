@@ -1,10 +1,4 @@
-"""去重 worker 替身：照常跑 dedup/dedup_review_worker.py 和 dedup_core.py（配置里关了 SSCD/DINO），
-只把完成度过滤模型换成按像素判断，不加载 ONNX：
-- 八成以上像素接近白色 → rough（草稿）；
-- 每个像素三个通道几乎相等 → monochrome（黑白）；
-- 其余 → polished。
-角色过滤（CCIP）不支持。
-"""
+"""运行真实去重 worker，仅以像素规则替代清洗模型和 DINOv2 推理。"""
 
 from __future__ import annotations
 
@@ -16,32 +10,47 @@ REPO = Path(__file__).resolve().parents[4]
 WORKER = REPO / "dedup" / "dedup_review_worker.py"
 sys.path.insert(0, str(WORKER.parent))
 
-from gdl_backend import review_filters  # noqa: E402  后端把 gallery-dl-backend 放进了 PYTHONPATH
+import dedup_models  # noqa: E402
+import review_filters  # noqa: E402
 
 
-class FakeCompleteness:
+class PixelFilters:
     def completeness(self, image) -> str:
         pixels = list(image.convert("RGB").getdata())
         white = sum(1 for r, g, b in pixels if min(r, g, b) > 235)
-        if white > 0.8 * len(pixels):
-            return "rough"
-        if all(max(r, g, b) - min(r, g, b) <= 8 for r, g, b in pixels):
-            return "monochrome"
-        return "polished"
+        return "rough" if white > 0.8 * len(pixels) else "polished"
+
+    def is_monochrome(self, image) -> bool:
+        return all(max(rgb) - min(rgb) <= 8 for rgb in image.convert("RGB").getdata())
 
 
 _original = review_filters.require_filter_capabilities
 
 
-def require_filter_capabilities(options, model_dir=None, python_executable=None):
-    # worker 里只传 model_dir：真实实现在这里加载 ONNX 模型。
-    if model_dir is not None and python_executable is None and (options["filter_monochrome"] or options["filter_sketch"]):
-        if options["filter_character"]:
-            raise review_filters.FilterConfigurationError("review_filter_unavailable", "黄金路径不支持角色过滤")
-        return FakeCompleteness()
-    return _original(options, model_dir, python_executable)
+def require_filter_capabilities(options, model_dir=None):
+    if options["filter_character"]:
+        raise review_filters.FilterConfigurationError("review_filter_unavailable", "黄金路径不支持角色过滤")
+    if model_dir is not None and (options["filter_monochrome"] or options["filter_sketch"]):
+        return PixelFilters()
+    return _original(options, model_dir)
 
 
+class PixelEmbeddings:
+    def __init__(self, *args, use_dino, use_sscd, **kwargs):
+        assert use_dino and not use_sscd
+
+    def encode_all(self, infos):
+        import numpy as np
+
+        # 按主色提供可重复的向量；真实去重仍需通过边缘、尺寸和结构门控。
+        colors = [np.argmax(info["color_small"].mean(axis=(0, 1))) for info in infos]
+        return {"dino": np.eye(3, dtype=np.float32)[colors]}
+
+    def close(self):
+        pass
+
+
+dedup_models.DeepEmbeddingExtractor = PixelEmbeddings
 review_filters.require_filter_capabilities = require_filter_capabilities
 sys.argv[0] = str(WORKER)
 runpy.run_path(str(WORKER), run_name="__main__")

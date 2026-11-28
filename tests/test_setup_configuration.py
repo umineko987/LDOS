@@ -20,8 +20,7 @@ class SetupConfigurationTests(unittest.TestCase):
         script = (ROOT / "scripts/setup-linux.sh").read_text(encoding="utf-8")
         start = script.index('config_path="$backend_dir/config.json"')
         end = script.index('if [[ $skip_models -eq 0 ]]; then', start)
-        env = dict(os.environ, backend_dir=str(backend), backend_python=sys.executable,
-                   dedup_python=sys.executable, device="cpu")
+        env = dict(os.environ, backend_dir=str(backend), dedup_python=sys.executable, device="cpu")
         return subprocess.run(
             ["bash", "-s"], input="set -euo pipefail\nstage_failed() { exit 1; }\n" + script[start:end],
             text=True, capture_output=True, env=env, timeout=10, check=False,
@@ -42,7 +41,7 @@ class SetupConfigurationTests(unittest.TestCase):
                             "--system-site-packages", str(venv)], check=True)
             config = venv / "pyvenv.cfg"
             original = config.read_bytes()
-            result = subprocess.run([installer, "--python", sys.executable, "--skip-submodule"],
+            result = subprocess.run([installer, "--python", sys.executable],
                                     env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}"},
                                     capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
@@ -51,63 +50,37 @@ class SetupConfigurationTests(unittest.TestCase):
             self.assertFalse((root / "gallery-dl-backend/.venv").exists())
 
     @unittest.skipUnless((3, 11) <= sys.version_info < (3, 15), "custom Python profile")
-    def test_legacy_executor_setup_is_optional(self) -> None:
-        for mode, flags, has_source, expect_git, expect_pip, success in (
-            ("default without source", [], False, False, False, True),
-            ("skip submodule without source", ["--skip-submodule"], False, False, False, True),
-            ("explicit without source", ["--with-executor-deps", "--skip-submodule"], False, False, False, False),
-            ("explicit fetch", ["--with-executor-deps"], False, True, True, True),
-            ("default with source", [], True, False, True, True),
-            ("skip deps with source", ["--skip-executor-deps"], True, False, False, True),
-        ):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                scripts = root / "scripts"
-                scripts.mkdir()
-                backend = root / "gallery-dl-backend"
-                backend.mkdir()
-                (root / "backend").mkdir()
-                installer = scripts / "setup-linux.sh"
-                shutil.copy(ROOT / "scripts/setup-linux.sh", installer)
-                shutil.copyfile(ROOT / "gallery-dl-backend/config.example.json", backend / "config.example.json")
-                (scripts / "go").symlink_to("/bin/true")
-                git = scripts / "git"
-                git.write_text(
-                    '#!/usr/bin/env bash\nset -eu\n: > "$GIT_LOG"\n'
-                    'mkdir -p "$2/gallery-dl-codeberg/gallery_dl"\n'
-                    ': > "$2/gallery-dl-codeberg/gallery_dl/__init__.py"\n',
-                    encoding="utf-8",
-                )
-                git.chmod(0o700)
-                (scripts / "pip.py").write_text(
-                    'import os, sys\nfrom pathlib import Path\n'
-                    'Path(os.environ["PIP_LOG"]).write_text(sys.argv[-1], encoding="utf-8")\n',
-                    encoding="utf-8",
-                )
-                if has_source:
-                    gallery = root / "gallery-dl-codeberg/gallery_dl"
-                    gallery.mkdir(parents=True)
-                    (gallery / "__init__.py").touch()
-
-                git_log, pip_log = root / "git.log", root / "pip.log"
-                result = subprocess.run(
-                    [installer, "--python", sys.executable, "--skip-mihomo", "--skip-dedup-deps", *flags],
-                    env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}", "PYTHONPATH": str(scripts),
-                         "GIT_LOG": str(git_log), "PIP_LOG": str(pip_log)},
-                    capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
-                self.assertEqual(git_log.exists(), expect_git)
-                self.assertEqual(pip_log.exists(), expect_pip)
-                if expect_pip:
-                    self.assertEqual(pip_log.read_text(encoding="utf-8"),
-                                     str(root / "desktop/release/requirements-executors.txt"))
-                if success:
-                    self.assertTrue((backend / "config.json").is_file())
-                    # The service smoke still uses this interpreter for its stdlib probes.
-                    self.assertTrue(os.access(backend / ".venv/bin/python", os.X_OK))
-                else:
-                    self.assertIn("--with-executor-deps 需要完整的 gallery-dl 源码", result.stderr)
+    def test_setup_creates_only_the_model_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            backend = root / "gallery-dl-backend"
+            backend.mkdir()
+            (root / "backend").mkdir()
+            installer = scripts / "setup-linux.sh"
+            shutil.copy(ROOT / "scripts/setup-linux.sh", installer)
+            shutil.copyfile(ROOT / "gallery-dl-backend/config.example.json", backend / "config.example.json")
+            (scripts / "go").symlink_to("/bin/true")
+            credential = backend / "credentials" / "managed" / "user.cookies"
+            credential.parent.mkdir(parents=True)
+            credential.write_text("fixture:secret", encoding="utf-8")
+            credential.chmod(0o644)
+            result = subprocess.run(
+                [installer, "--python", sys.executable, "--skip-mihomo", "--skip-dedup-deps"],
+                env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}"},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((backend / ".venv").exists())
+            settings = json.loads((backend / "config.json").read_text(encoding="utf-8"))
+            model_python = backend / settings["dedup"]["python_executable"]
+            self.assertEqual(model_python, backend / "../.venv/bin/python")
+            subprocess.run([model_python, "-I", "-c", "import sys; assert sys.prefix != sys.base_prefix"], check=True)
+            self.assertEqual(credential.read_text(encoding="utf-8"), "fixture:secret")
+            self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(credential.parent.stat().st_mode & 0o777, 0o700)
+            self.assertNotIn("fixture:secret", result.stdout + result.stderr)
 
     def test_fresh_install_allows_manual_proxy_start_without_auto_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,7 +92,8 @@ class SetupConfigurationTests(unittest.TestCase):
             settings = json.loads(path.read_text(encoding="utf-8"))
             self.assertIs(settings["proxy"]["enabled"], True)
             self.assertIs(settings["proxy"]["auto_start"], False)
-            self.assertEqual(settings["gallery"]["python_executable"], os.path.abspath(sys.executable))
+            self.assertIs(settings["dedup"]["enabled"], True)
+            self.assertEqual(settings["dedup"]["python_executable"], os.path.relpath(sys.executable, backend))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_reinstall_preserves_existing_user_proxy_and_credentials(self) -> None:
@@ -128,9 +102,11 @@ class SetupConfigurationTests(unittest.TestCase):
             path = backend / "config.json"
             original = '{"proxy":{"enabled":false,"auto_start":true,"subscription_urls":["https://fixture.invalid/private-sub"]},"auth":{"authorization_proxy":"http://fixture:secret@127.0.0.1:7890"}}\n'
             path.write_text(original, encoding="utf-8")
+            path.chmod(0o644)
             result = self.run_config_step(backend)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("private-sub", result.stdout + result.stderr)
             self.assertNotIn("fixture:secret", result.stdout + result.stderr)
 

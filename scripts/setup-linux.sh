@@ -5,7 +5,6 @@ umask 077
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(CDPATH= cd -- "$script_dir/.." && pwd)"
 backend_dir="$root_dir/gallery-dl-backend"
-backend_venv="$backend_dir/.venv"
 dedup_venv="$root_dir/.venv"
 model_dir="$root_dir/.models"
 device="cpu"
@@ -15,8 +14,6 @@ proxy_url=""
 skip_models=1
 tagger_torch=0
 skip_mihomo=0
-skip_submodule=0
-executor_deps=auto
 skip_dedup_deps=0
 
 usage() {
@@ -25,16 +22,12 @@ usage() {
 
   --device cpu|cuda       去重设备，Linux 无 GPU 部署使用 cpu（默认）
   --python PATH           显式使用自选 Python 3.11–3.14（默认下载发行锁中的解释器）
-  --proxy URL             本次 git/pip/Mihomo/模型下载使用的 HTTP(S) 代理
+  --proxy URL             本次 pip/Mihomo/模型下载使用的 HTTP(S) 代理
   --no-proxy              明确关闭本次安装的全部代理环境变量
   --with-models           下载或校验 SSCD/DINOv2 权重
   --skip-models           不下载权重（默认）
   --tagger-torch          安装 CPU 版 Canary/PixAI 附加依赖
   --skip-mihomo           跳过 Mihomo 安装
-  --with-executor-deps    安装可选 gallery-dl 执行器依赖（仅用于旧版手动目标兼容）
-                          默认仅在已有 gallery-dl 源码时安装，不下载源码
-  --skip-submodule        与 --with-executor-deps 一起使用时，仅使用已有 gallery-dl 源码
-  --skip-executor-deps    不安装可选执行器依赖（venv 仍会检查/创建）
   --skip-dedup-deps       跳过去重依赖安装（venv 仍会检查/创建）
   -h, --help              显示帮助
 EOF
@@ -43,8 +36,8 @@ EOF
 fail_missing() {
     local name="$1"
     printf '错误：缺少系统依赖：%s\n' "$name" >&2
-    printf 'Debian/Ubuntu：sudo apt install python3 python3-venv git curl ca-certificates gzip coreutils\n' >&2
-    printf 'Arch Linux：sudo pacman -S python git curl ca-certificates gzip coreutils\n' >&2
+    printf 'Debian/Ubuntu：sudo apt install python3 python3-venv curl ca-certificates gzip coreutils\n' >&2
+    printf 'Arch Linux：sudo pacman -S python curl ca-certificates gzip coreutils\n' >&2
     printf '另需 Go 1.27.3，并将 go 放入 PATH。\n' >&2
     printf '安装器不会自动运行 sudo。\n' >&2
     exit 1
@@ -99,9 +92,6 @@ while [[ $# -gt 0 ]]; do
         --skip-models) skip_models=1; shift ;;
         --tagger-torch) tagger_torch=1; shift ;;
         --skip-mihomo) skip_mihomo=1; shift ;;
-        --skip-submodule) skip_submodule=1; shift ;;
-        --with-executor-deps) executor_deps=required; shift ;;
-        --skip-executor-deps|--skip-backend-deps) executor_deps=skip; shift ;;
         --skip-dedup-deps) skip_dedup_deps=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf '错误：未知选项：%s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -163,55 +153,27 @@ python_version="$("$python_cmd" -c 'import platform; print(platform.python_versi
     exit 1
 }
 base_python="$("$python_cmd" -I -c 'import sys; print(sys._base_executable)')"
-for venv_path in "$backend_venv" "$dedup_venv"; do
-    [[ -e "$venv_path" || -L "$venv_path" ]] || continue
-    if [[ -L "$venv_path" || ! -f "$venv_path/pyvenv.cfg" ]] ||
-       ! grep -iqx 'include-system-site-packages = false' "$venv_path/pyvenv.cfg" ||
-       ! "$venv_path/bin/python" -I -c 'import os, sys; sys.exit(sys.prefix == sys.base_prefix or not os.path.samefile(sys._base_executable, sys.argv[1]))' "$base_python"; then
-        printf '错误：现有环境 %s 与所选解释器不匹配或未隔离；请先移走该环境再重试。未覆盖。\n' "$venv_path" >&2
+if [[ -e "$dedup_venv" || -L "$dedup_venv" ]]; then
+    if [[ -L "$dedup_venv" || ! -f "$dedup_venv/pyvenv.cfg" ]] ||
+       ! grep -iqx 'include-system-site-packages = false' "$dedup_venv/pyvenv.cfg" ||
+       ! "$dedup_venv/bin/python" -I -c 'import os, sys; sys.exit(sys.prefix == sys.base_prefix or not os.path.samefile(sys._base_executable, sys.argv[1]))' "$base_python"; then
+        printf '错误：现有环境 %s 与所选解释器不匹配或未隔离；请先移走该环境再重试。未覆盖。\n' "$dedup_venv" >&2
         exit 1
     fi
-done
+fi
 printf 'LDOS Linux 安装：device=%s，Python=%s，下载代理=%s\n' \
     "$device" "$python_version" "$(proxy_description)"
-
-gallery_source="$root_dir/gallery-dl-codeberg/gallery_dl/__init__.py"
-if [[ "$executor_deps" == required ]]; then
-    if [[ $skip_submodule -eq 0 ]]; then
-        command -v git >/dev/null 2>&1 || fail_missing git
-        git -C "$root_dir" submodule update --init --recursive -- gallery-dl-codeberg || stage_failed "可选 gallery-dl submodule 初始化"
-    fi
-    if [[ ! -f "$gallery_source" ]]; then
-        printf '错误：--with-executor-deps 需要完整的 gallery-dl 源码；请补全源码或移除 --skip-submodule 后重试。\n' >&2
-        exit 1
-    fi
-elif [[ "$executor_deps" == auto && ! -f "$gallery_source" ]]; then
-    printf '未找到 gallery-dl 源码；如需手动目标兼容，请使用 --with-executor-deps。\n'
-    executor_deps=skip
-fi
 
 printf '构建 Go 业务后端（推荐 Go 1.27.3）。\n'
 mkdir -p "$root_dir/backend/build"
 (cd "$root_dir/backend" && CGO_ENABLED=0 go build -trimpath -o build/ldos-backend ./cmd/ldos-backend) || stage_failed "Go 后端构建"
 
-for venv_path in "$backend_venv" "$dedup_venv"; do
-    if [[ ! -x "$venv_path/bin/python" ]]; then
-        printf '创建虚拟环境：%s\n' "$venv_path"
-        "$python_cmd" -m venv "$venv_path" || stage_failed "venv 创建"
-    else
-        printf '复用虚拟环境：%s\n' "$venv_path"
-    fi
-done
-
-backend_python="$backend_venv/bin/python"
 dedup_python="$dedup_venv/bin/python"
-
-if [[ "$executor_deps" != skip ]]; then
-    "$backend_python" -m pip install --disable-pip-version-check --no-input \
-        --require-hashes --only-binary=:all: \
-        -r "$root_dir/desktop/release/requirements-executors.txt" || stage_failed "gallery-dl 执行器锁定依赖安装"
+if [[ ! -x "$dedup_python" ]]; then
+    printf '创建虚拟环境：%s\n' "$dedup_venv"
+    "$python_cmd" -m venv "$dedup_venv" || stage_failed "venv 创建"
 else
-    printf '跳过可选 gallery-dl 执行器依赖安装。\n'
+    printf '复用虚拟环境：%s\n' "$dedup_venv"
 fi
 
 if [[ $skip_dedup_deps -eq 0 ]]; then
@@ -361,15 +323,14 @@ config_path="$backend_dir/config.json"
     exit 1
 }
 if [[ ! -e "$config_path" ]]; then
-    "$backend_python" - "$backend_dir/config.example.json" "$config_path" "$backend_python" "$dedup_python" "$device" <<'PY' || stage_failed "配置生成"
+    "$dedup_python" - "$backend_dir/config.example.json" "$config_path" "$dedup_python" "$device" <<'PY' || stage_failed "配置生成"
 import json
 import os
 import sys
 from pathlib import Path
 
-example, destination, backend_python, dedup_python, device = sys.argv[1:]
+example, destination, dedup_python, device = sys.argv[1:]
 data = json.loads(Path(example).read_text(encoding="utf-8"))
-data["gallery"]["python_executable"] = os.path.abspath(backend_python)
 # 安装下载代理与项目抓取代理池不同；允许配置节点源后手动启动，默认不自动启动。
 data["proxy"]["enabled"] = True
 data["proxy"]["auto_start"] = False
