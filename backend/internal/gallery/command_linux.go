@@ -1,5 +1,4 @@
-// Package gallery owns Linux gallery-dl subprocess orchestration. Python is used
-// only as the temporary gallery-dl library executor, never as a business service.
+// Package gallery owns native image downloads and the optional legacy executor.
 package gallery
 
 import (
@@ -37,6 +36,7 @@ type Settings struct {
 	TerminateGrace   time.Duration
 	MaxLogLineChars  int
 	ForbiddenArgs    []string
+	OutputRoots      []string
 }
 
 type EHDownloadOptions struct {
@@ -72,6 +72,9 @@ type RunRequest struct {
 	StallTimeout time.Duration
 	// Calls are serialized across streams. Errors are ignored to keep draining.
 	OnLine func(stream, line string) error
+	// OnArtifact reports only a published native image, never its sidecar.
+	OnArtifact  func(path string) error
+	ValidateURL func(context.Context, string) error
 }
 
 type CaptureRequest struct {
@@ -89,6 +92,7 @@ type ProcessResult struct {
 type RunResult struct {
 	ProcessResult
 	OutputTail string
+	Native     bool
 }
 
 type CaptureResult struct {
@@ -100,6 +104,7 @@ type CaptureResult struct {
 type Runner struct {
 	settings      Settings
 	executorsRoot string
+	native        bool
 	mu            sync.Mutex
 	active        map[string]*activeProcess
 }
@@ -109,18 +114,52 @@ type activeProcess struct {
 	done   chan struct{}
 }
 
+// New constructs the isolated legacy executor for callers that use its protocol.
 func New(settings Settings, executorsRoot string) (*Runner, error) {
-	if settings.RepoPath == "" || settings.CacheFile == "" {
-		return nil, errors.New("gallery RepoPath and CacheFile are required")
-	}
-	if executorsRoot == "" {
-		return nil, errors.New("gallery executors root is required")
+	if settings.RepoPath == "" || executorsRoot == "" {
+		return nil, errors.New("legacy gallery requires RepoPath and an executors root")
 	}
 	if info, err := os.Stat(filepath.Join(executorsRoot, "ldos_gallery", "worker_entry.py")); err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("gallery executor package not found: %s", executorsRoot)
 	}
+	return newRunner(settings, executorsRoot)
+}
+
+// NewNative owns the five native sites. The optional legacy executor is used
+// only for out-of-scope sites and ancillary legacy protocols.
+func NewNative(settings Settings, legacyExecutorsRoot string) (*Runner, error) {
+	r, err := newRunner(settings, legacyExecutorsRoot)
+	if err != nil {
+		return nil, err
+	}
+	r.native = true
+	return r, nil
+}
+
+func (r *Runner) NativeChannels() bool { return r.native }
+
+func (r *Runner) legacyAvailable() bool {
+	if r.executorsRoot == "" || r.settings.RepoPath == "" {
+		return false
+	}
+	for _, path := range []string{filepath.Join(r.executorsRoot, "ldos_gallery", "worker_entry.py"), filepath.Join(r.settings.RepoPath, "gallery_dl", "__init__.py")} {
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	_, err := exec.LookPath(r.settings.PythonExecutable)
+	return err == nil
+}
+
+func newRunner(settings Settings, executorsRoot string) (*Runner, error) {
+	if settings.CacheFile == "" {
+		return nil, errors.New("gallery CacheFile is required")
+	}
 	var err error
 	for _, path := range []*string{&settings.RepoPath, &settings.CacheFile, &executorsRoot} {
+		if *path == "" {
+			continue
+		}
 		*path, err = filepath.Abs(*path)
 		if err != nil {
 			return nil, err
@@ -273,6 +312,9 @@ type preparedProcess struct {
 }
 
 func (r *Runner) prepare(req Request, stall time.Duration) (*preparedProcess, error) {
+	if r.executorsRoot == "" {
+		return nil, errors.New("legacy gallery executor is not configured")
+	}
 	info, err := os.Stat(filepath.Join(r.settings.RepoPath, "gallery_dl", "__init__.py"))
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("gallery-dl 源码目录无效: %s", r.settings.RepoPath)

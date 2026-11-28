@@ -39,6 +39,7 @@ type RunRequest struct {
 	Policy                                  Policy
 	ExtraArgs                               []string
 	OnLine                                  func(stream, line string) error
+	OnArtifact                              func(path string) error
 	OnStarted                               func(pid int, marker string) error
 }
 
@@ -46,6 +47,7 @@ type RunResult struct {
 	ExitCode   *int
 	OutputTail string
 	TimedOut   bool
+	Decision   *Decision // native outcomes do not have a child exit code
 }
 
 // Runner owns the child until it and its output readers have stopped. Cancelling

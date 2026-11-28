@@ -27,15 +27,67 @@ type SiteInfo struct {
 // earlier caller deadline wins; even an unbounded context gets ResolveTimeout.
 // Cancellation and errors return only after the worker has been reaped.
 func (r *Runner) Resolve(ctx context.Context, url string) (SiteInfo, error) {
+	if r.native {
+		if err := ctx.Err(); err != nil {
+			return SiteInfo{}, err
+		}
+		target, owned, err := classifyNativeURL(url)
+		if owned || err != nil || !r.legacyAvailable() {
+			return target.info, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return SiteInfo{}, err
+	}
 	output, err := r.resolveOutput(ctx, Request{ID: "resolve", URL: url, resolve: true}, 1)
 	if err != nil {
 		return SiteInfo{}, err
 	}
-	return parseSiteInfo(output)
+	info, err := parseSiteInfo(output)
+	if r.native && nativeCategory(info.Site) != "" {
+		return SiteInfo{}, ErrUnsupportedNativeURL
+	}
+	return info, err
 }
 
 // ResolveBatch selects extractors in input order in one supervised worker.
 func (r *Runner) ResolveBatch(ctx context.Context, urls []string) ([]SiteInfo, error) {
+	if !r.native {
+		return r.resolveLegacyBatch(ctx, urls)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	infos := make([]SiteInfo, len(urls))
+	var remaining []string
+	var positions []int
+	for i, raw := range urls {
+		target, owned, err := classifyNativeURL(raw)
+		if err != nil {
+			return nil, fmt.Errorf("resolve URL %d: %w", i+1, err)
+		}
+		infos[i] = target.info
+		if !owned {
+			remaining = append(remaining, raw)
+			positions = append(positions, i)
+		}
+	}
+	if len(remaining) != 0 && r.legacyAvailable() {
+		legacy, err := r.resolveLegacyBatch(ctx, remaining)
+		if err != nil {
+			return nil, err
+		}
+		for i, row := range legacy {
+			if nativeCategory(row.Site) != "" {
+				return nil, fmt.Errorf("resolve URL %d: %w", positions[i]+1, ErrUnsupportedNativeURL)
+			}
+			infos[positions[i]] = row
+		}
+	}
+	return infos, nil
+}
+
+func (r *Runner) resolveLegacyBatch(ctx context.Context, urls []string) ([]SiteInfo, error) {
 	input, err := json.Marshal(urls)
 	if err != nil {
 		return nil, err

@@ -1,12 +1,12 @@
 # Native Linux gallery orchestration
 
-`gallery.New(settings, executorsRoot) (*Runner, error)` accepts local `Settings`,
-not the backend config type. `executorsRoot` must contain
-`ldos_gallery/worker_entry.py` (in this checkout: `backend/executors`). A missing
-root or an old `gdl_backend`-only root is rejected; there is no legacy fallback.
-`RepoPath` points to the vendored gallery-dl checkout; `CacheFile` remains required
-by the Runner constructor but is not used by Resolve. No third-party Go dependency
-is added; diagnostic masking uses `internal/redaction.Text`.
+`gallery.NewNative(settings, optionalExecutorsRoot)` is the production runner.
+Danbooru, Pixiv, Twitter/X, E-Hentai/ExHentai, and Pawchive resolve and run in Go,
+without Python, the gallery-dl checkout, or an executor directory. Unsupported
+paths on these hosts and mismatched site prefixes never reach the legacy worker.
+`CacheFile` is required by the runner but local URL resolution does not open it.
+For other sites the runner checks optional Python gallery-dl assets only when
+called. `gallery.New` retains the legacy-only protocol for standalone callers.
 
 ## API
 
@@ -18,8 +18,10 @@ is added; diagnostic masking uses `internal/redaction.Text`.
   `CredentialsRef`, `Site`; `HTTPTimeout`, `TaskTimeout time.Duration`;
   `GalleryRetries int`, `ExtraArgs []string`, `EHDownload *EHDownloadOptions`,
   `OnStarted func(pid int, marker string) error`. Paths/policies are caller-resolved.
-- `Run(ctx, RunRequest) (RunResult, error)`: embeds Request, adds `StallTimeout`
-  and `OnLine func(stream, line string) error`; returns `OutputTail`.
+- `Run(ctx, RunRequest) (RunResult, error)`: embeds Request, adds `StallTimeout`,
+  `OnLine`, the native URL validator, and `OnArtifact` for committed native files.
+  Native calls have no child PID or marker. Errors and diagnostic tails are
+  classified by the scheduler; log lines are never the native artifact source.
 - `Capture(ctx, CaptureRequest) (CaptureResult, error)`: embeds Request, adds
   `MaxOutputBytes int64` (zero = combined 64 MiB); returns `Stdout`, `Stderr`.
 - Both results embed `ProcessResult`: `PID`, `ExitCode`, `Marker`, `TimedOut`.
@@ -31,6 +33,7 @@ is added; diagnostic masking uses `internal/redaction.Text`.
   `Site`, `Subcategory`, `Extractor`, `Supported`, `Host` with matching lowercase
   JSON names. Callers may map these to `tasks.SiteInfo`; gallery imports neither
   tasks nor httpapi. No `OutputDir` is required or created, and no cache is opened.
+  Migrated URLs resolve locally. For other URLs sent to the legacy resolver:
   A five-second context deadline (or the caller's earlier deadline) and combined
   16 KiB stdout/stderr capture budget are mandatory. It uses Capture and the same
   supervisor/active registry with unique resolve IDs, so StopAll also waits for
@@ -38,15 +41,12 @@ is added; diagnostic masking uses `internal/redaction.Text`.
   termination grace and bounded pipe drain. A nonzero exit, malformed/missing/null
   fields, unexpected fields or trailing output is an error, not unsupported=false.
   Cancellation/deadline and `ErrCaptureLimit` remain inspectable with `errors.Is`.
-- `ResolveBatch(ctx, urls)` uses the same supervisor and deadline for one group
-  of local lookups. URLs are a JSON array on stdin (`--resolve-batch --`); the
-  result must contain one valid `SiteInfo` per input in order. Crawl admission
-  and media planning group up to 50 URLs, with a 16 KiB capture budget per URL.
-- `ResolveDanbooruAuth(ctx, Request) (http.Header, error)` resolves the effective
-  Danbooru account and Cookie headers offline using the worker's configuration
-  precedence. Its secret-bearing response stays in private pipes, outside Capture
-  diagnostics. Invalid or unsupported authentication fails explicitly instead of
-  falling back to anonymous requests.
+- `ResolveBatch(ctx, urls)` preserves input order across native and optional
+  legacy results. Legacy URLs use one `--resolve-batch --` worker (JSON array on
+  stdin) under the same deadline and a 16 KiB capture budget per URL.
+- `ResolveDanbooruAuth(ctx, Request) (http.Header, error)` locally resolves the
+  effective Danbooru account and Cookie headers without logging them. Invalid
+  or unsupported authentication fails explicitly; there is no anonymous fallback.
 - `DanbooruRatePath()` identifies the shared rate-limit file beside `CacheFile`.
   Go API calls and Python workers use the same file for one metadata request per
   second and shared `Retry-After` cooldowns. CDN media downloads are unaffected.
@@ -59,7 +59,7 @@ is added; diagnostic masking uses `internal/redaction.Text`.
   control flag is recognized. Exact `gdl_backend.worker_entry` identity is accepted
   only to clean up orphaned pre-migration workers; new commands never use it.
 
-## Boundaries
+## Optional legacy worker boundaries
 
 - Go owns argv/abbreviation validation, credential/environment resolution, process
   sessions, timeout/stall supervision, stream draining, bounded capture, cancellation
@@ -87,10 +87,6 @@ is added; diagnostic masking uses `internal/redaction.Text`.
   normalization, generic/directlink/recursive host fallback and twimg-to-twitter
   mapping preserve the legacy site.py behavior. Invalid vendor roots fail rather
   than reporting an unsupported URL.
-- This is an executor split, not the complete backend migration. Runtime composition
-  must supply an explicit executors directory (planned `--executors-dir`) and map
-  SiteInfo at the integration boundary. Config/main/tasks/default startup, auth,
-  HTTP and scheduling are outside this package change.
 - Descendants retaining the worker process group are terminated. Deliberate session
   escape is not contained; orphan grandchildren are reaped by init, not this runner.
   Stale workers are not owned children and cannot be reaped with exec.Wait.

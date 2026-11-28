@@ -9,12 +9,20 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"ldos/backend/internal/nativesites"
 )
 
 // ResolveDanbooruAuth evaluates the same command/config/credential precedence as
 // extraction, offline. Secret-bearing stdout is consumed privately, never sent
 // through diagnostic redaction, callbacks or CaptureResult.
 func (r *Runner) ResolveDanbooruAuth(ctx context.Context, req Request) (http.Header, error) {
+	if r.NativeChannels() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nativesites.DanbooruHeaders(nativesites.Input{Site: "danbooru", URL: req.URL, CookiesFile: req.CookiesFile, ConfigFile: req.ConfigFile, CredentialsRef: req.CredentialsRef})
+	}
 	ctx, cancel := context.WithTimeout(ctx, ResolveTimeout)
 	defer cancel()
 	req.ID = "danbooru-auth"

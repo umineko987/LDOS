@@ -26,6 +26,18 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if r.native {
+		target, owned, err := classifyNativeURL(req.URL)
+		if err != nil {
+			return result, err
+		}
+		if owned || nativeCategory(req.Site) != "" {
+			return r.runNative(ctx, req, target)
+		}
+		if !r.legacyAvailable() {
+			return result, ErrUnsupportedNativeURL
+		}
+	}
 	p, err := r.prepare(req.Request, req.StallTimeout)
 	if err != nil {
 		return result, err
@@ -85,6 +97,12 @@ func (r *Runner) Capture(ctx context.Context, req CaptureRequest) (CaptureResult
 	result := CaptureResult{ProcessResult: ProcessResult{ExitCode: -1}}
 	if err := ctx.Err(); err != nil {
 		return result, err
+	}
+	if r.native && !req.resolve {
+		_, owned, err := classifyNativeURL(req.URL)
+		if owned || err != nil || nativeCategory(req.Site) != "" {
+			return result, ErrUnsupportedNativeURL
+		}
 	}
 	limit := req.MaxOutputBytes
 	if limit == 0 {
