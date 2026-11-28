@@ -17,7 +17,7 @@
   import StatusIcon from "./status-icon.svelte";
   import TaskLog from "./task-log.svelte";
 
-  // 下载任务（gallery-dl 子进程）列表 + 选中任务的日志。有未结束的任务时定时重拉列表。
+  // 下载任务列表 + 选中任务的日志。有未结束的任务时定时重拉列表。
   let { now }: { now: number } = $props();
 
   const POLL_MS = 3_000;

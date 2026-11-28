@@ -64,7 +64,9 @@ func (s *Service) rebindTrashMount(ctx context.Context, root *SafeRoot, it *oper
 	}
 	for i, rel := range itemPaths(*it, false) {
 		st, key := &n.Image, "content_sha256"
-		if i != 0 {
+		if n.Provenance != nil && rel == it.Target+".json" {
+			st, key = n.Provenance, ""
+		} else if i != 0 {
 			st, key = &n.Caption, "txt_sha256"
 		}
 		if st.Device != old.Device || st.Inode == 0 {

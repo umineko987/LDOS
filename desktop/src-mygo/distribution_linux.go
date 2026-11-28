@@ -49,10 +49,10 @@ func isFile(path string) bool {
 func packagedSpec(resourceDir string, paths applicationPaths, origin string, getenv func(string) string) (launchSpec, error) {
 	backendRoot := packagedBackendRoot(resourceDir)
 	appRoot := filepath.Join(backendRoot, "app")
+	// Dedup and tagging still require the bundled Python runtime.
 	python := filepath.Join(backendRoot, "runtime", "python", "bin", "python3.13")
 	for _, path := range []string{
-		python, filepath.Join(backendRoot, "bin", "ldos-backend"), filepath.Join(appRoot, "executors", "ldos_gallery", "worker_entry.py"),
-		filepath.Join(appRoot, "gallery-dl-codeberg", "gallery_dl", "__init__.py"),
+		python, filepath.Join(backendRoot, "bin", "ldos-backend"),
 		filepath.Join(appRoot, "dedup_review_worker.py"), filepath.Join(appRoot, "dedup_core.py"),
 		filepath.Join(backendRoot, "release-manifest.json"),
 	} {
@@ -76,7 +76,7 @@ func packagedSpec(resourceDir string, paths applicationPaths, origin string, get
 	} else if err != nil {
 		return launchSpec{}, err
 	}
-	return specFromPaths(filepath.Join(backendRoot, "bin", "ldos-backend"), appRoot, filepath.Join(appRoot, "executors"), configPath, origin, map[string]string{
+	return specFromPaths(filepath.Join(backendRoot, "bin", "ldos-backend"), appRoot, configPath, origin, map[string]string{
 		"LDOS_DESKTOP_RESOURCE_ROOT": backendRoot,
 		"LDOS_DESKTOP_DATA_ROOT":     paths.data,
 		"LDOS_DESKTOP_PYTHON":        python,
@@ -96,7 +96,7 @@ func writeInitialConfig(configPath, appRoot, dataRoot, python string) error {
 		"allowed_config_roots": []string{credentialsDir},
 		"allowed_cookie_roots": []string{credentialsDir},
 		"server":               map[string]any{"host": "127.0.0.1", "port": 8787, "cors_origins": []string{"mygo://localhost"}, "allow_private_targets": false, "strict_target_dns": true},
-		"gallery":              map[string]any{"repo_path": filepath.Join(appRoot, "gallery-dl-codeberg"), "cache_file": filepath.Join(credentialsDir, "managed", "gallery-dl-cache.sqlite3"), "python_executable": python, "migrate_default_auth": false},
+		"gallery":              map[string]any{"cache_file": filepath.Join(credentialsDir, "managed", "gallery-dl-cache.sqlite3"), "migrate_default_auth": false},
 		"auth":                 map[string]any{"chrome_executable": "", "authorization_proxy": ""},
 		"proxy":                map[string]any{"enabled": false, "auto_start": false, "engine": "native", "subscription_urls": []string{}, "inline_nodes": []string{}, "allowed_node_roots": []string{filepath.Join(dataRoot, "subscriptions")}, "transport_core_enabled": false},
 		"dedup":                map[string]any{"enabled": false, "python_executable": python, "worker_script": filepath.Join(appRoot, "dedup_review_worker.py"), "core_script": filepath.Join(appRoot, "dedup_core.py"), "atlas_script": filepath.Join(appRoot, "atlas_worker.py"), "model_dir": filepath.Join(dataRoot, "models"), "device": "auto"},

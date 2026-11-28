@@ -9,22 +9,12 @@ import (
 	"testing"
 
 	"ldos/backend/internal/datasets"
-	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/network"
 	"ldos/backend/internal/workbench"
 )
 
-type workbenchFixtureCapture struct {
-	t                  *testing.T
-	site, target, dump string
-}
-
-func (f workbenchFixtureCapture) Capture(_ context.Context, request gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	if request.URL != f.target || request.Site != f.site {
-		f.t.Fatalf("unexpected discovery request %s %s", request.Site, request.URL)
-	}
-	return gallery.CaptureResult{Stdout: f.dump}, nil
-}
+type workbenchFixture struct{ site, target, preview string }
 
 type workbenchFixtureValidator struct{ network.URLValidator }
 
@@ -34,32 +24,47 @@ func (v workbenchFixtureValidator) ValidateDirect(_ context.Context, target stri
 }
 
 func TestNativeWorkbenchBrowseAndCollect(t *testing.T) {
-	for _, tc := range []struct{ site, source, target, dump, selected string }{
+	for _, tc := range []struct{ site, source, target, preview, selected string }{
 		{
 			"pixiv", "https://pixiv.net/search.php?word=猫+C%2B%2B&token=unused",
 			"https://www.pixiv.net/search.php?order=date_d&s_mode=s_tag&word=%E7%8C%AB+C%2B%2B",
-			`[[2,{"id":101,"title":"Selected","page_count":2,"user":{"name":"Fixture"}}],[3,"https://i.pximg.net/img-original/img/2025/01/01/00/00/00/101_p0.jpg",{"id":101}],[2,{"id":102,"page_count":1}],[2,{"id":103,"page_count":1}]]`,
+			"https://i.pximg.net/img-master/img/2025/01/01/00/00/00/101_p0_master1200.jpg",
 			"https://www.pixiv.net/artworks/101",
 		},
 		{
 			"twitter", "https://twitter.com/search?q=%23猫&f=user",
 			"https://x.com/search?q=%23%E7%8C%AB+filter%3Amedia",
-			`[[2,{"tweet_id":101,"count":2,"author":{"name":"Fixture"}}],[3,"https://pbs.twimg.com/media/Photo?format=jpg",{"tweet_id":101}],[2,{"tweet_id":102,"count":1}],[2,{"tweet_id":103,"count":1}]]`,
+			"https://pbs.twimg.com/media/Photo?format=jpg&name=small",
 			"https://x.com/fixture/status/101",
 		},
 	} {
 		t.Run(tc.site, func(t *testing.T) {
-			testNativeWorkbenchBrowseAndCollect(t, workbenchFixtureCapture{t: t, site: tc.site, target: tc.target, dump: tc.dump}, tc.source, tc.selected)
+			testNativeWorkbenchBrowseAndCollect(t, workbenchFixture{tc.site, tc.target, tc.preview}, tc.source, tc.selected)
 		})
 	}
 }
 
-func testNativeWorkbenchBrowseAndCollect(t *testing.T, capture workbenchFixtureCapture, source, selected string) {
+func testNativeWorkbenchBrowseAndCollect(t *testing.T, capture workbenchFixture, source, selected string) {
 	t.Helper()
 	b, _ := nativeBusinessFixture(t, false)
 	// Leave the real crawl creation and dataset registration wired, without executing queued work.
 	nativeOK(t, b.crawls.Stop())
-	b.discovery.Transport.Gallery = capture
+	b.discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, emit func(nativesites.Item) error) error {
+		if in.Site != capture.site || in.URL != capture.target || in.Limit != 3 || in.Keyword != "" {
+			t.Fatalf("unexpected native timeline: %+v", in)
+		}
+		for _, id := range []string{"101", "102", "103"} {
+			work := strings.TrimSuffix(selected, "101") + id
+			count := 1
+			if id == "101" {
+				count = 2
+			}
+			if err := emit(nativesites.Item{ID: id, URL: work, Kind: "work", Title: "Selected", Author: "Fixture", PreviewURL: capture.preview, MediaCount: count}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	b.discovery.Transport.Validator = workbenchFixtureValidator{}
 	dataset, err := b.datasets.Create(b.ctx, datasets.CreateOptions{Name: "Workbench", Kind: "character"})
 	nativeOK(t, err)

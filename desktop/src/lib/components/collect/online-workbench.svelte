@@ -4,6 +4,7 @@
   import SearchIcon from "@lucide/svelte/icons/search";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
@@ -12,17 +13,15 @@
   import {
     browseCollect,
     collectMediaUrl,
+    collectPreviewCapacity,
+    countCollect,
     createCollectSubmitTracker,
     resolveCollect,
     submitCollect,
+    type CollectResolveResponse,
     type CollectSiteStatus,
   } from "#lib/api/queries/collect.ts";
-  import {
-    autocompleteDanbooru,
-    createDanbooruRequestScope,
-    replaceLastDanbooruTag,
-    type DanbooruTagSuggestion,
-  } from "#lib/api/queries/danbooru.ts";
+  import { createDanbooruRequestScope } from "#lib/api/queries/danbooru.ts";
   import { datasetKeys, invalidateForDatasetEvent } from "#lib/api/queries/datasets.ts";
   import { accounts, accountsQuery, networkKeys } from "#lib/api/queries/network.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -53,13 +52,14 @@
   import { accountsView, authorizingSite } from "#lib/domain/network.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
-  import { COLLECT_SITES, type CollectSite } from "#lib/prefs/prefs.ts";
   import { prefs } from "#lib/prefs/prefs.svelte.ts";
-  import { cn } from "#lib/utils.ts";
+  import { COLLECT_SITES, type CollectSite } from "#lib/prefs/prefs.ts";
 
   import CollectCard from "./collect-card.svelte";
   import CollectRangeBar from "./collect-range-bar.svelte";
   import CollectSourceRail from "./collect-source-rail.svelte";
+  import { collectLookupFeedback } from "./collect-lookup-feedback.ts";
+  import { PreviewQueue } from "./preview-queue.ts";
 
   let {
     datasetId,
@@ -79,19 +79,27 @@
     readonly error: string | null;
   };
 
-  const URL_OR_HANDLE_RE = /^(?:https?:\/\/|(?:www\.|mobile\.)?(?:pixiv\.net|x\.com|twitter\.com|danbooru\.donmai\.us|e-hentai\.org|exhentai\.org|pawchive\.(?:pw|st))|@[A-Za-z0-9_]{1,15})/i;
+  const URL_OR_HANDLE_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?:https?|ftp|file|javascript|data|mailto):|\/\/|(?:www\.|mobile\.)?(?:pixiv\.net|x\.com|twitter\.com|danbooru\.donmai\.us|e-hentai\.org|exhentai\.org|pawchive\.(?:pw|st))(?:[/:?#]|$)|@[A-Za-z0-9_]{1,15}$)/;
 
   const uid = $props.id();
   const api = useApi();
   const client = useQueryClient();
-  const resolveScope = createDanbooruRequestScope();
+  let resolveController = new AbortController();
   const browseScope = createDanbooruRequestScope();
-  const autocompleteScope = createDanbooruRequestScope();
   const submitTracker = createCollectSubmitTracker();
+  let countController = new AbortController();
+  onDestroy(() => {
+    resolveController.abort();
+    browseScope.cancel();
+    countController.abort();
+  });
 
   let input = $state("");
-  let resolving = $state(false);
-  let resolveError = $state<string | null>(null);
+  type Lookup = { sites: CollectSite[]; response?: CollectResolveResponse; error?: string };
+  let lookups = $state.raw<Lookup[]>([]);
+  let chosenArtistId: number | undefined;
+  const artistChoiceGroup = $derived(lookups.find((group) => group.response?.artist_candidates?.length));
+  const resolving = $derived(lookups.some((group) => !group.response && group.error === undefined));
   let submitError = $state<string | null>(null);
   let submitting = $state(false);
   let pendingAuthSite = $state<string | null>(null);
@@ -99,23 +107,22 @@
   let sources = $state.raw<CollectSourceSpec[]>([]);
   let selections = $state.raw<Record<string, SourceSelectionState>>({});
   let pagesBySource = $state.raw<Record<string, SourcePageCache>>({});
-  let siteStatuses = $state.raw<CollectSiteStatus[]>([]);
-  let warnings = $state.raw<string[]>([]);
+  const siteStatuses = $derived(lookups.flatMap((group) => group.response?.site_statuses ?? []));
+  const incomingSources = $derived(lookups.flatMap((group) => group.response?.sources ?? []));
   let activeSourceId = $state<string | null>(null);
 
-  let suggestions = $state.raw<DanbooruTagSuggestion[]>([]);
-  let autocompleteTimer: ReturnType<typeof setTimeout> | undefined;
 
   useOverlay(() => open, { id: "collect-workbench" });
 
-  const SITE_LABELS = $derived<Record<CollectSite, string>>({
-    danbooru: m.collect_v2_site_danbooru(),
-    pixiv: m.collect_v2_site_pixiv(),
-    twitter: m.collect_v2_site_twitter(),
-    exhentai: m.collect_v2_site_exhentai(),
-    pawchive: m.collect_v2_site_pawchive(),
+  const previousSourcesStart = $derived.by(() => {
+    if (!lookups.some((group) => group.sites.length > 0)) return undefined;
+    const current = new Set(incomingSources.map((source) => source.id));
+    return sources.find((source) => !current.has(source.id))?.id;
   });
-
+  const siteLabels = $derived<Record<CollectSite, string>>({
+    danbooru: m.collect_v2_site_danbooru(), pixiv: m.collect_v2_site_pixiv(),
+    twitter: m.collect_v2_site_twitter(), exhentai: m.collect_v2_site_exhentai(), pawchive: m.collect_v2_site_pawchive(),
+  });
   const isUrlInput = $derived.by(() => {
     const tokens = input.trim().split(/\s+/).filter(Boolean);
     return tokens.length > 0 && tokens.every((tok) => URL_OR_HANDLE_RE.test(tok));
@@ -162,6 +169,18 @@
     activeSource ? pagesBySource[activeSource.id] ?? null : null,
   );
 
+  const previews = new PreviewQueue();
+  const capacity = createQuery(() => {
+    const site = activeSource?.site as CollectSite | undefined;
+    return {
+      queryKey: ["collect", "preview-capacity", site],
+      enabled: open && !!site && !!activeCache?.items.length,
+      queryFn: ({ signal }: { signal: AbortSignal }) => collectPreviewCapacity(api, site!, signal),
+      refetchInterval: 3000,
+    };
+  });
+  $effect(() => previews.setLimit(open ? capacity.data?.limit ?? 0 : 0));
+
   const compiledSubmit = $derived.by(() => {
     const entries: { source: CollectSourceSpec; state: SourceSelectionState }[] = [];
     for (const source of sources) {
@@ -204,116 +223,113 @@
 
   function updateInput(next: string) {
     input = next;
-    clearTimeout(autocompleteTimer);
-    suggestions = [];
-    const trimmed = next.trim();
-    if (!trimmed || isUrlInput || !prefs.collectSites.includes("danbooru")) {
-      autocompleteScope.cancel();
+    resolveController.abort();
+    lookups = [];
+  }
+
+  function applyResolved(direct: boolean, keepActive: boolean) {
+    const incoming = incomingSources;
+    const existing = new Map(sources.map((source) => [source.id, source]));
+    const byId = new Map<string, CollectSourceSpec>();
+    for (const source of incoming) {
+      const previous = existing.get(source.id);
+      byId.set(source.id, previous ? { ...previous, alias_keyword: source.alias_keyword } : source);
+    }
+    for (const source of sources) {
+      if (!byId.has(source.id) && (direct || selections[source.id]?.enabled)) byId.set(source.id, source);
+    }
+    sources = [...byId.values()];
+    selections = Object.fromEntries(sources.map((source) => [
+      source.id, selections[source.id] ?? defaultSelectionForSource(source, source.auto_enable ?? direct),
+    ]));
+    const activeAlias = activeSourceId ? byId.get(activeSourceId)?.alias_keyword : undefined;
+    if (activeSourceId && (!byId.has(activeSourceId) || (activeAlias && activeAlias !== existing.get(activeSourceId)?.alias_keyword))) {
+      browseScope.cancel();
+      activeSourceId = null;
+    }
+    pagesBySource = Object.fromEntries(Object.entries(pagesBySource).filter(([id]) => byId.has(id)));
+    const firstVisible = incoming.find((source) => !source.alias_keyword);
+    if (firstVisible && (!keepActive || !activeSourceId)) selectSource(firstVisible.id);
+  }
+
+  function independent(site: CollectSite) {
+    return site === "exhentai" || site === "pawchive";
+  }
+
+  async function resolveGroup(query: string, group: Lookup, signal: AbortSignal, artistId?: number): Promise<CollectResolveResponse | undefined> {
+    const direct = group.sites.length === 0;
+    let result: Lookup;
+    try {
+      const response = await resolveCollect(api, datasetId,
+        direct ? { input: query } : { input: query, sites: group.sites, artist_id: artistId }, signal);
+      result = { sites: group.sites, response };
+    } catch (error) {
+      result = { sites: group.sites, error: apiErrorMessage(error) };
+    }
+    if (signal.aborted) return;
+    if (artistId === undefined && chosenArtistId !== undefined && result.response?.artist_candidates?.some((artist) => artist.id === chosenArtistId)) {
+      return resolveGroup(query, group, signal, chosenArtistId);
+    }
+    const keepActive = incomingSources.length > 0;
+    lookups = lookups.map((item) => item === group ? result : item);
+    applyResolved(direct, keepActive);
+    return result.response;
+  }
+
+  async function handleResolve(query: string) {
+    if (!query || resolving || query !== input.trim()) return;
+    resolveController.abort();
+    resolveController = new AbortController();
+    chosenArtistId = undefined;
+    submitError = null;
+    const directory = prefs.collectSites.filter((site) => !independent(site));
+    const groups = isUrlInput ? [[]] : [directory, ...prefs.collectSites.filter(independent).map((site) => [site])]
+      .filter((sites) => sites.length > 0);
+    lookups = groups.map((sites) => ({ sites }));
+    const signal = resolveController.signal;
+    if (lookups.length === 1) {
+      await resolveGroup(query, lookups[0], signal);
       return;
     }
-    const lastToken = trimmed.split(/\s+/).at(-1) ?? "";
-    if (lastToken.length < 2) return;
-    autocompleteTimer = setTimeout(() => {
-      void fetchSuggestions(lastToken);
-    }, 180);
-  }
-
-  async function fetchSuggestions(q: string) {
-    const req = autocompleteScope.begin();
+    // Look up identity separately from registered accounts: a site failure after
+    // disambiguation is local, but a failed directory lookup must stop all groups.
+    let identity: CollectResolveResponse;
     try {
-      const items = await autocompleteDanbooru(api, q, req.signal);
-      if (req.isCurrent()) {
-        suggestions = items;
-      }
+      identity = await resolveCollect(api, datasetId, { input: query, sites: ["danbooru"] }, signal);
     } catch (error) {
-      if (!isAbortError(error) && req.isCurrent()) {
-        suggestions = [];
+      if (!signal.aborted) {
+        lookups = [{ sites: ["danbooru"], error: apiErrorMessage(error) }];
+        applyResolved(false, false);
       }
+      return;
+    }
+    if (signal.aborted) return;
+    lookups = lookups.map((group) => identity.artist_candidates?.length || (group.sites.length === 1 && group.sites[0] === "danbooru")
+      ? { ...group, response: identity } : group);
+    applyResolved(false, false);
+    for (const group of lookups) {
+      if (!group.response) void resolveGroup(query, group, signal, identity.artist?.id);
     }
   }
 
-  function applySuggestion(tag: string) {
-    input = `${replaceLastDanbooruTag(input, tag)} `;
-    suggestions = [];
-  }
-
-  async function handleResolve(event?: SubmitEvent) {
-    event?.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed || resolving) return;
-
-    suggestions = [];
-    resolveError = null;
-    submitError = null;
-    resolving = true;
-    const req = resolveScope.begin();
-
-    try {
-      const res = await resolveCollect(
-        api,
-        datasetId,
-        isUrlInput ? { input: trimmed } : { input: trimmed, sites: [...prefs.collectSites] },
-        req.signal,
-      );
-      if (!req.isCurrent()) return;
-
-      const byId = new Map<string, CollectSourceSpec>();
-      const nextSelections: Record<string, SourceSelectionState> = { ...selections };
-
-      if (res.resolved_mode === "url") {
-        for (const existing of sources) {
-          byId.set(existing.id, existing);
-        }
-        for (const incoming of res.sources) {
-          byId.set(incoming.id, incoming);
-          if (!nextSelections[incoming.id]) {
-            nextSelections[incoming.id] = defaultSelectionForSource(
-              incoming,
-              incoming.auto_enable ?? true,
-            );
-          }
-        }
-      } else {
-        // Keep previously enabled sources and replace unenabled keyword search candidates cleanly.
-        for (const existing of sources) {
-          if (selections[existing.id]?.enabled) {
-            byId.set(existing.id, existing);
-          } else {
-            delete nextSelections[existing.id];
-          }
-        }
-        for (const incoming of res.sources) {
-          byId.set(incoming.id, incoming);
-          if (!nextSelections[incoming.id]) {
-            nextSelections[incoming.id] = defaultSelectionForSource(
-              incoming,
-              incoming.auto_enable ?? false,
-            );
-          }
-        }
-      }
-
-      sources = [...byId.values()];
-      selections = nextSelections;
-      siteStatuses = res.site_statuses;
-      warnings = res.warnings;
-
-      const focusTarget = res.sources[0]?.id ?? sources[0]?.id ?? null;
-      if (focusTarget) {
-        selectSource(focusTarget);
-      }
-    } catch (error) {
-      if (!isAbortError(error) && req.isCurrent()) {
-        resolveError = apiErrorMessage(error);
-      }
-    } finally {
-      if (req.isCurrent()) {
-        resolving = false;
-      }
+  function chooseArtist(artistId: number) {
+    chosenArtistId = artistId;
+    for (const group of lookups) {
+      if (!group.response?.artist_candidates?.some((artist) => artist.id === artistId)) continue;
+      const pending = { sites: group.sites };
+      lookups = lookups.map((item) => item === group ? pending : item);
+      void resolveGroup(input.trim(), pending, resolveController.signal, artistId);
     }
   }
 
   function selectSource(sourceId: string) {
+    if (activeSourceId && activeSourceId !== sourceId) {
+      const previous = pagesBySource[activeSourceId];
+      if (previous?.loading) {
+        browseScope.cancel();
+        pagesBySource = { ...pagesBySource, [activeSourceId]: { ...previous, loading: false } };
+      }
+    }
     activeSourceId = sourceId;
     const cache = pagesBySource[sourceId];
     if (!cache || (!cache.loading && cache.items.length === 0 && !cache.error)) {
@@ -341,17 +357,18 @@
     };
 
     const req = browseScope.begin();
+    const deferCount = !append && source.site === "danbooru" && source.kind === "search";
     try {
       const res = await browseCollect(
         api,
         datasetId,
-        { source, cursor, limit: 48 },
+        { source, cursor, limit: 48, ...(deferCount && { include_count: false }) },
         req.signal,
       );
       if (!req.isCurrent()) return;
 
       const mergedItems = append ? mergeBrowseItems(prev.items, res.items) : res.items;
-      const total = res.total ?? res.source.total ?? prev.total;
+      const total = res.total ?? res.source.total ?? pagesBySource[sourceId].total;
 
       sources = sources.map((s) => (s.id === sourceId ? { ...s, total } : s));
       pagesBySource = {
@@ -364,16 +381,28 @@
           error: null,
         },
       };
+      if (deferCount && total === null) void loadCount(source, countController.signal);
     } catch (error) {
       if (!isAbortError(error) && req.isCurrent()) {
         pagesBySource = {
           ...pagesBySource,
-          [sourceId]: { ...prev, loading: false, error: apiErrorMessage(error) },
+          [sourceId]: { ...pagesBySource[sourceId], loading: false, error: apiErrorMessage(error) },
         };
       }
     }
   }
 
+  async function loadCount(source: CollectSourceSpec, signal: AbortSignal) {
+    try {
+      const { total } = await countCollect(api, datasetId, { source }, signal);
+      const current = sources.find((s) => s.id === source.id);
+      if (total == null || signal.aborted || !current || current.query !== source.query) return;
+      sources = sources.map((s) => (s.id === source.id ? { ...s, total } : s));
+      pagesBySource = { ...pagesBySource, [source.id]: { ...pagesBySource[source.id], total } };
+    } catch {
+      // Optional metadata: an unavailable count must not hide browsable posts.
+    }
+  }
   function patchSelection(sourceId: string, updater: (cur: SourceSelectionState) => SourceSelectionState) {
     const cur = selections[sourceId];
     if (!cur) return;
@@ -410,16 +439,16 @@
   }
 
   function clearAll() {
-    resolveScope.cancel();
+    resolveController.abort();
     browseScope.cancel();
+    countController.abort();
+    countController = new AbortController();
     submitTracker.reset();
     sources = [];
     selections = {};
     pagesBySource = {};
-    siteStatuses = [];
-    warnings = [];
     activeSourceId = null;
-    resolveError = null;
+    lookups = [];
     submitError = null;
   }
 
@@ -473,9 +502,9 @@
   }
 
   function onInputKeydown(event: KeyboardEvent) {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      void handleResolve();
+      void handleResolve(input.trim());
     }
   }
 </script>
@@ -493,10 +522,13 @@
         </div>
       </div>
 
-      <form class="flex flex-col gap-2" onsubmit={(event) => void handleResolve(event)}>
-        <div class="relative flex flex-col gap-2 sm:flex-row sm:items-start">
-          <div class="relative min-w-0 flex-1">
-            <label for="{uid}-omnibox" class="sr-only">{m.collect_v2_title()}</label>
+      <form class="flex flex-col gap-2" onsubmit={(event) => {
+        event.preventDefault();
+        void handleResolve(input.trim());
+      }}>
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+          <div class="min-w-0 flex-1">
+            <label for="{uid}-omnibox" class="sr-only">{m.collect_v2_input_label()}</label>
             <Textarea
               id="{uid}-omnibox"
               data-testid="collect-omnibox"
@@ -507,27 +539,6 @@
               oninput={(event) => updateInput(event.currentTarget.value)}
               onkeydown={onInputKeydown}
             />
-            {#if suggestions.length > 0}
-              <ul
-                class="absolute top-full left-0 z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-md border border-line2 bg-bg1 p-1 shadow-over"
-                role="listbox"
-              >
-                {#each suggestions as suggestion (suggestion.value)}
-                  <li>
-                    <button
-                      type="button"
-                      class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-bg2"
-                      onclick={() => applySuggestion(suggestion.value)}
-                    >
-                      <span class="truncate font-medium text-fg">{suggestion.label}</span>
-                      {#if suggestion.count !== null}
-                        <span class="text-2xs text-fg3 tabular-nums">{suggestion.count}</span>
-                      {/if}
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
           </div>
 
           <Button
@@ -548,34 +559,60 @@
         </div>
 
         {#if !isUrlInput}
-          <div class="flex flex-wrap items-center gap-1.5" data-testid="collect-site-pills">
-            <span class="text-2xs text-fg3">{m.collect_v2_sites_label()}</span>
+          <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
             {#each COLLECT_SITES as site (site)}
               {@const checked = prefs.collectSites.includes(site)}
-              <button
-                type="button"
-                aria-pressed={checked}
-                data-collect-site={site}
-                class={cn(
-                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-gold",
-                  checked
-                    ? "border-line2 bg-bg3 font-medium text-fg"
-                    : "border-line bg-bg0 text-fg3 hover:border-line2 hover:text-fg2",
-                )}
-                onclick={() => prefs.toggleCollectSite(site)}
-              >
-                {#if checked}<CheckIcon class="size-3" aria-hidden="true" />{/if}
-                {SITE_LABELS[site]}
-              </button>
+              <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
+                class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
+                disabled={resolving || (checked && prefs.collectSites.length === 1)}
+                onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
+                {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
+                {siteLabels[site]}
+              </Button>
             {/each}
           </div>
         {/if}
-
-        {#if resolveError}
-          <p class="text-xs text-danger" role="alert">{resolveError}</p>
-        {/if}
-        {#each warnings as warning (warning)}
-          <p class="text-2xs text-warn">{warning}</p>
+        {#each lookups as group (group.sites.join(","))}
+          {@const sites = group.sites.map((site) => siteLabels[site]).join(" / ")}
+          {@const response = group.response}
+          {@const siteSearch = independent(group.sites[0])}
+          {@const feedback = response && collectLookupFeedback(response, { sites, query: input.trim(), siteSearch })}
+          {#if group.error !== undefined}
+            <p class="text-xs text-danger" role="alert" data-testid="collect-artist-status">{sites ? sites + ": " : ""}{group.error}</p>
+          {:else if !response && sites}
+            <p class="text-xs text-fg3" role="status">{m.collect_v2_sites_pending({ sites })}</p>
+          {:else if feedback}
+            {#if feedback.summary}
+              <p class={["text-sm text-fg", !siteSearch && "font-medium"]} role="status"
+                data-testid={siteSearch ? "collect-site-status" : "collect-artist-status"}>
+                {feedback.summary}
+              </p>
+            {/if}
+            {#if feedback.notice}
+              <p class="text-xs text-warn" role="status">{feedback.notice}</p>
+            {/if}
+            {#if group === artistChoiceGroup && response?.artist_candidates?.length}
+              {#if siteSearch}<p class="text-sm text-fg">{m.collect_v2_artist_choose({ query: input.trim() })}</p>{/if}
+              <ul class="flex max-h-40 flex-col gap-1 overflow-y-auto p-1" data-testid="collect-artist-choices">
+                {#each response.artist_candidates as artist (artist.id)}
+                  <li>
+                    <Button type="button" size="sm" variant="outline" class="h-auto max-w-full gap-2 whitespace-normal text-left"
+                      aria-label={artist.name} aria-describedby="{uid}-artist-{artist.id}"
+                      onclick={() => chooseArtist(artist.id)}>
+                      <span class="min-w-0 break-all">{artist.name}</span>
+                      <span id="{uid}-artist-{artist.id}" class="min-w-0 break-all text-xs text-fg3">
+                        {artist.other_names?.join(", ")} #{artist.id}
+                      </span>
+                    </Button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#each feedback.warnings as warning (warning)}
+              <p class="text-xs text-warn" role="status">{warning}</p>
+            {/each}
+          {/if}
         {/each}
       </form>
     </div>
@@ -583,6 +620,7 @@
     <div class="flex min-h-0 flex-1 flex-col md:flex-row">
       <CollectSourceRail
         {sources}
+        {previousSourcesStart}
         {selections}
         {activeSourceId}
         siteStatuses={effectiveSiteStatuses}
@@ -614,7 +652,7 @@
           />
 
           <div class="min-h-0 flex-1 overflow-y-auto p-3" data-testid="collect-grid-scroll">
-            {#if activeCache?.error}
+            {#if activeCache?.error && !activeCache.items.length}
               <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
                 <p class="text-sm text-danger" role="alert">{activeCache.error}</p>
                 <Button
@@ -623,7 +661,7 @@
                   variant="outline"
                   onclick={() => void loadSourcePage(activeSource.id, false)}
                 >
-                  {m.collect_v2_resolve_btn()}
+                  {m.common_retry()}
                 </Button>
               </div>
             {:else if activeCache?.loading && activeCache.items.length === 0}
@@ -636,12 +674,18 @@
                 {m.collect_v2_empty_grid()}
               </div>
             {:else}
+              {#if capacity.isError}
+                <p class="py-2 text-xs text-danger" role="alert">{apiErrorMessage(capacity.error)}</p>
+              {:else if capacity.data?.limit === 0}
+                <p class="py-2 text-xs text-fg3" role="status">{m.collect_v2_preview_waiting()}</p>
+              {/if}
               <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                 {#each activeCache.items as item, idx (item.id)}
                   <CollectCard
                     {item}
                     index={idx}
                     previewUrl={collectMediaUrl(api, item.preview_url)}
+                    {previews}
                     selected={isItemSelected(activeSource, activeSelection, item, idx)}
                     excluded={isItemExplicitlyExcluded(activeSource, activeSelection, item, idx)}
                     onclick={(itemIdx, shiftKey) =>
@@ -656,6 +700,9 @@
                 {/each}
               </div>
 
+              {#if activeCache.error}
+                <p class="mt-4 text-center text-xs text-danger" role="alert">{activeCache.error}</p>
+              {/if}
               {#if activeCache.nextCursor}
                 <div class="mt-4 flex justify-center">
                   <Button

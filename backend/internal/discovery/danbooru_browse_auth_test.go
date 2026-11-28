@@ -4,38 +4,13 @@ import (
 	"context"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"ldos/backend/internal/gallery"
 )
 
-// Exercise the real worker and vendor extractor matching, without network I/O.
-// A stubbed auth resolver cannot detect an unrecognized extraction URL.
+// Exercise the native credential resolver against each browse entry point.
 func TestDanbooruBrowseWithRealAuthResolver(t *testing.T) {
-	root, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The Go-only CI job does not check out submodules. The Linux executor
-	// job requires this source and runs the integration test with its dependencies.
-	if _, err := os.Stat(filepath.Join(root, "gallery-dl-codeberg", "gallery_dl", "__init__.py")); os.IsNotExist(err) {
-		t.Skip("gallery-dl submodule is required for the real auth resolver")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	python := filepath.Join(root, "gallery-dl-backend", ".venv", "bin", "python")
-	if _, err := os.Stat(python); err != nil {
-		python, err = exec.LookPath("python3")
-		if err != nil {
-			t.Skip("gallery executor Python is required")
-		}
-	}
-	if err := exec.Command(python, "-c", "import requests").Run(); err != nil {
-		t.Skip("gallery executor requests dependency is required")
-	}
 	for _, authenticated := range []bool{false, true} {
 		mode := "anonymous"
 		if authenticated {
@@ -43,15 +18,6 @@ func TestDanbooruBrowseWithRealAuthResolver(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
-			runner, err := gallery.New(gallery.Settings{
-				RepoPath:         filepath.Join(root, "gallery-dl-codeberg"),
-				CacheFile:        filepath.Join(dir, "cache.sqlite3"),
-				PythonExecutable: python,
-			}, filepath.Join(root, "backend", "executors"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(runner.StopAll)
 			request := danTestRequest()
 			request.TimeoutSeconds = 10
 			if authenticated {
@@ -69,7 +35,6 @@ func TestDanbooruBrowseWithRealAuthResolver(t *testing.T) {
 			} {
 				t.Run(options.Kind+"/"+options.Query, func(t *testing.T) {
 					a, _, _ := danTestAdapter()
-					a.Transport.Gallery = runner
 					calls := 0
 					a.Transport.HTTPRequest = func(ctx context.Context, method, target string, params url.Values, payload any, endpoint string, timeout time.Duration) (HTTPResult, error) {
 						calls++

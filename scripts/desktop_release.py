@@ -42,8 +42,6 @@ FILES_NAME = "release-files.sha256"
 LINUX_TORCHVISION_RPATH = (
     "$ORIGIN:$ORIGIN/../torchvision.libs:$ORIGIN/../torch/lib"
 )
-EXECUTORS_SOURCE = ROOT / "backend" / "executors" / "ldos_gallery"
-GALLERY_SOURCE = ROOT / "gallery-dl-codeberg"
 FRONTEND_MANIFEST = ROOT / "desktop" / "dist" / "frontend-manifest.json"
 
 
@@ -140,33 +138,6 @@ def default_cache_dir() -> Path:
         return Path(configured).expanduser().resolve()
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     return base / "ldos" / "release"
-
-
-def ensure_submodule() -> str:
-    package = GALLERY_SOURCE / "gallery_dl" / "__init__.py"
-    if not package.is_file():
-        run(["git", "submodule", "update", "--init", "--recursive", "gallery-dl-codeberg"])
-    expected_line = run(
-        ["git", "ls-tree", "HEAD", "gallery-dl-codeberg"], capture=True
-    )
-    fields = expected_line.split()
-    if len(fields) < 3 or fields[0] != "160000":
-        raise ReleaseError("gallery-dl-codeberg is not a pinned git submodule")
-    expected = fields[2]
-    actual = run(["git", "rev-parse", "HEAD"], cwd=GALLERY_SOURCE, capture=True)
-    dirty = run(
-        ["git", "status", "--porcelain", "--untracked-files=no"],
-        cwd=GALLERY_SOURCE,
-        capture=True,
-    )
-    if actual != expected or dirty:
-        raise ReleaseError("gallery-dl-codeberg must be clean at the recorded gitlink")
-    license_path = GALLERY_SOURCE / "LICENSE"
-    if not license_path.is_file() or "GNU GENERAL PUBLIC LICENSE" not in license_path.read_text(
-        encoding="utf-8"
-    ):
-        raise ReleaseError("gallery-dl GPL license evidence is missing")
-    return actual
 
 
 def download_locked_file(url: str, expected: str, destination: Path, label: str) -> Path:
@@ -491,29 +462,11 @@ def remove_stale_record_entries(runtime: Path) -> None:
             csv.writer(destination, lineterminator="\n").writerows(rows)
 
 
-def tracked_files(repository: Path, pathspec: str) -> list[str]:
-    output = subprocess.run(
-        ["git", "ls-files", "-z", pathspec],
-        cwd=repository,
-        check=True,
-        stdout=subprocess.PIPE,
-    ).stdout
-    return [item.decode("utf-8") for item in output.split(b"\0") if item]
-
-
 def build_backend(destination: Path) -> None:
     run(["node", ROOT / "desktop/scripts/build-backend.mjs", destination])
     if not destination.is_file() or not os.access(destination, os.X_OK):
         raise ReleaseError("native backend build did not produce an executable")
 
-
-def copy_executor_sources(app: Path) -> None:
-    destination = app / "executors" / "ldos_gallery"
-    destination.mkdir(parents=True)
-    for source in sorted(EXECUTORS_SOURCE.glob("*.py")):
-        shutil.copy2(source, destination / source.name)
-    if not all((destination / name).is_file() for name in ("__init__.py", "worker_entry.py", "worker_patches.py", "resolve.py")):
-        raise ReleaseError("gallery executor projection is incomplete")
 
 def copy_application_scripts(app: Path, lock: dict[str, Any]) -> None:
     for relative in lock["application_scripts"]:
@@ -523,17 +476,6 @@ def copy_application_scripts(app: Path, lock: dict[str, Any]) -> None:
         target = app / relative if Path(relative).parts[0] == "tagger" else app / source.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-
-
-def copy_gallery_source(app: Path) -> None:
-    destination = app / "gallery-dl-codeberg"
-    for relative in tracked_files(GALLERY_SOURCE, "gallery_dl") + ["LICENSE"]:
-        source = GALLERY_SOURCE / relative
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-    if not (destination / "gallery_dl" / "__init__.py").is_file():
-        raise ReleaseError("gallery-dl source projection is incomplete")
 
 
 def distribution_inventory(python: Path, app: Path) -> list[dict[str, str]]:
@@ -614,7 +556,6 @@ def write_release_manifest(
     staging: Path,
     lock: dict[str, Any],
     target: str,
-    gallery_commit: str,
     archive: Path,
     metadata_archive: Path,
 ) -> None:
@@ -640,16 +581,8 @@ def write_release_manifest(
         },
         "python_packages": packages,
         "requirements_sha256": requirements,
-        "gallery_dl": {
-            "source": "https://codeberg.org/mikf/gallery-dl",
-            "commit": gallery_commit,
-            "license": "GPL-2.0-only",
-            "license_sha256": sha256_file(GALLERY_SOURCE / "LICENSE"),
-        },
         "application": {
             "backend": "bin/ldos-backend",
-            "executors": "app/executors",
-            "worker": "-m ldos_gallery.worker_entry",
             "dedup_worker": "app/dedup_review_worker.py",
             "atlas_worker": "app/atlas_worker.py",
             "tagger_cli": "app/tagger/cli.py",
@@ -767,8 +700,8 @@ def verify_tree(
         raise ReleaseError("native backend executable is missing or not executable")
     if manifest.get("application", {}).get("backend") != "bin/ldos-backend":
         raise ReleaseError("release entrypoint is not the native backend")
-    if not (app / "executors" / "ldos_gallery" / "worker_entry.py").is_file():
-        raise ReleaseError("gallery executor package is missing")
+    if (app / "executors").exists() or (app / "gallery-dl-codeberg").exists():
+        raise ReleaseError("release tree contains a retired gallery-dl runtime")
     if any(path.name == "gdl_backend" for path in root.rglob("gdl_backend")):
         raise ReleaseError("release tree contains the retired Python business backend")
     if not (app / "dedup_review_worker.py").is_file():
@@ -846,15 +779,6 @@ def verify_release_identity(manifest: dict[str, Any]) -> None:
     }
     if manifest.get("requirements_sha256") != expected_requirements:
         raise ReleaseError("release requirements no longer match the assembled tree")
-    gitlink = run(
-        ["git", "ls-tree", "HEAD", "gallery-dl-codeberg"], capture=True
-    ).split()
-    if (
-        len(gitlink) < 3
-        or gitlink[0] != "160000"
-        or manifest.get("gallery_dl", {}).get("commit") != gitlink[2]
-    ):
-        raise ReleaseError("release gallery-dl source no longer matches the tracked gitlink")
 
 
 def _runtime_environment(root: Path, data_root: Path, python: Path) -> dict[str, str]:
@@ -934,23 +858,6 @@ print(json.dumps({
         )
         if import_result["cuda"]:
             raise ReleaseError("controlled CPU runtime unexpectedly exposes CUDA")
-        gallery_version = run(
-            [
-                python,
-                "-B",
-                "-m",
-                "ldos_gallery.worker_entry",
-                "--marker",
-                "release-smoke",
-                "--gallery-root",
-                app / "gallery-dl-codeberg",
-                "--",
-                "--version",
-            ],
-            cwd=app / "executors",
-            env=env,
-            capture=True,
-        )
         run(
             [python, "-B", app / "dedup_review_worker.py", "--help"],
             cwd=app,
@@ -983,7 +890,7 @@ print(json.dumps({
                     "runtime_dir": "/stale/runtime",
                     "database_path": "/stale/backend.sqlite3",
                     "server": {"host": "127.0.0.1", "port": port},
-                    "gallery": {"python_executable": "/stale/python", "migrate_default_auth": False},
+                    "gallery": {"migrate_default_auth": False},
                     "proxy": {"enabled": False, "auto_start": False},
                     "dedup": {"enabled": False, "python_executable": "/stale/python"},
                     "tagger": {"enabled": False},
@@ -997,7 +904,7 @@ print(json.dumps({
         log_path = temporary_root / "backend.log"
         with log_path.open("w+b") as log:
             process = subprocess.Popen(
-                [root / "bin/ldos-backend", "--config", config_path, "--executors-dir", app / "executors"],
+                [root / "bin/ldos-backend", "--config", config_path],
                 cwd=app,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -1076,7 +983,6 @@ print(json.dumps({
         "python_version": import_result["python"],
         "torch_version": import_result["torch"],
         "torchvision_version": import_result["torchvision"],
-        "gallery_version": gallery_version.strip(),
         "mihomo_version": mihomo_version.splitlines()[0],
         "readyz_status": ready_status,
         "files_sha256": manifest["files"]["sha256"],
@@ -1217,7 +1123,6 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
         raise ReleaseError(f"unknown target: {target}")
     if target != host_target():
         raise ReleaseError(f"{target} runtime assembly must run on a matching host")
-    gallery_commit = ensure_submodule()
     archive = download_runtime(lock, target, cache_dir)
     metadata_archive = download_runtime_metadata(lock, target, cache_dir)
     mihomo_archive = download_mihomo(lock, target, cache_dir)
@@ -1239,14 +1144,11 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
         app = staging / "app"
         app.mkdir()
         build_backend(staging / "bin" / "ldos-backend")
-        copy_executor_sources(app)
         copy_application_scripts(app, lock)
-        copy_gallery_source(app)
         install_mihomo(mihomo_archive, staging, lock, target)
         licenses = staging / "licenses"
         licenses.mkdir()
         shutil.copy2(ROOT / "LICENSE", licenses / "LDOS-MIT.txt")
-        shutil.copy2(GALLERY_SOURCE / "LICENSE", licenses / "gallery-dl-GPL-2.0.txt")
         mihomo = lock["mihomo"]
         mihomo_license = download_locked_file(
             mihomo["license_source"],
@@ -1276,13 +1178,6 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
             raise ReleaseError(
                 "controlled CPython license evidence is missing or ambiguous"
             )
-        gallery_version_match = re.search(
-            r'^__version__\s*=\s*"([^"]+)"$',
-            (GALLERY_SOURCE / "gallery_dl" / "version.py").read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-        if gallery_version_match is None:
-            raise ReleaseError("gallery-dl version evidence is missing")
         generate_notices(
             staging,
             target,
@@ -1298,10 +1193,6 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
                 "license": distribution["license"],
                 "source": distribution["source"],
                 "license_file": runtime_license_target.relative_to(staging).as_posix(),
-                "gallery_version": gallery_version_match.group(1),
-                "gallery_source": (
-                    "https://codeberg.org/mikf/gallery-dl/src/commit/" + gallery_commit
-                ),
                 "mihomo": {
                     "version": mihomo["version"],
                     "license": mihomo["license"],
@@ -1312,9 +1203,7 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
             },
             python,
         )
-        write_release_manifest(
-            staging, lock, target, gallery_commit, archive, metadata_archive
-        )
+        write_release_manifest(staging, lock, target, archive, metadata_archive)
         staged_manifest = verify_tree(
             staging, forbidden_paths=[ROOT, staging, Path.home()]
         )

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ldos/backend/internal/proxyparse"
@@ -86,6 +87,154 @@ func TestStatusSourceCountUsesCurrentSnapshot(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPreviewProbeAB(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ttl   time.Duration
+		calls int
+	}{{"disabled", 0, 8}, {"enabled", time.Minute, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, _, _ := testPool(t)
+				p.settings.ProbeCacheTTL = tc.ttl
+				calls := 0
+				const latency = 40 * time.Millisecond
+				p.deps.probe = func(context.Context, string, string, time.Duration) (int, error) {
+					calls++
+					time.Sleep(latency)
+					return 204, nil
+				}
+				start := time.Now()
+				timing := &PreviewLeaseTiming{Site: "pixiv"}
+				req := Request{Owner: "preview", ProbeBeforeUse: true, Preview: timing}
+				for range 8 {
+					if lease, err := p.Acquire(t.Context(), req); lease == nil || err != nil {
+						t.Fatalf("lease=%v err=%v", lease, err)
+					}
+					if err := p.Release(t.Context(), req.Owner, false, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				elapsed := time.Since(start)
+				t.Logf("probes=%d reused=%d elapsed=%v (controlled clock)", calls, timing.Reused, elapsed)
+				if calls != tc.calls || timing.Probes != calls || timing.Reused != 8-calls || elapsed != time.Duration(calls)*latency || timing.Probe != elapsed || timing.Acquire != elapsed {
+					t.Fatalf("calls=%d timing=%+v elapsed=%v", calls, timing, elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestPreviewProbeScopeAndInvalidation(t *testing.T) {
+	p, clock, _ := testPool(t)
+	ctx := t.Context()
+	first, second := p.records[0].id, p.records[1].id
+	const target = "https://target.example/probe?k=one"
+	req := Request{Owner: "preview", AllowedIDs: []string{first}, ProbeBeforeUse: true, ProbeURL: target, Preview: &PreviewLeaseTiming{Site: "pixiv"}}
+	check := func(wantProbes int, fault bool) {
+		t.Helper()
+		before := req.Preview.Probes
+		lease, err := p.Acquire(ctx, req)
+		if err != nil || lease == nil || lease.NodeID != req.AllowedIDs[0] || req.Preview.Probes-before != wantProbes {
+			t.Fatalf("site=%s lease=%v err=%v probes=%d want=%d", req.Preview.Site, lease, err, req.Preview.Probes-before, wantProbes)
+		}
+		if err := p.Release(ctx, req.Owner, fault, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(1, false)
+	check(0, false)
+	req.AllowedIDs = []string{second} // A fresh but disallowed node cannot win selection.
+	check(1, false)
+	req.AllowedIDs = []string{first}
+	req.Preview.Site = "danbooru"
+	check(1, false)
+	req.ProbeURL = "https://target.example/probe?k=two" // Same public probe label, different exact target.
+	check(1, false)
+	clock.Add(int64(14 * time.Second))
+	check(0, false)
+	clock.Add(int64(time.Second)) // Hits must not refresh the 15-second deadline.
+	check(1, true)
+	if lease, err := p.Acquire(ctx, req); lease != nil || err != nil {
+		t.Fatalf("cooling node returned: lease=%v err=%v", lease, err)
+	}
+	clock.Add(int64(p.settings.FailCooldown))
+	check(1, false)
+	if _, err := p.Reload(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(1, false)
+
+	// Even with fresh preview evidence ordinary leases still execute their policy probe.
+	p.deps.probe = func(context.Context, string, string, time.Duration) (int, error) { return 503, nil }
+	ordinary := req
+	ordinary.Preview = nil
+	if lease, err := p.Acquire(ctx, ordinary); lease != nil || err != nil {
+		t.Fatalf("ordinary lease skipped failed probe: lease=%v err=%v", lease, err)
+	}
+	clock.Add(int64(p.settings.FailCooldown))
+	p.deps.probe = func(context.Context, string, string, time.Duration) (int, error) { return 204, nil }
+	check(1, false)
+}
+
+func TestPreviewWaitsForMatchingLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, _, _ := testPool(t)
+		ctx := t.Context()
+		request := Request{Owner: "download", NodeTags: []string{"jp"}}
+		held, err := p.Acquire(ctx, request)
+		if err != nil || held == nil {
+			t.Fatal(held, err)
+		}
+		request.Owner, request.WaitIfBusy = "preview-1", true
+		if slots, matched := p.Capacity(request, "preview-"); slots != 0 || !matched {
+			t.Fatalf("busy node counted as free or missing: %d %v", slots, matched)
+		}
+		acquire := func(ctx context.Context, req Request) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				got, err := p.Acquire(ctx, req)
+				if err == nil && (got == nil || got.NodeID != held.NodeID) {
+					err = errors.New("did not acquire matching node")
+				}
+				done <- err
+			}()
+			return done
+		}
+		done := acquire(ctx, request)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("did not wait: %v", err)
+		default:
+		}
+		if err := p.Release(ctx, "download", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if slots, _ := p.Capacity(request, "preview-"); slots != 1 {
+			t.Fatalf("own lease reduced the window to %d", slots)
+		}
+		waitCtx, cancel := context.WithCancel(ctx)
+		request.Owner = "preview-2"
+		waiting := acquire(waitCtx, request)
+		synctest.Wait()
+		cancel()
+		if err := <-waiting; !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled wait: %v", err)
+		}
+		if err := p.Release(ctx, "preview-1", true, "offline"); err != nil {
+			t.Fatal(err)
+		}
+		request.ProbeBeforeUse = true
+		if slots, _ := p.Capacity(request, "preview-"); slots != 0 {
+			t.Fatalf("cooling node counted: %d", slots)
+		}
+	})
 }
 
 func TestLeaseIsolationAndRelease(t *testing.T) {

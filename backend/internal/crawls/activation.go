@@ -10,8 +10,10 @@ import (
 	"sort"
 	"strings"
 
+	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/discoverydata"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/redaction"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/store"
@@ -338,33 +340,7 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 				sort.Ints(pages)
 			}
 		}
-		units, _, err := s.planEHPages(ctx, target, policy, mode, cookies, maximum, pages)
-		return units, 0, err
-	}
-	sourceKeys := map[string]bool{}
-	if site == "pixiv" || site == "twitter" {
-		rows, err := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT ctsk.source_key
-			FROM crawl_task_source_keys ctsk
-			JOIN tasks t ON t.id=ctsk.task_id
-			JOIN crawl_address_tasks cat ON cat.task_id=t.id
-			JOIN crawl_addresses ca ON ca.id=cat.address_id
-			WHERE t.status='succeeded' AND ctsk.source_key LIKE ? AND (
-				(ca.batch_id=? AND t.site='danbooru')
-				OR EXISTS (
-					SELECT 1
-					FROM dataset_crawls cur
-					JOIN dataset_crawls hist ON hist.dataset_id=cur.dataset_id
-					JOIN gallery_sources gs ON gs.batch_id=hist.batch_id AND gs.availability='available'
-					JOIN dataset_roots dr ON dr.dataset_id=cur.dataset_id AND dr.source_id=gs.id
-					WHERE cur.batch_id=? AND hist.batch_id=ca.batch_id
-				)
-			)`, site+":%", batch["id"], batch["id"])
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, r := range rows {
-			sourceKeys[str(r["source_key"])] = true
-		}
+		return s.planNativeEHPages(ctx, str(batch["id"]), target, policy, mode, cookies, maximum, pages)
 	}
 	var itemLimit int
 	excludedSet := map[string]bool{}
@@ -382,16 +358,9 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	}
 	exactWork := str(address["address_type"]) == "workbench_work" && (site == "pixiv" || site == "twitter")
 	discoveryArgs := stringsOf(address["discovery_args"])
-	if exactWork {
-		filter, err := discoverydata.ExactWorkPostFilter(site, target)
-		if err != nil {
-			return nil, 0, invalid(err.Error())
-		}
-		discoveryArgs = append(discoveryArgs, "--post-filter", filter, "--child-filter", "False")
-	}
-	discoverLimit := maximum + len(sourceKeys) + 1
+	discoverLimit := maximum + 1
 	if !exactWork && itemLimit > 0 {
-		discoverLimit = min(maximum, itemLimit)
+		discoverLimit = itemLimit
 	}
 	result, err := s.deps.Discovery.Discover(ctx, discovery.Request{Site: site, URL: target, Limit: discoverLimit, Policy: policy, ProxyMode: mode, CredentialsRef: str(address["credentials_ref"]), CookiesFile: cookies, ConfigFile: str(address["config_file"]), ExtraArgs: discoveryArgs, TimeoutSeconds: number(address["timeout_seconds"])})
 	if err != nil {
@@ -412,34 +381,46 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	skipped := 0
 	kept := make([]map[string]any, 0, len(candidates))
 	for _, item := range candidates {
+		if site == "danbooru" && item["native_image_pages"] == nil {
+			item["native_image_pages"] = []int{1}
+		}
 		if excludedSet[str(item["id"])] {
-			count, err := mediaCount(item["media_count"])
-			if err != nil {
-				count = 1
-			}
-			skipped += count
+			skipped += candidateMediaCount(item)
 			continue
 		}
-		key := CandidateSourceKey(site, item["id"], candidateURL(item))
-		if key != nil && sourceKeys[*key] {
-			count, err := mediaCount(item["media_count"])
-			if err != nil {
-				count = 1
-			}
-			skipped += count
-		} else {
-			kept = append(kept, item)
-		}
+		kept = append(kept, item)
 	}
-	units, _, err := s.PlanMedia(ctx, kept, policy, mode, cookies, maximum)
+	workIDs := make([]string, 0, len(kept))
+	for _, item := range kept {
+		workIDs = append(workIDs, str(item["id"]))
+	}
+	completed, err := s.completedNativeImages(ctx, str(batch["id"]), site, workIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	units, _, err := s.planMedia(ctx, kept, policy, mode, cookies, maximum, completed, &skipped)
 	return units, skipped, err
 }
 
-func exactWorkCandidates(site, target string, candidates []map[string]any) ([]map[string]any, error) {
-	filter, err := discoverydata.ExactWorkPostFilter(site, target)
-	if err != nil {
-		return nil, invalid(err.Error())
+func (s *Service) completedNativeImages(ctx context.Context, batchID, site string, workIDs []string) (map[gallerycatalog.NativeImageKey]string, error) {
+	links, err := s.deps.Store.QueryRows(ctx, "SELECT dataset_id FROM dataset_crawls WHERE batch_id=? LIMIT 2", batchID)
+	if err != nil || len(links) != 1 {
+		return nil, err
 	}
+	return datasets.NativeImageAssets(ctx, s.deps.Store, str(links[0]["dataset_id"]), site, workIDs)
+}
+func candidateMediaCount(item map[string]any) int {
+	if _, count, native, err := nativePagePlan(item); native && err == nil {
+		return count
+	}
+	count, err := mediaCount(item["media_count"])
+	if err != nil {
+		return 1
+	}
+	return count
+}
+
+func exactWorkCandidates(site, target string, candidates []map[string]any) ([]map[string]any, error) {
 	work := SourceKeyFromURL(target)
 	if work == nil || !strings.HasPrefix(*work, site+":") {
 		return nil, invalid("所选作品地址必须包含有效的作品 ID")
@@ -452,26 +433,6 @@ func exactWorkCandidates(site, target string, candidates []map[string]any) ([]ma
 			continue
 		}
 		item["download_url"] = canonical
-		if site == "twitter" {
-			var media []string
-			seen := map[string]bool{}
-			for _, source := range stringsOf(item["media_urls"]) {
-				if directTwitterMedia(site, source) && !seen[source] {
-					media = append(media, source)
-					seen[source] = true
-				}
-			}
-			item["media_urls"] = media
-			count, err := mediaCount(item["media_count"])
-			if err != nil {
-				return nil, err
-			}
-			if len(media) >= count {
-				return []map[string]any{item}, nil
-			}
-		}
-		// Apply the work ID to both posts and files, and block queued children.
-		item["extra_args"] = []string{"--post-filter", filter, "--filter", filter, "--child-filter", "False"}
 		return []map[string]any{item}, nil
 	}
 	return nil, &Error{Code: "selected_work_not_found", Message: "提取器未返回所选作品: " + target}

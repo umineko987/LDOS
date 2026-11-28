@@ -65,15 +65,12 @@ func TestCollectEndpointsWiredWithOriginGuard(t *testing.T) {
 		t.Fatalf("expected 403 from origin guard, got %d", blocked.Code)
 	}
 
-	// Danbooru fast-path keyword resolve returns 200
-	resRec := doJSON("POST", "/api/v1/datasets/"+dsID+"/collect/resolve", `{"input":"silver_hair","sites":["danbooru"]}`, "http://127.0.0.1:8787", nil)
-	if resRec.Code != http.StatusOK {
-		t.Fatalf("resolve failed status=%d body=%s", resRec.Code, resRec.Body.String())
-	}
-	var resolved collect.ResolveResponse
-	nativeOK(t, json.Unmarshal(resRec.Body.Bytes(), &resolved))
-	if resolved.ResolvedMode != "keyword" || len(resolved.Sources) != 1 || resolved.Sources[0].Site != "danbooru" {
-		t.Fatalf("unexpected resolve response: %+v", resolved)
+	// An artist selection must be a positive ID before the server queries the directory.
+	for _, id := range []string{"0", "-1", "null", "1.5", `"1"`} {
+		resRec := doJSON("POST", "/api/v1/datasets/"+dsID+"/collect/resolve", `{"input":"alice","artist_id":`+id+`}`, "http://127.0.0.1:8787", nil)
+		if resRec.Code != http.StatusUnprocessableEntity || !strings.Contains(resRec.Body.String(), "invalid_collect_artist") {
+			t.Fatalf("invalid artist_id %s: status=%d body=%s", id, resRec.Code, resRec.Body.String())
+		}
 	}
 
 	// Multi-line URL resolve returns Pixiv + EH gallery with smart defaults
@@ -102,6 +99,13 @@ func TestCollectEndpointsWiredWithOriginGuard(t *testing.T) {
 	missingDS := doJSON("POST", "/api/v1/datasets/does-not-exist/collect/resolve", `{"input":"silver_hair","sites":["danbooru"]}`, "http://127.0.0.1:8787", nil)
 	if missingDS.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing dataset, got %d body=%s", missingDS.Code, missingDS.Body.String())
+	}
+
+	capacity := doJSON("GET", "/api/v1/collect/preview-capacity/pixiv", "", "http://127.0.0.1:8787", nil)
+	var window map[string]int
+	nativeOK(t, json.Unmarshal(capacity.Body.Bytes(), &window))
+	if limit, ok := window["limit"]; capacity.Code != http.StatusOK || !ok || limit < 0 || limit > 8 {
+		t.Fatalf("unexpected preview capacity: %d %v", capacity.Code, window)
 	}
 
 	// Media endpoint responds 400 cleanly for invalid token when wired

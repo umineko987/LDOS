@@ -37,8 +37,7 @@ def minimal_tree(root: Path) -> dict[str, object]:
     python.parent.mkdir(parents=True)
     python.write_bytes(b"python")
     app = root / "app"
-    (app / "executors" / "ldos_gallery").mkdir(parents=True)
-    (app / "executors" / "ldos_gallery" / "worker_entry.py").write_text("", encoding="utf-8")
+    app.mkdir()
     backend = root / "bin" / "ldos-backend"
     backend.parent.mkdir()
     backend.write_bytes(b"native")
@@ -85,7 +84,7 @@ def minimal_tree(root: Path) -> dict[str, object]:
             "python": "runtime/python/bin/python3.13",
             "archive_sha256": "1" * 64,
         },
-        "application": {"backend": "bin/ldos-backend", "executors": "app/executors", "worker": "-m ldos_gallery.worker_entry"},
+        "application": {"backend": "bin/ldos-backend"},
         "bundled_resources": {
             "mihomo": {
                 "binary": "app/bin/mihomo",
@@ -166,6 +165,7 @@ class DesktopReleaseTests(unittest.TestCase):
                 "browser_runtime": False,
             },
         )
+        self.assertEqual(lock["requirements"], ["requirements-dedup-cpu.txt"])
 
     def test_release_host_rejects_windows(self) -> None:
         with (
@@ -255,25 +255,6 @@ class DesktopReleaseTests(unittest.TestCase):
             with mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(release.main(["build"]), 0)
             native_build.assert_called_once()
-
-    def test_executor_projection_omits_business_backend_and_frontend(self) -> None:
-        import ast
-        with temporary_path() as tmp_path:
-            app = tmp_path / "app"
-            app.mkdir()
-            release.copy_executor_sources(app)
-            release.copy_application_scripts(app, release.load_lock())
-            package = app / "executors" / "ldos_gallery"
-            self.assertEqual({p.name for p in package.iterdir()}, {p.name for p in release.EXECUTORS_SOURCE.glob("*.py")})
-            self.assertTrue((package / "worker_entry.py").is_file())
-            self.assertFalse((app / "gdl_backend").exists())
-            self.assertFalse(any(app.rglob("webui_dist")))
-            for source in app.rglob("*.py"):
-                for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-                    if isinstance(node, ast.Import):
-                        self.assertFalse(any(alias.name == "gdl_backend" or alias.name.startswith("gdl_backend.") for alias in node.names), source)
-                    elif isinstance(node, ast.ImportFrom):
-                        self.assertFalse(node.module and (node.module == "gdl_backend" or node.module.startswith("gdl_backend.")), source)
 
     def test_application_projection_preserves_tagger_package_and_only_ships_code(self) -> None:
         import subprocess
@@ -485,6 +466,22 @@ class DesktopReleaseTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(release.ReleaseError, "release file mismatch"):
                 release.verify_tree(tmp_path)
+
+    def test_tree_rejects_manifested_legacy_gallery_runtime(self) -> None:
+        for relative in (
+            "app/executors/ldos_gallery/worker_entry.py",
+            "app/gallery-dl-codeberg/gallery_dl/__init__.py",
+        ):
+            with self.subTest(relative=relative), temporary_path() as tmp_path:
+                manifest = minimal_tree(tmp_path)
+                legacy_file = tmp_path / relative
+                legacy_file.parent.mkdir(parents=True)
+                legacy_file.write_text("", encoding="utf-8")
+                count, digest = release.write_file_manifest(tmp_path)
+                manifest["files"] = {"path": release.FILES_NAME, "count": count, "sha256": digest}
+                (tmp_path / release.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(release.ReleaseError, "retired gallery-dl runtime"):
+                    release.verify_tree(tmp_path)
 
     def test_file_manifest_records_relative_symlinks(self) -> None:
         with temporary_path() as tmp_path:

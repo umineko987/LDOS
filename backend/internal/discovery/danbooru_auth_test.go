@@ -2,101 +2,73 @@ package discovery
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"ldos/backend/internal/gallery"
 )
 
-type danAuthTestCapturer struct {
-	resolve func(context.Context, gallery.Request) (http.Header, error)
+func writeDanAuthConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
-func (c danAuthTestCapturer) Capture(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	panic("unexpected gallery capture")
-}
-func (c danAuthTestCapturer) ResolveDanbooruAuth(ctx context.Context, request gallery.Request) (http.Header, error) {
-	return c.resolve(ctx, request)
-}
-
-func TestDanbooruFallbackResolvesAuthenticationOnceForAllAttempts(t *testing.T) {
-	for _, artists := range []bool{false, true} {
-		for _, galleryFails := range []bool{false, true} {
-			t.Run(strings.Join([]string{map[bool]string{false: "posts", true: "artists"}[artists], map[bool]string{false: "empty", true: "failed"}[galleryFails]}, "/"), func(t *testing.T) {
-				a, _, _ := danTestAdapter()
-				request := danTestRequest()
-				request.ConfigFile, request.CookiesFile, request.CredentialsRef = "config", "cookies", "account"
-				request.ExtraArgs = []string{"--netrc"}
-				request.Policy.RetryLimit = 1
-				resolved, called := 0, 0
-				headers := http.Header{"Authorization": {"Basic fixture-auth"}, "Cookie": {"session=fixture-cookie"}}
-				a.Transport.Gallery = danAuthTestCapturer{resolve: func(ctx context.Context, got gallery.Request) (http.Header, error) {
-					resolved++
-					if got.ConfigFile != request.ConfigFile || got.CookiesFile != request.CookiesFile || got.CredentialsRef != request.CredentialsRef || !reflect.DeepEqual(got.ExtraArgs, request.ExtraArgs) {
-						t.Fatalf("lost auth inputs: %+v", got)
-					}
-					if artists != strings.Contains(got.URL, "/artists?") {
-						t.Fatal("resolver received wrong extractor URL", got.URL)
-					}
-					return headers, nil
-				}}
-				a.GalleryDiscover = func(context.Context, Request) (map[string]any, error) {
-					if galleryFails {
-						return nil, &Error{Code: "discovery_failed", Message: "fixture"}
-					}
-					return map[string]any{"candidate_count": 0, "author_count": 0}, nil
+func TestDanbooruSearchKeepsAuthenticationAcrossAttempts(t *testing.T) {
+	for _, kind := range []string{"tag", "artist-search"} {
+		t.Run(kind, func(t *testing.T) {
+			a, _, _ := danTestAdapter()
+			request := danTestRequest()
+			request.ConfigFile = writeDanAuthConfig(t, `{"extractor":{"danbooru":{"`+kind+`":{"headers":{"Authorization":"Basic fixture-auth","Cookie":"session=fixture-cookie"}}}}}`)
+			request.Policy.RetryLimit = 1
+			called := 0
+			a.Transport.HTTPRequest = func(ctx context.Context, _, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
+				called++
+				headers := danbooruRequestHeaders(ctx)
+				if headers.Get("Authorization") != "Basic fixture-auth" || headers.Get("Cookie") != "session=fixture-cookie" || strings.Contains(target+params.Encode(), "fixture-auth") || params.Has("login") || params.Has("api_key") {
+					t.Fatal("credentials lost or exposed in URL")
 				}
-				a.Transport.HTTPRequest = func(ctx context.Context, _, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
-					called++
-					got := danbooruRequestHeaders(ctx)
-					if !reflect.DeepEqual(got, headers) || strings.Contains(target+params.Encode(), "fixture-auth") || params.Has("login") || params.Has("api_key") {
-						t.Fatal("credentials lost or exposed in URL")
+				if called == 1 {
+					if err := os.Remove(request.ConfigFile); err != nil {
+						t.Fatal(err)
 					}
-					if called == 1 {
-						return HTTPResult{StatusCode: 503}, nil
-					}
-					return HTTPResult{StatusCode: 200, Payload: []any{}}, nil
+					return HTTPResult{StatusCode: 503}, nil
 				}
-				search := a.Search
-				if artists {
-					search = a.SearchArtists
-				}
-				result, err := search(context.Background(), request)
-				if err != nil || result == nil || resolved != 1 || called != 2 {
-					t.Fatalf("result %v err %v resolutions %d requests %d", result, err, resolved, called)
-				}
-				if danbooruRequestHeaders(context.Background()) != nil {
-					t.Fatal("authentication leaked outside its request context")
-				}
-			})
-		}
+				return HTTPResult{StatusCode: 200, Payload: []any{}}, nil
+			}
+			search := a.Search
+			if kind == "artist-search" {
+				search = a.SearchArtists
+			}
+			result, err := search(context.Background(), request)
+			if err != nil || result == nil || called != 2 {
+				t.Fatalf("result %v err %v requests %d", result, err, called)
+			}
+		})
 	}
 }
 
 func TestDanbooruExplicitAuthCannotFallBackAnonymously(t *testing.T) {
-	for _, field := range []string{"config", "cookies", "ref", "args", "resolver"} {
+	for _, field := range []string{"config", "cookies", "ref"} {
 		t.Run(field, func(t *testing.T) {
 			a, _, _ := danTestAdapter()
 			request := danTestRequest()
 			switch field {
 			case "config":
-				request.ConfigFile = "missing"
+				request.ConfigFile = writeDanAuthConfig(t, `{"username":"private-secret"}`)
 			case "cookies":
-				request.CookiesFile = "missing"
+				request.CookiesFile = filepath.Join(t.TempDir(), "missing")
 			case "ref":
+				t.Setenv("GDL_CREDENTIAL_MISSING_USERNAME", "")
+				t.Setenv("GDL_CREDENTIAL_MISSING_PASSWORD", "")
 				request.CredentialsRef = "missing"
-			case "args":
-				request.ExtraArgs = []string{"--netrc"}
-			case "resolver":
-				a.Transport.Gallery = danAuthTestCapturer{resolve: func(context.Context, gallery.Request) (http.Header, error) {
-					return nil, errors.New("private-secret")
-				}}
 			}
 			a.Transport.HTTPRequest = func(context.Context, string, string, url.Values, any, string, time.Duration) (HTTPResult, error) {
 				t.Fatal("anonymous HTTP request after auth resolution failure")

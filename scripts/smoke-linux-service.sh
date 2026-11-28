@@ -5,7 +5,7 @@ umask 077
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(CDPATH= cd -- "$script_dir/.." && pwd)"
 backend_dir="$root_dir/gallery-dl-backend"
-python_bin="$backend_dir/.venv/bin/python"
+python_bin="$root_dir/.venv/bin/python"
 native_bin="$root_dir/backend/build/ldos-backend"
 port="${LDOS_SMOKE_PORT:-18787}"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/ldos-service-smoke.XXXXXX")"
@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 [[ -x "$python_bin" ]] || {
-    printf '错误：后端 venv 不可用，请先运行 setup-linux.sh。\n' >&2
+    printf '错误：模型 venv 不可用，请先运行 setup-linux.sh。\n' >&2
     exit 1
 }
 
@@ -49,11 +49,9 @@ data["default_output_root"] = str(root / "runtime" / "downloads")
 data["allowed_output_roots"] = [str(root / "runtime" / "downloads")]
 data["allowed_config_roots"] = [str(root / "credentials")]
 data["allowed_cookie_roots"] = [str(root / "credentials")]
-data["server"]["port"] = int(port)
-data["gallery"]["repo_path"] = str(workspace / "gallery-dl-codeberg")
 data["gallery"]["cache_file"] = str(root / "credentials" / "managed" / "cache.sqlite3")
-data["gallery"]["python_executable"] = sys.executable
 data["gallery"]["migrate_default_auth"] = False
+data["server"]["port"] = int(port)
 data["tagger"] = {"enabled": False, "cache_path": str(root / "tagger" / "tags.sqlite3"), "model_dir": str(root / "tagger" / "models") }
 data["proxy"]["enabled"] = False
 data["proxy"]["auto_start"] = False
@@ -95,7 +93,7 @@ run_server() {
     local config="$1"
     (
         cd "$backend_dir"
-        exec "$native_bin" --config "$config" --executors-dir "$root_dir/backend/executors"
+        exec "$native_bin" --config "$config"
     ) >"$work_dir/server.log" 2>&1 &
     server_pid=$!
     wait_for_health
@@ -132,7 +130,12 @@ try:
 except urllib.error.HTTPError as exc:
     body = json.load(exc)
     assert exc.code == 503 and body["ready"] is False
-    assert body["components"]["dedup"]["status"] == "error"
+    components = body["components"]
+    assert components["dedup"]["status"] == "error", components["dedup"]
+    assert components["dedup_python"]["status"] == "ok", components["dedup_python"]
+    assert components["torch"]["status"] == "ok", components["torch"]
+    for name in ("sscd_model", "dino_model"):
+        assert components[name]["status"] == "error", components[name]
 else:
     raise AssertionError("模型缺失时 /readyz 不应返回 200")
 PY

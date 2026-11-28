@@ -26,18 +26,19 @@ func (s *Scheduler) execute(ctx, lifecycle context.Context, id string) error {
 	task := attempt["task"].(map[string]any)
 	policy, policyErr := ParsePolicy(task["policy"])
 	artifacts := newArtifacts(stringField(task, "output_dir"))
+	observeArtifact := func(path string) error {
+		if count, total, write := artifacts.observe(path); write {
+			return s.db.UpdateArtifacts(ctx, id, count, total)
+		}
+		return nil
+	}
 	logLine := func(stream, line string) error {
 		s.logs.push(id, attemptID, stream, line)
-		if stream == "stdout" {
-			if count, total, write := artifacts.observe(line); write {
-				return s.db.UpdateArtifacts(ctx, id, count, total)
-			}
-		}
 		return nil
 	}
 	result := attemptResult{decision: Decision{"backend_configuration", false, false, "任务策略无效"}}
 	if policyErr == nil {
-		result, err = s.runAttempt(ctx, id, attemptID, task, policy, logLine)
+		result, err = s.runAttempt(ctx, id, attemptID, task, policy, logLine, observeArtifact)
 	}
 	// Worker cancellation must not cancel final persistence or lease release.
 	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.settings.ShutdownGrace)
@@ -138,7 +139,7 @@ func (s *Scheduler) execute(ctx, lifecycle context.Context, id string) error {
 	return errors.Join(cleanupErr, err)
 }
 
-func (s *Scheduler) runAttempt(ctx context.Context, id, attemptID string, task map[string]any, p Policy, logLine func(string, string) error) (result attemptResult, err error) {
+func (s *Scheduler) runAttempt(ctx context.Context, id, attemptID string, task map[string]any, p Policy, logLine func(string, string) error, observeArtifact func(string) error) (result attemptResult, err error) {
 	mode := stringField(task, "proxy_mode")
 	if mode != "direct" {
 		allowed := p.AllowedProxyIDs
@@ -193,18 +194,21 @@ func (s *Scheduler) runAttempt(ctx context.Context, id, attemptID string, task m
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	request := RunRequest{URL: stringField(task, "url"), OutputDir: stringField(task, "output_dir"), Site: stringField(task, "site"), CookiesFile: stringField(task, "cookies_file"), ConfigFile: stringField(task, "config_file"), CredentialsRef: stringField(task, "credentials_ref"), Policy: p, ExtraArgs: append(append([]string{}, p.ExtraArgs...), stringsField(task, "extra_args")...), OnLine: logLine}
+	request := RunRequest{URL: stringField(task, "url"), OutputDir: stringField(task, "output_dir"), Site: stringField(task, "site"), CookiesFile: stringField(task, "cookies_file"), ConfigFile: stringField(task, "config_file"), CredentialsRef: stringField(task, "credentials_ref"), Policy: p, ExtraArgs: append(append([]string{}, p.ExtraArgs...), stringsField(task, "extra_args")...), OnLine: logLine, OnArtifact: observeArtifact}
 	if request.Site != "exhentai" {
 		request.Policy.StallTimeout = 0
 	}
 	if result.lease != nil {
 		request.ProxyURL = result.lease.Endpoint
 	}
-	request.OnStarted = func(pid int, marker string) error { return s.db.SetProcess(ctx, id, attemptID, pid, marker) }
 	out, err := s.deps.Runner.Run(ctx, id, request)
 	result.code = out.ExitCode
 	result.tail = out.OutputTail
-	result.decision = Classify(out.ExitCode, out.OutputTail, false, out.TimedOut)
+	if out.Decision != nil {
+		result.decision = *out.Decision
+	} else {
+		result.decision = Classify(out.ExitCode, out.OutputTail, false, out.TimedOut)
+	}
 	return result, err
 }
 

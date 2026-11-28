@@ -111,9 +111,6 @@ func TestNativeTaskExecutionRetriesAndArtifacts(t *testing.T) {
 		if r.Policy.StallTimeout != 0 {
 			return RunResult{}, errors.New("non-EH stall timeout")
 		}
-		if err := r.OnStarted(1234, "fake-marker"); err != nil {
-			return RunResult{}, err
-		}
 		if calls.Add(1) == 1 {
 			code := 128
 			return RunResult{ExitCode: &code, OutputTail: "temporary download failure"}, nil
@@ -122,9 +119,10 @@ func TestNativeTaskExecutionRetriesAndArtifacts(t *testing.T) {
 		if err := os.WriteFile(file, []byte("image"), 0600); err != nil {
 			return RunResult{}, err
 		}
-		if err := r.OnLine("stdout", file); err != nil {
+		if err := r.OnArtifact(file); err != nil {
 			return RunResult{}, err
 		}
+		_ = r.OnLine("native", filepath.Base(file))
 		_ = r.OnLine("stderr", "Authorization: Bearer test-secret")
 		code := 0
 		return RunResult{ExitCode: &code}, nil

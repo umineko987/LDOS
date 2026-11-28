@@ -11,6 +11,7 @@ import {
   importSource,
   invalidateLibrary,
   libraryAnnotationQuery,
+  libraryAssetQuery,
   libraryDirectoryQuery,
   libraryEntriesQuery,
   libraryKeys,
@@ -89,6 +90,16 @@ describe("library queries", () => {
       "/api/v1/gallery/sources/s1/scan",
     ]);
     expect(requests.every((request) => url(request).searchParams.get("view") === "desktop")).toBe(true);
+  });
+
+  it("fetches provenance for the selected asset using the desktop detail view", async () => {
+    const asset = { asset_id: "asset-1", provenance: { site: "pixiv", work_id: "12345", page: 3 } };
+    const { api, requests } = fakeApi(() => ({ asset }));
+    const detail = libraryAssetQuery(api, asset.asset_id);
+    expect(detail.queryKey).toEqual(["library", "asset", asset.asset_id]);
+    await expect(client().fetchQuery(detail)).resolves.toEqual(asset);
+    expect(requests.map((request) => url(request).pathname)).toEqual(["/api/v1/gallery/assets/asset-1"]);
+    expect(query(requests[0]!)).toEqual({ view: "desktop" });
   });
 
   it("目录选择器按 directory_cursor 翻页", async () => {

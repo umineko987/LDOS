@@ -55,7 +55,6 @@ type businessRuntime struct {
 	danbooru  *danboorucollect.Service
 	workbench *workbench.Service
 	collect   *collect.Service
-	validator discovery.Validator
 }
 
 func runtimePolicy(ctx context.Context, settings config.Settings, db *store.Store, site string) (scheduler.Policy, error) {
@@ -83,7 +82,6 @@ func runtimePolicy(ctx context.Context, settings config.Settings, db *store.Stor
 type businessOptions struct {
 	ReviewRunner func(context.Context, reviews.WorkerInput) (reviews.Manifest, string, error)
 	Downloads    *downloads.Store
-	Search       *search.Service
 	AuthStatus   func(context.Context, string) (map[string]any, error)
 }
 
@@ -96,10 +94,7 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 		}
 	}()
 	initial := settings.snapshot()
-	b.discovery, b.validator, err = newDiscoveryRuntime(initial, task.runner, pool, vault)
-	if err != nil {
-		return nil, err
-	}
+	b.discovery, _ = newDiscoveryRuntime(initial, pool, vault)
 	b.gallery, err = gallerycatalog.New(ctx, gallerycatalog.Dependencies{Store: db, Settings: initial, Jobs: jobs})
 	if err != nil {
 		return nil, err
@@ -205,9 +200,7 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 			return map[string]any{"id": link["batch_id"]}, nil
 		},
 	})
-	if b.collect, err = b.newCollect(vault, task.runner, options.Search, options.AuthStatus); err != nil {
-		return nil, err
-	}
+	b.collect = b.newCollect(vault, pool, options.AuthStatus)
 	b.gallery.AddScanListener(func(id string) {
 		if err := b.datasets.OnScanCommitted(ctx, id); err != nil && ctx.Err() == nil {
 			log.Printf("dataset scan reconciliation: %v", err)

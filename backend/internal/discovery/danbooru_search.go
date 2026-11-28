@@ -224,41 +224,25 @@ func (a *DanbooruAdapter) Search(ctx context.Context, request Request) (map[stri
 		return nil, err
 	}
 	request.URL = target
-	return a.danGalleryFallback(ctx, request, false)
+	return danBounded(ctx, request.TimeoutSeconds, "Danbooru 检索超时", func(ctx context.Context) (map[string]any, error) {
+		return a.SearchPostsAPI(ctx, request)
+	})
 }
 func (a *DanbooruAdapter) SearchArtists(ctx context.Context, request Request) (map[string]any, error) {
 	request.Policy = danTargetPolicy(request.Policy)
 	request.Site = "danbooru"
 	request.RangeKind = "child"
 	request.URL = danArtistURL(danKeyword(request))
-	return a.danGalleryFallback(ctx, request, true)
-}
-func (a *DanbooruAdapter) danGalleryFallback(ctx context.Context, request Request, artists bool) (map[string]any, error) {
-	result, err := a.GalleryDiscover(ctx, request)
-	if err != nil {
-		var public *Error
-		if !errors.As(err, &public) || discoverydata.IsDNSErrorCode(public.Code) {
-			return nil, err
-		}
-	}
-	key, message := "candidate_count", "Danbooru 帖子分页发现超时"
-	fallback := a.SearchPostsAPI
-	if artists {
-		key = "author_count"
-		message = "Danbooru 画师检索超时"
-		fallback = a.SearchArtistsAPI
-	}
-	if err == nil && danTruthy(result[key]) {
-		return result, nil
-	}
-	return danBounded(ctx, request.TimeoutSeconds, message, func(ctx context.Context) (map[string]any, error) { return fallback(ctx, request) })
+	return danBounded(ctx, request.TimeoutSeconds, "Danbooru 检索超时", func(ctx context.Context) (map[string]any, error) {
+		return a.SearchArtistsAPI(ctx, request)
+	})
 }
 func (a *DanbooruAdapter) Discover(ctx context.Context, request Request) (map[string]any, error) {
 	request.Policy = danTargetPolicy(request.Policy)
 	request.Site = "danbooru"
 	if request.Keyword == nil && len(request.ExtraArgs) == 0 && request.CredentialsRef == "" && request.CookiesFile == "" && request.ConfigFile == "" {
 		parsed, err := url.Parse(request.URL)
-		if err == nil {
+		if err == nil && parsed.Host == "danbooru.donmai.us" && parsed.User == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
 			tags := strings.TrimSpace(parsed.Query().Get("tags"))
 			if strings.TrimRight(parsed.Path, "/") == "/posts" && tags != "" {
 				request.Keyword = &tags

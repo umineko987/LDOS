@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,6 +176,13 @@ func (s *Service) request(ctx context.Context, site, keyword string, limit int, 
 	}
 	return discovery.Request{Site: site, Keyword: &keyword, Limit: limit, ProxyMode: text(opt.ProxyMode), CredentialsRef: credentials.Reference, CookiesFile: credentials.CookiesFile, ConfigFile: credentials.ConfigFile, ExtraArgs: append([]string{}, opt.ExtraArgs...), TimeoutSeconds: opt.TimeoutSeconds}, nil
 }
+func searchKeywordForSite(site, keyword string) string {
+	if site != "exhentai" {
+		return keyword
+	}
+	return `artist:"` + strings.TrimSpace(keyword) + `$"`
+}
+
 func (s *Service) Perform(parent context.Context, body Request) (map[string]any, error) {
 	p, err := buildPlan(body)
 	if err != nil {
@@ -270,7 +278,7 @@ func (s *Service) runSource(ctx context.Context, order int, site string, body Re
 	result, enrichment, err := s.executeSource(ctx, site, body, opt, artists)
 	if err != nil {
 		spec, _ := discoverydata.SearchSite(site)
-		source["search_url"], _ = spec.SearchURL(body.Keyword)
+		source["search_url"], _ = spec.SearchURL(searchKeywordForSite(site, body.Keyword))
 		source["status"] = "failed"
 		code := "invalid_search_source"
 		var d *discovery.Error
@@ -331,7 +339,7 @@ func (s *Service) runSource(ctx context.Context, order int, site string, body Re
 }
 func (s *Service) executeSource(ctx context.Context, site string, body Request, opt SourceOptions, artists *future) (map[string]any, []map[string]any, error) {
 	spec, _ := discoverydata.SearchSite(site)
-	searchURL, err := spec.SearchURL(body.Keyword)
+	searchURL, err := spec.SearchURL(searchKeywordForSite(site, body.Keyword))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -351,7 +359,7 @@ func (s *Service) executeSource(ctx context.Context, site string, body Request, 
 			return nil, nil, err
 		}
 	}
-	req, err := s.request(ctx, site, body.Keyword, body.Limit, opt)
+	req, err := s.request(ctx, site, searchKeywordForSite(site, body.Keyword), body.Limit, opt)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -385,7 +393,8 @@ func (s *Service) executeSource(ctx context.Context, site string, body Request, 
 	aliases := make([]*future, len(terms))
 	for i, term := range terms {
 		aliasReq := req
-		aliasReq.Keyword = &term
+		aliasKeyword := searchKeywordForSite(site, term)
+		aliasReq.Keyword = &aliasKeyword
 		aliases[i] = begin(func() (map[string]any, error) { return s.deps.Discovery.Search(aliasCtx, aliasReq) })
 	}
 	collected := []discoverydata.AliasResult{}

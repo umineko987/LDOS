@@ -43,7 +43,6 @@ func (a *ExhentaiAdapter) Search(ctx context.Context, request Request) (map[stri
 	request.Site, request.RangeKind = spec.Site, spec.SearchRange
 	// Search retries belong to the transport so a slow node can be replaced.
 	request.Policy.HTTPTimeout = min(request.Policy.HTTPTimeout, 10)
-	request.Policy.GalleryRetries = 0
 	return a.GalleryDiscover(ctx, request)
 }
 
@@ -52,7 +51,6 @@ func (a *ExhentaiAdapter) Discover(ctx context.Context, request Request) (map[st
 	if request.RangeKind == "" {
 		if ehGalleryPath.MatchString(request.URL) {
 			request.RangeKind, request.Limit = "file", 1
-			request.RangeLimit = nil
 		} else {
 			spec, err := discoverydata.SearchSite("exhentai")
 			if err != nil {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Linux mygo host against disposable Python state and check shutdown.
+"""Run a Linux mygo host against disposable Go backend state and check shutdown.
 
 This checks the native host/backend lifecycle, not visual behavior or downloads.
 Use a source-runtime host build; no real LDOS config or library is loaded.
@@ -25,7 +25,7 @@ DESKTOP = ROOT / "desktop"
 BACKEND = ROOT / "gallery-dl-backend"
 
 
-def prepare_config(work: Path, python: Path, port: int) -> Path:
+def prepare_config(work: Path, port: int) -> Path:
     config = json.loads((BACKEND / "config.example.json").read_text(encoding="utf-8"))
     runtime = work / "runtime"
     credentials = work / "credentials"
@@ -39,17 +39,13 @@ def prepare_config(work: Path, python: Path, port: int) -> Path:
     })
     config["server"].update(host="127.0.0.1", port=port, cors_origins=["mygo://localhost"])
     config["encrypted_dns"]["enabled"] = False
-    config["gallery"].update(
-        repo_path=str(ROOT / "gallery-dl-codeberg"),
-        cache_file=str(credentials / "managed" / "cache.sqlite3"),
-        python_executable=str(python),
-        migrate_default_auth=False,
-    )
+    config["gallery"].update(cache_file=str(credentials / "managed" / "cache.sqlite3"), migrate_default_auth=False)
     config["proxy"].update(
         enabled=False, auto_start=False, transport_core_enabled=False,
         allowed_node_roots=[str(work / "subscriptions")],
     )
     config["dedup"].update(enabled=False, model_dir=str(work / "models"))
+    config["tagger"] = {"enabled": False, "cache_path": str(work / "tagger" / "tags.sqlite3")}
     destination = work / "backend.json"
     destination.write_text(json.dumps(config), encoding="utf-8")
     destination.chmod(0o600)
@@ -100,7 +96,7 @@ def http_json(opener: urllib.request.OpenerDirector, port: int, path: str) -> di
         return json.load(response)
 
 
-def run(executable: Path, python: Path, timeout: float, hold: float) -> None:
+def run(executable: Path, timeout: float, hold: float) -> None:
     # Reserve a free loopback port while preparing the private config. The host
     # must bind it after release; a race fails the smoke instead of reusing state.
     with tempfile.TemporaryDirectory(prefix="ldos-mygo-smoke-") as directory:
@@ -109,10 +105,10 @@ def run(executable: Path, python: Path, timeout: float, hold: float) -> None:
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-            config = prepare_config(work, python, port)
+            config = prepare_config(work, port)
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith(("GDL_BACKEND_", "LDOS_DESKTOP_")) or key in {"PYTHONHOME", "PYTHONPATH", "MYGO_DEV_URL"}:
+            if key.startswith(("GDL_BACKEND_", "LDOS_DESKTOP_")) or key in {"PYTHON", "PYTHONHOME", "PYTHONPATH", "MYGO_DEV_URL"}:
                 del env[key]
         env.update({
             "HOME": str(work / "home"),
@@ -123,9 +119,7 @@ def run(executable: Path, python: Path, timeout: float, hold: float) -> None:
             "GDL_BACKEND_CONFIG": str(config),
             "GDL_BACKEND_HOST": "127.0.0.1",
             "GDL_BACKEND_PORT": str(port),
-            "PYTHON": str(python),
             "LDOS_DESKTOP_SOURCE": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
         })
         # Keep XDG_RUNTIME_DIR, DISPLAY and Wayland/DBus access for the real GUI.
         for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
@@ -209,7 +203,6 @@ def run(executable: Path, python: Path, timeout: float, hold: float) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", type=Path, default=DESKTOP / "build/linux-amd64/ldos")
-    parser.add_argument("--python", type=Path, default=BACKEND / ".venv/bin/python")
     parser.add_argument("--timeout", type=float, default=45)
     parser.add_argument("--hold", type=float, default=0, help="seconds to inspect the private window before shutdown")
     args = parser.parse_args()
@@ -217,15 +210,13 @@ def main() -> int:
         parser.error("this smoke only accepts Linux")
     if args.timeout <= 0 or args.hold < 0:
         parser.error("--timeout must be positive and --hold must not be negative")
-    # Do not resolve the virtualenv Python symlink: its path selects the venv.
-    executable, python = args.executable.absolute(), args.python.absolute()
-    for path in (executable, python):
-        if not path.is_file() or not os.access(path, os.X_OK):
-            parser.error(f"missing executable: {path}")
+    executable = args.executable.absolute()
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        parser.error(f"missing executable: {executable}")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         parser.error("a Linux graphical session is required (DISPLAY or WAYLAND_DISPLAY)")
     try:
-        run(executable, python, args.timeout, args.hold)
+        run(executable, args.timeout, args.hold)
     except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as error:
         print(f"mygo Linux smoke failed: {error}", file=sys.stderr)
         return 1

@@ -12,6 +12,7 @@ from third_party_notices import (
     NoticeError,
     _python_components,
     _runtime_components,
+    generate,
     verify,
 )
 
@@ -61,6 +62,31 @@ class ThirdPartyNoticesTests(unittest.TestCase):
 
         command = inventory_run.call_args.args[0]
         self.assertEqual(command[:4], [str(python), "-I", "-B", "-c"])
+
+    def test_generates_protocol_attribution_without_gallery_runtime(self) -> None:
+        tree = self.make_tree()
+        distribution = {
+            "name": "python-build-standalone",
+            "version": "fixture",
+            "license": "MPL-2.0",
+            "source": "https://example.invalid/runtime",
+            "artifact_sha256": "1" * 64,
+            "license_file": "licenses/example/LICENSE",
+        }
+        with (
+            patch("third_party_notices._runtime_components", return_value=[]),
+            patch("third_party_notices._go_components", return_value=[]),
+            patch("third_party_notices._npm_components", return_value=[]),
+            patch("third_party_notices._python_components", return_value=[]),
+        ):
+            payload = generate(tree, "linux-x86_64", distribution, Path(sys.executable))
+        self.assertEqual(verify(tree, "linux-x86_64")["components"], 2)
+        notice = next(item for item in payload["components"] if item["ecosystem"] == "source-attribution")
+        self.assertIn("gallery-dl", notice["name"])
+        self.assertEqual(notice["license"], "GPL-2.0-only")
+        attribution, license_text = [(tree / path).read_text(encoding="utf-8") for path in notice["license_files"]]
+        self.assertIn("Mike Fährmann", attribution)
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
 
     def test_verifies_complete_target_inventory(self) -> None:
         tree = self.make_tree()

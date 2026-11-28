@@ -18,4 +18,4 @@ if [[ ! -x "$native_bin" ]]; then
 fi
 
 cd "$backend_dir"
-exec "$native_bin" --doctor --config "$config_path" --executors-dir "$root_dir/backend/executors" "$@"
+exec "$native_bin" --doctor --config "$config_path" "$@"

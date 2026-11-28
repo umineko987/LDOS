@@ -35,7 +35,7 @@
   const COMPONENTS: Readonly<Record<string, () => string>> = {
     process: m.diag_component_process,
     database: m.diag_component_database,
-    gallery_source: m.diag_component_gallery_source,
+    gallery_native: m.diag_component_gallery_native,
     project_proxy: m.diag_component_project_proxy,
     mihomo: m.diag_component_mihomo,
     scheduler: m.diag_component_scheduler,
@@ -126,6 +126,7 @@
           <h3 class="pb-1.5 text-xs font-medium text-fg2">{DOMAINS[group.domain]()}</h3>
           <ul class="flex flex-col border-t border-line">
             {#each group.components as component (component.id)}
+              {@const summary = component.id === "gallery_native" && component.status === "ok" ? m.diag_component_gallery_native_summary() : component.summary}
               <li
                 class="grid min-h-row grid-cols-[14px_180px_minmax(0,1fr)_auto_64px] items-center gap-x-2 border-b border-line py-1.5"
                 data-component={component.id}
@@ -133,7 +134,7 @@
               >
                 <StatusDot status={component.status} />
                 <span class="truncate text-sm text-fg">{componentLabel(component.id)}</span>
-                <span class="truncate text-xs text-fg3" title={component.summary}>{component.summary}</span>
+                <span class="truncate text-xs text-fg3" title={summary}>{summary}</span>
                 <Badge variant="outline">{component.required ? m.diag_required() : m.diag_optional()}</Badge>
                 <span class="text-right text-xs text-fg2">{STATUS[component.status]()}</span>
               </li>

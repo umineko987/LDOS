@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// artifactTracker accepts gallery-dl stdout paths, not every preexisting file.
+// artifactTracker counts reported images, not preexisting files in the output root.
 type artifactTracker struct {
 	root         string
 	mu           sync.Mutex
@@ -21,8 +21,7 @@ func newArtifacts(root string) *artifactTracker {
 	return &artifactTracker{root: root, paths: map[string]struct{}{}}
 }
 
-func artifactPath(line, root string) (string, int64, bool) {
-	path := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "# "))
+func artifactPath(path, root string) (string, int64, bool) {
 	if !filepath.IsAbs(path) {
 		return "", 0, false
 	}
@@ -43,7 +42,7 @@ func artifactPath(line, root string) (string, int64, bool) {
 		return "", 0, false
 	}
 	name := filepath.Base(resolved)
-	if strings.HasSuffix(strings.ToLower(name), ".part") || strings.HasPrefix(name, ".gdl-activity-") {
+	if strings.HasSuffix(strings.ToLower(name), ".part") {
 		return "", 0, false
 	}
 	info, err := os.Stat(resolved)
@@ -53,8 +52,8 @@ func artifactPath(line, root string) (string, int64, bool) {
 	return resolved, info.Size(), true
 }
 
-func (a *artifactTracker) observe(line string) (count, total int64, write bool) {
-	path, size, ok := artifactPath(line, a.root)
+func (a *artifactTracker) observe(path string) (count, total int64, write bool) {
+	path, size, ok := artifactPath(path, a.root)
 	if !ok {
 		return
 	}

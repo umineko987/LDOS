@@ -15,6 +15,11 @@ skills-lock.json
 *.swp
 *.tmp
 
+# Local AOCI index and runtime assets
+/.aoci/
+/aoci.txt
+/aoci.*.txt
+
 # Python caches, environments, coverage and build output (repository-wide)
 **/__pycache__/
 **/*.py[cod]
@@ -59,6 +64,9 @@ skills-lock.json
 /artifacts/
 /downloads/
 
+# Local experiments
+/experiments/
+
 # Browser authentication material and persistent login profiles
 **/*.cookies.txt
 **/browser-profiles/
@@ -99,7 +107,7 @@ skills-lock.json
 /*_Clash_*.yml
 /subscriptions/
 
-# Keep development notes local; publish READMEs, legal notices and the two development guides
+# Keep development notes local; publish READMEs, legal notices and development guides
 *.[mM][dD]
 ![Rr][Ee][Aa][Dd][Mm][Ee]*.[mM][dD]
 ![Ll][Ii][Cc][Ee][Nn][Ss][Ee]*.[mM][dD]

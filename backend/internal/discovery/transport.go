@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"ldos/backend/internal/danboorurate"
 	"ldos/backend/internal/discoverydata"
-	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/network"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/redaction"
@@ -29,48 +27,29 @@ type Pool interface {
 	Release(context.Context, string, bool, string) error
 	Status() map[string]any
 }
-type Capturer interface {
-	Capture(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error)
-}
 type Validator interface {
 	ValidateStatic(string) (network.Target, error)
 	ValidateDirect(context.Context, string) ([]string, error)
 	ValidateProxy(context.Context, string, string) ([]string, error)
 }
 type Transport struct {
-	Gallery          Capturer
+	Native           *NativeReader
 	Pool             Pool
 	Validator        Validator
-	RuntimeDir       string
 	DanbooruRatePath string
 	AuthFailure      func(context.Context, string, string, string) (bool, error)
 	HTTPRequest      func(context.Context, string, string, url.Values, any, string, time.Duration) (HTTPResult, error)
 }
 
-func NewTransport(g Capturer, p Pool, v Validator, runtimeDir string, auth func(context.Context, string, string, string) (bool, error)) (*Transport, error) {
-	root, err := os.OpenRoot(runtimeDir)
-	if err != nil {
-		return nil, err
+func NewTransport(reader *NativeReader, p Pool, v Validator, runtimeDir string, auth func(context.Context, string, string, string) (bool, error)) *Transport {
+	if reader == nil {
+		reader = NewNativeReader("")
 	}
-	defer root.Close()
-	if err := root.Mkdir("discovery", 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
+	rateDir := runtimeDir
+	if reader.CacheFile != "" {
+		rateDir = filepath.Dir(reader.CacheFile)
 	}
-	info, err := root.Lstat("discovery")
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, errors.New("发现任务目录不是普通目录")
-	}
-	if err := root.Chmod("discovery", 0700); err != nil {
-		return nil, err
-	}
-	ratePath := filepath.Join(runtimeDir, danboorurate.FileName)
-	if provider, ok := g.(interface{ DanbooruRatePath() string }); ok {
-		ratePath = provider.DanbooruRatePath()
-	}
-	return &Transport{Gallery: g, Pool: p, Validator: v, RuntimeDir: filepath.Join(runtimeDir, "discovery"), DanbooruRatePath: ratePath, AuthFailure: auth, HTTPRequest: requestJSON}, nil
+	return &Transport{Native: reader, Pool: p, Validator: v, DanbooruRatePath: filepath.Join(rateDir, danboorurate.FileName), AuthFailure: auth, HTTPRequest: requestJSON}
 }
 
 type Attempt struct {
@@ -81,9 +60,9 @@ type Attempt struct {
 	Proxy  map[string]any
 }
 type Failure struct {
-	Message, ErrorClass, AuthContext string
-	Retryable, ProxyFault            bool
-	Details                          map[string]any
+	Message, ErrorClass   string
+	Retryable, ProxyFault bool
+	Details               map[string]any
 }
 
 func (f *Failure) Error() string { return f.Message }
@@ -105,10 +84,11 @@ type ExecuteOptions struct {
 	URL, Mode, Prefix, RequiredMessage            string
 	Policy                                        scheduler.Policy
 	Secure, AcquireErrorFatal, DirectPrevalidated bool
+	WaitIfBusy                                    bool
+	Preview                                       *proxypool.PreviewLeaseTiming
 	NodeTags, FallbackTags                        []string
 	Operation                                     func(context.Context, Attempt) (any, error)
 	Classify                                      func(error, Attempt) *Failure
-	Cleanup                                       func(Attempt)
 }
 
 func ProxyMetadata(mode string, lease *proxypool.Lease) map[string]any {
@@ -149,6 +129,15 @@ func (t *Transport) ValidateDirect(ctx context.Context, target string) error {
 	}
 	return &Error{Code: "invalid_network_target", Message: redaction.Text(err.Error(), 500), Details: map[string]any{"attempts": 0, "proxy": ProxyMetadata("direct", nil)}}
 }
+
+type requiredProxyWaitKey struct{}
+
+// WithRequiredProxyWait lets related workbench lookups share a busy required
+// proxy by waiting for a slot, without falling back to a different route.
+func WithRequiredProxyWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requiredProxyWaitKey{}, true)
+}
+
 func (t *Transport) acquire(ctx context.Context, id, mode string, opts ExecuteOptions, tried []string, attempt int, lastProxy map[string]any) (*proxypool.Lease, error) {
 	if mode == "direct" {
 		return nil, nil
@@ -161,7 +150,10 @@ func (t *Transport) acquire(ctx context.Context, id, mode string, opts ExecuteOp
 	if opts.Policy.ProbeURL != nil {
 		probeURL = *opts.Policy.ProbeURL
 	}
-	request := proxypool.Request{Owner: id, NodeTags: tags, ExcludeIDs: tried, AllowedIDs: opts.Policy.AllowedProxyIDs, ProbeBeforeUse: opts.Policy.ProbeBeforeUse, ProbeURL: probeURL}
+	request := proxypool.Request{Owner: id, NodeTags: tags, ExcludeIDs: tried, AllowedIDs: opts.Policy.AllowedProxyIDs, ProbeBeforeUse: opts.Policy.ProbeBeforeUse, ProbeURL: probeURL, WaitIfBusy: opts.WaitIfBusy, Preview: opts.Preview}
+	if mode == "required" && ctx.Value(requiredProxyWaitKey{}) == true {
+		request.WaitIfBusy = true
+	}
 	lease, err := t.Pool.Acquire(ctx, request)
 	if err == nil && lease == nil && opts.FallbackTags != nil {
 		request.NodeTags = opts.FallbackTags
@@ -226,9 +218,6 @@ func (t *Transport) Execute(ctx context.Context, opts ExecuteOptions) (Outcome, 
 						reason = redaction.Text(failure.Message, 1000, leaseSecrets(lease)...)
 					}
 					_ = t.Pool.Release(context.WithoutCancel(ctx), id, fault, reason)
-				}
-				if opts.Cleanup != nil {
-					opts.Cleanup(current)
 				}
 			}()
 			var value any
@@ -295,12 +284,6 @@ func (t *Transport) Execute(ctx context.Context, opts ExecuteOptions) (Outcome, 
 			case <-timer.C:
 			}
 		}
-	}
-}
-func (t *Transport) OperationDirectory(id string) string { return filepath.Join(t.RuntimeDir, id) }
-func (t *Transport) CleanupOperation(attempt Attempt) {
-	if strings.HasPrefix(attempt.ID, "discover-") && filepath.Base(attempt.ID) == attempt.ID {
-		_ = os.RemoveAll(t.OperationDirectory(attempt.ID))
 	}
 }
 func (t *Transport) NotifyAuthFailure(ctx context.Context, site, cookies, message string) {

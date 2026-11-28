@@ -136,6 +136,9 @@ func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitReques
 	return result, nil
 }
 
+func (s *Service) nativeCollection() bool {
+	return s.deps.Transport != nil && s.deps.Transport.Native != nil
+}
 func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitRequest) (submitPlan, error) {
 	ordered := slices.Clone(req.Sources)
 	slices.SortStableFunc(ordered, func(a, b SubmitSource) int {
@@ -343,7 +346,7 @@ func (s *Service) compileDanbooruSource(
 		}
 		plan.DanbooruPosts = append(plan.DanbooruPosts, post)
 		plan.QueuedCount++
-		if key := crawls.SourceKeyFromURL(post.SourceURL); key != nil {
+		if key := crawls.SourceKeyFromURL(post.SourceURL); !s.nativeCollection() && key != nil {
 			plannedSourceKeys[*key] = true
 		}
 	}

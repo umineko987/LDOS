@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 
 	"ldos/backend/internal/discovery"
+	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
-	"ldos/backend/internal/search"
 	"ldos/backend/internal/store"
 )
 
@@ -32,10 +32,13 @@ type SourceSpec struct {
 	WorkID      string `json:"work_id,omitempty"`
 	Total       *int   `json:"total,omitempty"`
 	CoverURL    string `json:"cover_url,omitempty"`
-	UnitKind    string `json:"unit_kind"`              // post | work | page
-	DefaultMode string `json:"default_mode"`           // all | top_n
+	UnitKind    string `json:"unit_kind"`    // post | work | page
+	DefaultMode string `json:"default_mode"` // all | top_n
 	DefaultTopN int    `json:"default_top_n,omitempty"`
 	AutoEnable  bool   `json:"auto_enable,omitempty"`
+
+	// AliasKeyword is set only on extra results from the submitted alias.
+	AliasKeyword string `json:"alias_keyword,omitempty"`
 }
 
 type SiteStatus struct {
@@ -47,44 +50,60 @@ type SiteStatus struct {
 }
 
 type ResolveRequest struct {
-	Input string   `json:"input"`
-	Sites []string `json:"sites,omitempty"`
+	Input    string   `json:"input"`
+	Sites    []string `json:"sites,omitempty"`
+	ArtistID *int     `json:"artist_id,omitempty"`
 }
 
 type ResolveResponse struct {
-	ResolvedMode string       `json:"resolved_mode"` // url | keyword
-	Sources      []SourceSpec `json:"sources"`
-	SiteStatuses []SiteStatus `json:"site_statuses"`
-	Warnings     []string     `json:"warnings"`
+	ResolvedMode     string                     `json:"resolved_mode"` // url | keyword
+	Sources          []SourceSpec               `json:"sources"`
+	SiteStatuses     []SiteStatus               `json:"site_statuses"`
+	Warnings         []string                   `json:"warnings"`
+	Artist           *discovery.ArtistIdentity  `json:"artist,omitempty"`
+	ArtistCandidates []discovery.ArtistIdentity `json:"artist_candidates,omitempty"`
 }
 
 type BrowseRequest struct {
+	Source       SourceSpec `json:"source"`
+	Cursor       string     `json:"cursor,omitempty"`
+	Limit        int        `json:"limit,omitempty"`
+	IncludeCount *bool      `json:"include_count,omitempty"`
+}
+
+type CountRequest struct {
 	Source SourceSpec `json:"source"`
-	Cursor string     `json:"cursor,omitempty"`
-	Limit  int        `json:"limit,omitempty"`
+}
+
+type CountResponse struct {
+	Total *int `json:"total"`
 }
 
 type BrowseItem struct {
-	ID                string              `json:"id"`
-	Title             string              `json:"title"`
-	Author            string              `json:"author,omitempty"`
-	PreviewURL        string              `json:"preview_url,omitempty"`
-	SampleURL         string              `json:"sample_url,omitempty"`
-	Width             int                 `json:"width,omitempty"`
-	Height            int                 `json:"height,omitempty"`
-	FileExt           string              `json:"file_ext,omitempty"`
-	FileSize          int64               `json:"file_size,omitempty"`
-	Rating            string              `json:"rating,omitempty"`
-	Score             int                 `json:"score,omitempty"`
-	MediaCount        int                 `json:"media_count"`
-	Page              *int                `json:"page,omitempty"`
-	URL               string              `json:"url"`
-	SourceURL         string              `json:"source_url,omitempty"`
-	Downloadable      bool                `json:"downloadable"`
-	UnavailableReason string              `json:"unavailable_reason,omitempty"`
-	LocalState        string              `json:"local_state"` // none | in_library | in_dataset
-	LocalAssetID      *string             `json:"local_asset_id,omitempty"`
-	Tags              map[string][]string `json:"tags,omitempty"`
+	ID                 string `json:"id"`
+	Title              string `json:"title"`
+	Author             string `json:"author,omitempty"`
+	PreviewURL         string `json:"preview_url,omitempty"`
+	SampleURL          string `json:"sample_url,omitempty"`
+	Width              int    `json:"width,omitempty"`
+	Height             int    `json:"height,omitempty"`
+	FileExt            string `json:"file_ext,omitempty"`
+	FileSize           int64  `json:"file_size,omitempty"`
+	Rating             string `json:"rating,omitempty"`
+	Score              int    `json:"score,omitempty"`
+	MediaCount         int    `json:"media_count"`
+	SkippedMediaCount  int    `json:"skipped_media_count,omitempty"`
+	ExistingImageCount int    `json:"existing_image_count,omitempty"`
+	nativePages        []int
+	nativePageCount    int
+	Page               *int                `json:"page,omitempty"`
+	URL                string              `json:"url"`
+	SourceURL          string              `json:"source_url,omitempty"`
+	Downloadable       bool                `json:"downloadable"`
+	UnavailableReason  string              `json:"unavailable_reason,omitempty"`
+	LocalState         string              `json:"local_state"` // none | in_library | in_dataset
+	LocalAssetID       *string             `json:"local_asset_id,omitempty"`
+	Tags               map[string][]string `json:"tags,omitempty"`
 }
 
 type BrowseResponse struct {
@@ -135,21 +154,25 @@ type SubmitResponse struct {
 }
 
 type Dependencies struct {
-	Store          *store.Store
-	RequireDataset func(context.Context, string) error
-	MemberRows     func(context.Context, string) ([]map[string]any, error)
-	AttachAssets   func(context.Context, string, []string) (int, error)
-	StartCrawl     func(context.Context, string, json.RawMessage, string) (string, error)
-	Search         func(context.Context, search.Request) (map[string]any, error)
-	AuthStatus     func(context.Context, string) (map[string]any, error)
-	PolicyFor      func(context.Context, string) (scheduler.Policy, error)
-	DanbooruReq    func(context.Context) (discovery.Request, error)
-	DanbooruBrowse func(context.Context, discovery.Request, discovery.DanbooruBrowseOptions) (*discovery.DanbooruBrowsePage, error)
-	BrowseTimeline func(context.Context, string, string, int) ([]map[string]any, bool, error)
-	BrowseEHPages  func(context.Context, string, int) ([]map[string]any, int, error)
-	Discover       func(context.Context, string, string, int, string) (map[string]any, error)
-	Transport      *discovery.Transport
-	FetchMedia     func(context.Context, string, string) ([]byte, error)
+	Store            *store.Store
+	RequireDataset   func(context.Context, string) error
+	MemberRows       func(context.Context, string) ([]map[string]any, error)
+	AttachAssets     func(context.Context, string, []string) (int, error)
+	StartCrawl       func(context.Context, string, json.RawMessage, string) (string, error)
+	SearchSite       func(context.Context, string, string, int) (map[string]any, error)
+	CollectArtists   func(context.Context, discovery.Request, string) ([]discovery.ArtistIdentity, error)
+	ActiveArtistURLs func(context.Context, discovery.Request, int) ([]string, error)
+	AuthStatus       func(context.Context, string) (map[string]any, error)
+	PolicyFor        func(context.Context, string) (scheduler.Policy, error)
+	DanbooruReq      func(context.Context) (discovery.Request, error)
+	DanbooruBrowse   func(context.Context, discovery.Request, discovery.DanbooruBrowseOptions) (*discovery.DanbooruBrowsePage, error)
+	DanbooruCount    func(context.Context, discovery.Request, string) (*int, error)
+	BrowseTimeline   func(context.Context, string, string, int) ([]map[string]any, bool, error)
+	BrowseEHPages    func(context.Context, string, int) ([]map[string]any, int, error)
+	Discover         func(context.Context, string, string, int, string) (map[string]any, error)
+	Transport        *discovery.Transport
+	PoolCapacity     func(proxypool.Request, string) (int, bool)
+	FetchMedia       func(context.Context, string, string) ([]byte, error)
 }
 
 type Error struct {

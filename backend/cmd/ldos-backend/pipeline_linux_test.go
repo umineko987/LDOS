@@ -179,7 +179,7 @@ func TestNativeCrawlReviewJournalSurvivesRescan(t *testing.T) {
 	}
 }
 func TestNativeHTTPContractRoutesMounted(t *testing.T) {
-	b, root := nativeBusinessFixture(t, false)
+	b, _ := nativeBusinessFixture(t, false)
 	settings := b.settings.snapshot()
 	bus := activity.NewBus(0)
 	defer bus.Close()
@@ -191,7 +191,7 @@ func TestNativeHTTPContractRoutesMounted(t *testing.T) {
 	auth, vault, err := newAuthorizationRuntime(b.ctx, settings, downloadSettings)
 	nativeOK(t, err)
 	defer auth.Stop()
-	task, err := newTaskRuntime(settings, b.db, filepath.Join(root, "executors"), schedulerPool{pool: proxy.pool})
+	task, err := newTaskRuntime(settings, b.db, schedulerPool{pool: proxy.pool})
 	nativeOK(t, err)
 	defer task.stop()
 	search, err := newSearchRuntime(settings, b.db, task.runner, proxy.pool, vault, auth)

@@ -45,8 +45,7 @@ impl BackendDistribution {
             .join("bin/python3.13");
         let required = [
             python_executable.clone(),
-            app_root.join("gdl_backend/__init__.py"),
-            app_root.join("gallery-dl-codeberg/gallery_dl/__init__.py"),
+            backend_root.join("bin/ldos-backend"),
             app_root.join("dedup_review_worker.py"),
             app_root.join("dedup_core.py"),
             backend_root.join("release-manifest.json"),
@@ -116,9 +115,7 @@ fn write_initial_config(
             "strict_target_dns": true
         },
         "gallery": {
-            "repo_path": app_root.join("gallery-dl-codeberg"),
             "cache_file": data_root.join("credentials/managed/gallery-dl-cache.sqlite3"),
-            "python_executable": python,
             "migrate_default_auth": false
         },
         "auth": {
@@ -197,8 +194,7 @@ mod tests {
         let backend = root.join("backend");
         for path in [
             backend.join("runtime/python/bin/python3.13"),
-            backend.join("app/gdl_backend/__init__.py"),
-            backend.join("app/gallery-dl-codeberg/gallery_dl/__init__.py"),
+            backend.join("bin/ldos-backend"),
             backend.join("app/dedup_review_worker.py"),
             backend.join("app/dedup_core.py"),
             backend.join("release-manifest.json"),
@@ -234,13 +230,10 @@ mod tests {
             serde_json::from_slice(&fs::read(&distribution.config_path).expect("read config"))
                 .expect("parse config");
         assert_eq!(
-            document["gallery"]["python_executable"],
-            document["dedup"]["python_executable"]
-        );
-        assert_eq!(
-            document["gallery"]["python_executable"],
+            document["dedup"]["python_executable"],
             distribution.python_executable.to_string_lossy().as_ref()
         );
+        assert!(document["gallery"].get("python_executable").is_none());
         assert_eq!(
             document["runtime_dir"],
             data.join("runtime").to_string_lossy().as_ref()

@@ -18,14 +18,8 @@ import (
 	"ldos/backend/internal/gallery"
 )
 
-type runtimeSearchCapture func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error)
-
-func (f runtimeSearchCapture) Capture(ctx context.Context, req gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	return f(ctx, req)
-}
-
-// Use the production constructors and HTTP projections. Mock only the remote
-// site and extractor; never replace the validator or proxy selection logic.
+// Use production constructors, target admission, and proxy selection. Only
+// the remote API is redirected to the local HTTP fixture.
 func TestNativeSearchEntryPointsWithStoppedProxy(t *testing.T) {
 	for _, mode := range []string{"direct", "prefer", "required"} {
 		t.Run(mode, func(t *testing.T) {
@@ -51,16 +45,16 @@ func TestNativeSearchEntryPointsWithStoppedProxy(t *testing.T) {
 			auth, vault, err := newAuthorizationRuntime(b.ctx, settings, shared)
 			nativeOK(t, err)
 			t.Cleanup(func() { nativeOK(t, auth.Stop()) })
-			runner := b.discovery.Transport.Gallery.(*gallery.Runner)
-			engine, validator, err := newDiscoveryRuntime(settings, runner, pool.pool, vault)
+			runner, err := gallery.NewNative(gallery.Settings{CacheFile: settings.Gallery.CacheFile, MaxLogLineChars: settings.Gallery.MaxLogLineChars, ForbiddenArgs: settings.Gallery.ForbiddenArgs})
 			nativeOK(t, err)
+			engine, validator := newDiscoveryRuntime(settings, pool.pool, vault)
 			ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
 			defer cancel()
 			policy, err := runtimePolicy(ctx, settings, b.db, "danbooru")
 			nativeOK(t, err)
 			// Admission must remain syntax-only, even with old DNS flags present.
 			nativeOK(t, engine.Transport.ValidateTarget(ctx, "https://media.example.invalid/image.jpg", mode, policy))
-			var httpCalls, postCalls, captureCalls atomic.Int32
+			var httpCalls, postCalls atomic.Int32
 			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				httpCalls.Add(1)
 				if r.URL.Path == "/artists.json" {
@@ -76,13 +70,6 @@ func TestNativeSearchEntryPointsWithStoppedProxy(t *testing.T) {
 				_, _ = w.Write([]byte(`[{"id":101,"file_url":"https://cdn.donmai.us/101.jpg","tag_string_artist":"umehara_sei","file_ext":"jpg"}]`))
 			}))
 			defer site.Close()
-			engine.Transport.Gallery = runtimeSearchCapture(func(_ context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-				captureCalls.Add(1)
-				if r.ProxyURL != "" {
-					t.Error("stopped pool unexpectedly supplied a proxy")
-				}
-				return gallery.CaptureResult{Stdout: "[]"}, nil
-			})
 			requestJSON := engine.Transport.HTTPRequest
 			engine.Transport.HTTPRequest = func(ctx context.Context, method, target string, params url.Values, body any, endpoint string, timeout time.Duration) (discovery.HTTPResult, error) {
 				if endpoint != "" {
@@ -139,11 +126,11 @@ func TestNativeSearchEntryPointsWithStoppedProxy(t *testing.T) {
 				})
 			}
 			if mode == "required" {
-				if httpCalls.Load() != 0 || captureCalls.Load() != 0 {
+				if httpCalls.Load() != 0 {
 					t.Fatal("required mode fell back to direct")
 				}
-			} else if postCalls.Load() != 2 || captureCalls.Load() == 0 {
-				t.Fatalf("missing actual requests: HTTP=%d extractor=%d", httpCalls.Load(), captureCalls.Load())
+			} else if postCalls.Load() != 2 {
+				t.Fatalf("expected native posts API only; HTTP=%d", httpCalls.Load())
 			}
 			if dnsHits.Load() != 0 {
 				t.Fatal("legacy DNS flags enabled preflight")

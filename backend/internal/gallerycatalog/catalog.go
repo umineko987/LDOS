@@ -184,22 +184,35 @@ func (s *Service) registerSource(ctx context.Context, kind, batchID, rootPath, d
 	return s.GetSource(ctx, sid)
 }
 func (s *Service) AutoRegisterBatchSource(ctx context.Context, batchID, rootPath, displayName string, dedupRequired bool) (Row, error) {
-	old, e := s.db.QueryRow(ctx, "SELECT id FROM gallery_sources WHERE batch_id=?", batchID)
+	const batchSource = `SELECT s.id,CAST(coalesce(b.finished_at,0) AS REAL) AS finished_at FROM crawl_batches b LEFT JOIN gallery_sources s ON s.batch_id=b.id WHERE b.id=?`
+	batch, e := s.db.QueryRow(ctx, batchSource, batchID)
 	if e != nil {
 		return nil, e
 	}
-	if old != nil {
-		return nil, nil
-	}
-	source, e := s.RegisterBatchSource(ctx, batchID, rootPath, displayName, dedupRequired)
-	if e != nil {
-		if errorCode(e) == "source_root_missing" || errorCode(e) == "source_conflict" {
-			return nil, nil
+	sid := str(batch, "id")
+	var source Row
+	if sid == "" {
+		source, e = s.RegisterBatchSource(ctx, batchID, rootPath, displayName, dedupRequired)
+		if e != nil {
+			switch errorCode(e) {
+			case "source_root_missing":
+				return nil, nil
+			case "source_conflict":
+				// Another callback may have registered this batch while we were registering it.
+				batch, e = s.db.QueryRow(ctx, batchSource, batchID)
+				if e != nil || str(batch, "id") == "" {
+					return nil, e
+				}
+				sid = str(batch, "id")
+			default:
+				return nil, e
+			}
+		} else {
+			sid = str(source, "source_id")
 		}
-		return nil, e
 	}
-	_, e = s.StartScan(ctx, str(source, "source_id"))
-	return source, e
+	finished, _ := batch["finished_at"].(float64)
+	return source, s.ensureBatchScan(ctx, sid, finished)
 }
 func (s *Service) UpdateSource(ctx context.Context, sourceID, displayName string) (Row, error) {
 	displayName = strings.TrimSpace(displayName)

@@ -42,7 +42,7 @@ func TestSearchDeadlineBoundsPrimaryRequest(t *testing.T) {
 func TestSlowAliasesDoNotHoldPrimaryEHResults(t *testing.T) {
 	var active atomic.Int32
 	s := fixtureService(t, fakeEngine{artists: func(context.Context, discovery.Request) (map[string]any, error) { return directory(), nil }, search: func(ctx context.Context, r discovery.Request) (map[string]any, error) {
-		if *r.Keyword == "fixture" {
+		if *r.Keyword == `artist:"fixture$"` {
 			return ehResult(), nil
 		}
 		active.Add(1)

@@ -40,10 +40,7 @@ func TestURLOnlyValidationReachesSelectedTransport(t *testing.T) {
 	for _, mode := range []string{"direct", "prefer", "required"} {
 		t.Run(mode, func(t *testing.T) {
 			pool := &transportPool{}
-			transport, err := NewTransport(nil, pool, network.URLValidator{}, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			transport := NewTransport(nil, pool, network.URLValidator{}, t.TempDir(), nil)
 			options := retryOptions()
 			options.Mode = mode
 			options.URL = "https://unresolvable.example.invalid/search"

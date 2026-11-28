@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ldos/backend/internal/discovery"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/redaction"
 	"ldos/backend/internal/scheduler"
 )
@@ -93,6 +94,54 @@ func (s *Service) planEHPages(ctx context.Context, target string, policy schedul
 		proxy["protocol"] = route["protocol"]
 	}
 	return units, proxy, nil
+}
+
+func (s *Service) planNativeEHPages(ctx context.Context, batchID, target string, policy scheduler.Policy, mode, cookies string, maximum int, selected []int) ([]Unit, int, error) {
+	match := ehGalleryRE.FindStringSubmatch(target)
+	if match == nil {
+		return nil, 0, invalid("EH 画廊 URL 格式无效")
+	}
+	id := strings.TrimLeft(match[1], "0")
+	if id == "" {
+		id = "0"
+	}
+	key := gallerycatalog.NativeImageKey{Site: "exhentai", WorkID: id}
+	completed, err := s.completedNativeImages(ctx, batchID, key.Site, []string{id})
+	if err != nil {
+		return nil, 0, err
+	}
+	// Allow already-present pages through the index capacity check; enforce
+	// the actual task budget after removing them.
+	allowance := 0
+	for existing := range completed {
+		if existing.Site == key.Site && existing.WorkID == id {
+			allowance++
+		}
+	}
+	units, _, err := s.planEHPages(ctx, target, policy, mode, cookies, maximum+allowance, selected)
+	if err != nil {
+		return nil, 0, err
+	}
+	kept := units[:0]
+	skipped := 0
+	for i, unit := range units {
+		page := i + 1
+		if selected != nil {
+			page = selected[i]
+		}
+		identity := key
+		identity.Page = page
+		if completed[identity] != "" {
+			skipped++
+			continue
+		}
+		unit.NativeImage = &identity
+		kept = append(kept, unit)
+	}
+	if len(kept) > maximum {
+		return nil, skipped, tooLarge(len(kept), maximum)
+	}
+	return kept, skipped, nil
 }
 
 func (s *Service) readEHIndex(ctx context.Context, target string, policy scheduler.Policy, mode, cookies string, selected []int, previewLimit, maxTasks int) (ehIndex, map[string]any, error) {

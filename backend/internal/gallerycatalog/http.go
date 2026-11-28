@@ -225,6 +225,14 @@ func (s *Service) Register(mux *http.ServeMux) {
 		if e != nil {
 			return nil, e
 		}
+		if str(asset, "lifecycle_state") == "active" && str(asset, "read_state") == "ok" {
+			if root, err := OpenSafeRoot(str(source, "root_path")); err == nil {
+				defer root.Close()
+				if p := root.ReadNativeProvenance(str(asset, "relative_path"), num(asset, "size_bytes"), num(asset, "modified_ns")); p != nil {
+					asset["provenance"] = p
+				}
+			}
+		}
 		return Row{"asset": publicAsset(asset), "source_roots": Row{str(asset, "source_id"): source["root_path"]}}, nil
 	})
 	s.route(mux, "GET "+base+"/assets/{asset_id}/annotation", 200, false, func(r *http.Request) (any, error) { return s.GetAnnotation(r.Context(), r.PathValue("asset_id")) })

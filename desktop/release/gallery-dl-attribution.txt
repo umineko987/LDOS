@@ -1,0 +1,11 @@
+The native Go Pixiv and X clients use protocol details and request parameters
+from the gallery-dl Pixiv and Twitter extractors at commit
+0d6394420d838a92bad8abd4314103a94a222029. The Python extractors are not bundled.
+
+Pixiv extractor: Copyright 2014-2026 Mike Fährmann
+https://codeberg.org/mikf/gallery-dl/src/commit/0d6394420d838a92bad8abd4314103a94a222029/gallery_dl/extractor/pixiv.py
+
+Twitter extractor: Copyright 2016-2026 Mike Fährmann
+https://codeberg.org/mikf/gallery-dl/src/commit/0d6394420d838a92bad8abd4314103a94a222029/gallery_dl/extractor/twitter.py
+
+Upstream license: GNU General Public License version 2 (gallery-dl-GPL-2.0.txt).

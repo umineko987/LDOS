@@ -113,9 +113,8 @@ func (s *Settings) applyDesktopPaths(getenv func(string) string) error {
 	s.AllowedOutputRoots = []string{s.DefaultOutputRoot}
 	s.AllowedConfigRoots = []string{filepath.Join(data, "credentials")}
 	s.AllowedCookieRoots = []string{filepath.Join(data, "credentials")}
-	s.Gallery.RepoPath = filepath.Join(app, "gallery-dl-codeberg")
 	s.Gallery.CacheFile = filepath.Join(data, "credentials", "managed", "gallery-dl-cache.sqlite3")
-	s.Gallery.PythonExecutable, s.Gallery.MigrateDefaultAuth = python, false
+	s.Gallery.MigrateDefaultAuth = false
 	s.Proxy.AllowedNodeRoots = []string{filepath.Join(data, "subscriptions")}
 	s.Dedup.PythonExecutable = python
 	s.Dedup.WorkerScript = filepath.Join(app, "dedup_review_worker.py")

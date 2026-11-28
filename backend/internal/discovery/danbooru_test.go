@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/network"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
@@ -246,77 +244,10 @@ func TestDanbooruUSPreferenceFallbackAndExplicitPolicy(t *testing.T) {
 		})
 	}
 }
-func TestDanbooruSearchGalleryCredentialsAndFallback(t *testing.T) {
-	for _, artists := range []bool{false, true} {
-		for _, kind := range []string{"success", "empty", "failure", "dns", "unexpected"} {
-			t.Run(fmt.Sprintf("artists=%v/%s", artists, kind), func(t *testing.T) {
-				a, _, _ := danTestAdapter()
-				a.Transport.Gallery = danAuthTestCapturer{resolve: func(context.Context, gallery.Request) (http.Header, error) {
-					return http.Header{}, nil
-				}}
-				request := danTestRequest()
-				request.CredentialsRef = "credential"
-				request.CookiesFile = "cookies"
-				request.ConfigFile = "config"
-				request.ExtraArgs = []string{"--filter", "score > 1"}
-				galleryCalls, apiCalls := 0, 0
-				a.GalleryDiscover = func(_ context.Context, r Request) (map[string]any, error) {
-					galleryCalls++
-					if r.CredentialsRef != request.CredentialsRef || r.CookiesFile != request.CookiesFile || r.ConfigFile != request.ConfigFile || r.TimeoutSeconds != request.TimeoutSeconds || r.Policy.ProbeURL == nil || *r.Policy.ProbeURL != danBaseURL+"/" {
-						t.Fatal(r)
-					}
-					if artists {
-						if r.RangeKind != "child" || !reflect.DeepEqual(r.ExtraArgs, request.ExtraArgs) || !strings.Contains(r.URL, "any_name_matches") {
-							t.Fatal(r)
-						}
-					} else if r.RangeKind != "post" || !reflect.DeepEqual(r.ExtraArgs, request.ExtraArgs) {
-						t.Fatal(r)
-					}
-					switch kind {
-					case "failure":
-						return nil, &Error{Code: "discovery_failed", Message: "fixture"}
-					case "dns":
-						return nil, &Error{Code: "proxy_dns_failed", Message: "fixture"}
-					case "unexpected":
-						return nil, errors.New("unexpected")
-					}
-					count := 0
-					if kind == "success" {
-						count = 1
-					}
-					return map[string]any{"candidate_count": count, "author_count": count}, nil
-				}
-				a.Transport.HTTPRequest = func(context.Context, string, string, url.Values, any, string, time.Duration) (HTTPResult, error) {
-					apiCalls++
-					return HTTPResult{StatusCode: 200, Payload: []any{}}, nil
-				}
-				search := a.Search
-				if artists {
-					search = a.SearchArtists
-				}
-				_, err := search(context.Background(), request)
-				wantAPI := kind == "empty" || kind == "failure"
-				if kind == "dns" {
-					danErrorCode(t, err, "proxy_dns_failed")
-				} else if kind == "unexpected" {
-					if err == nil {
-						t.Fatal("lost unexpected error")
-					}
-				} else if err != nil {
-					t.Fatal(err)
-				}
-				if galleryCalls != 1 || (apiCalls > 0) != wantAPI {
-					t.Fatalf("gallery %d API %d", galleryCalls, apiCalls)
-				}
-			})
-		}
-	}
-}
-func TestDanbooruFallbackTimeoutAndCancellation(t *testing.T) {
+func TestDanbooruSearchTimeoutAndCancellation(t *testing.T) {
 	for _, cancelParent := range []bool{false, true} {
 		t.Run(fmt.Sprint(cancelParent), func(t *testing.T) {
 			a, _, _ := danTestAdapter()
-			a.GalleryDiscover = func(context.Context, Request) (map[string]any, error) { return map[string]any{}, nil }
 			a.Transport.HTTPRequest = func(ctx context.Context, _ string, _ string, _ url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
 				<-ctx.Done()
 				return HTTPResult{}, ctx.Err()

@@ -9,7 +9,7 @@ import (
 func TestModelSettingsAndDesktopRelocation(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config.json")
-	content := `{"runtime_dir":"/obsolete/runtime","database_path":"/obsolete/db","gallery":{"python_executable":"/obsolete/python"},"dedup":{"device":"cpu","workers":2,"model_dir":"/obsolete/models"},"tagger":{"cache_path":"/obsolete/tags.sqlite3"}}`
+	content := `{"runtime_dir":"/obsolete/runtime","database_path":"/obsolete/db","gallery":{"cache_file":"/obsolete/cache.sqlite3","migrate_default_auth":true},"dedup":{"device":"cpu","workers":2,"python_executable":"custom/bin/python","model_dir":"/obsolete/models"},"tagger":{"python_executable":"python-custom","cache_path":"/obsolete/tags.sqlite3"}}`
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -20,6 +20,9 @@ func TestModelSettingsAndDesktopRelocation(t *testing.T) {
 	if plain.Dedup.Device != "cpu" || plain.Dedup.Workers != 2 || !plain.Dedup.Enabled || !plain.Tagger.Enabled || plain.Scheduler.MaxConcurrentBatches != 4 {
 		t.Fatal(plain.Dedup, plain.Tagger, plain.Scheduler)
 	}
+	if plain.Dedup.PythonExecutable != filepath.Join(root, "custom/bin/python") || plain.Tagger.PythonExecutable != "python-custom" {
+		t.Fatal("model Python settings were not resolved")
+	}
 	resource, data := filepath.Join(root, "resources"), filepath.Join(root, "data")
 	python := filepath.Join(resource, "runtime/python/bin/python3.13")
 	env := map[string]string{"LDOS_DESKTOP_RESOURCE_ROOT": resource, "LDOS_DESKTOP_DATA_ROOT": data, "LDOS_DESKTOP_PYTHON": python}
@@ -27,7 +30,7 @@ func TestModelSettingsAndDesktopRelocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.DatabasePath != filepath.Join(data, "runtime/backend.sqlite3") || loaded.Gallery.PythonExecutable != python || loaded.Gallery.MigrateDefaultAuth || loaded.Tagger.CachePath != filepath.Join(data, "tagger/tags.sqlite3") || loaded.Dedup.ModelDir != filepath.Join(data, "models") || loaded.Dedup.WorkerScript != filepath.Join(resource, "app/dedup_review_worker.py") {
+	if loaded.DatabasePath != filepath.Join(data, "runtime/backend.sqlite3") || loaded.Gallery.CacheFile != filepath.Join(data, "credentials", "managed", "gallery-dl-cache.sqlite3") || loaded.Dedup.PythonExecutable != python || loaded.Tagger.PythonExecutable != python || loaded.Gallery.MigrateDefaultAuth || loaded.Tagger.CachePath != filepath.Join(data, "tagger/tags.sqlite3") || loaded.Dedup.ModelDir != filepath.Join(data, "models") || loaded.Dedup.WorkerScript != filepath.Join(resource, "app/dedup_review_worker.py") {
 		t.Fatal("packaged paths were not relocated")
 	}
 	if loaded.Dedup.Device != "cpu" || loaded.Dedup.Workers != 2 {

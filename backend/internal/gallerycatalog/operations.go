@@ -36,16 +36,17 @@ type operationItem struct {
 	Native                                                                   itemNative
 }
 type itemNative struct {
-	TargetSourceID string       `json:"target_source_id,omitempty"`
-	SourceRoot     fileIdentity `json:"source_root"`
-	TargetRoot     fileIdentity `json:"target_root"`
-	BtrfsFSID      *[2]int32    `json:"btrfs_fsid,omitempty"`
-	Image          fileIdentity `json:"image"`
-	Caption        fileIdentity `json:"caption"`
-	TrashOperation string       `json:"trash_operation,omitempty"`
-	Stage          string       `json:"stage,omitempty"`
-	StageIdentity  fileIdentity `json:"stage_identity"`
-	Copied         []copiedFile `json:"copied,omitempty"`
+	TargetSourceID string        `json:"target_source_id,omitempty"`
+	SourceRoot     fileIdentity  `json:"source_root"`
+	TargetRoot     fileIdentity  `json:"target_root"`
+	BtrfsFSID      *[2]int32     `json:"btrfs_fsid,omitempty"`
+	Image          fileIdentity  `json:"image"`
+	Caption        fileIdentity  `json:"caption"`
+	Provenance     *fileIdentity `json:"provenance,omitempty"`
+	TrashOperation string        `json:"trash_operation,omitempty"`
+	Stage          string        `json:"stage,omitempty"`
+	StageIdentity  fileIdentity  `json:"stage_identity"`
+	Copied         []copiedFile  `json:"copied,omitempty"`
 }
 
 func (item operationItem) snapshotJSON() string {
@@ -156,6 +157,11 @@ func (s *Service) prepareItems(ctx context.Context, items []operationItem, roots
 		it.Native.TargetRoot = target.identity
 		it.Native.TargetSourceID = it.TargetSourceID
 		it.Native.Image = st
+		if it.ItemType == "asset" && (kind == "rename" || kind == "trash") {
+			if p, identity := r.readNativeProvenance(it.Origin); p != nil {
+				it.Native.Provenance = &identity
+			}
+		}
 		if it.HasTxt {
 			txt, e := r.Stat(CaptionRelativePath(it.Origin))
 			if errors.Is(e, os.ErrNotExist) {
@@ -230,12 +236,18 @@ func itemPaths(item operationItem, origin bool) []string {
 	if item.HasTxt && item.ItemType != "directory" {
 		out = append(out, CaptionRelativePath(p))
 	}
+	if item.Native.Provenance != nil {
+		out = append(out, p+".json")
+	}
 	return out
 }
 func itemIdentities(item operationItem) []fileIdentity {
 	out := []fileIdentity{item.Native.Image}
 	if item.HasTxt && item.ItemType != "directory" {
 		out = append(out, item.Native.Caption)
+	}
+	if item.Native.Provenance != nil {
+		out = append(out, *item.Native.Provenance)
 	}
 	return out
 }
@@ -856,12 +868,13 @@ func (s *Service) restoreOrPurge(ctx context.Context, trashOperationID string, p
 				return FileOperation{}, wrapIO(e, "trash_file_missing")
 			}
 			expected := itemIdentities(*it)[j]
-			if expected.Inode != 0 && !expected.sameFile(st) {
+			isProvenance := it.Native.Provenance != nil && rel == it.Origin+".json"
+			if expected.Inode != 0 && (!expected.sameFile(st) || isProvenance && !expected.sameSnapshot(st)) {
 				return FileOperation{}, failure("target_path_changed", 409)
 			}
 			if j == 0 {
 				it.Native.Image = st
-			} else {
+			} else if !isProvenance {
 				it.Native.Caption = st
 			}
 		}

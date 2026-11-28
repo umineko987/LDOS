@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"ldos/backend/internal/redaction"
 )
@@ -29,7 +30,52 @@ func eligible(r *record, request Request) bool {
 	}
 	return (!wanted || matched) && (request.ProbeBeforeUse || r.healthy)
 }
+
+// Capacity counts matching idle nodes plus this consumer's own reservations, so
+// starting a request doesn't shrink its advertised window. Busy nodes belonging
+// to other consumers can become available again without changing site policy.
+func (p *Pool) Capacity(req Request, ownerPrefix string) (slots int, matched bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.running {
+		return 0, false
+	}
+	now := p.deps.now()
+	probeable := false
+	for _, r := range p.records {
+		if !eligible(r, req) || r.cooldown.After(now) {
+			continue
+		}
+		matched = true
+		if r.owner == "" || strings.HasPrefix(r.owner, ownerPrefix) {
+			if r.healthy {
+				slots++
+			} else {
+				probeable = true
+			}
+		}
+	}
+	if slots == 0 && probeable {
+		slots = 1
+	}
+	return slots, matched
+}
+
+func (p *Pool) releaseSlotLocked(r *record) {
+	r.owner = ""
+	if p.slotReleased != nil {
+		close(p.slotReleased)
+		p.slotReleased = nil
+	}
+}
+
 func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
+	preview := request.Preview
+	if preview != nil {
+		started := time.Now()
+		defer func() { preview.Acquire += time.Since(started) }()
+	}
+	reuse := request.ProbeBeforeUse && preview != nil && p.settings.ProbeCacheTTL > 0
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -85,17 +131,50 @@ func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
 		}
 		p.mu.Lock()
 		var selected *record
+		busy := false
+		reused := false
+		selectedIndex := -1
+		now := p.deps.now()
 		if p.running && p.generation == generation {
 			for offset := range len(p.records) {
 				i := (p.cursor + offset) % len(p.records)
 				r := p.records[i]
-				if tried[r] || r.owner != "" || r.cooldown.After(p.deps.now()) || !eligible(r, request) {
+				if tried[r] || r.cooldown.After(now) || !eligible(r, request) {
 					continue
 				}
-				selected = r
-				r.owner = request.Owner
-				p.cursor = (i + 1) % len(p.records)
-				break
+				if r.owner != "" {
+					busy = true
+					continue
+				}
+				if selectedIndex < 0 {
+					selectedIndex = i // Preserve round-robin order when no eligible proof is fresh.
+				}
+				if !reuse {
+					break
+				}
+				proof := r.previewProbe
+				if r.healthy && proof.site == preview.Site && proof.target == target && proof.expires.After(now) {
+					selectedIndex, reused = i, true
+					break
+				}
+			}
+			if selectedIndex >= 0 {
+				selected = p.records[selectedIndex]
+				selected.owner = request.Owner
+				p.cursor = (selectedIndex + 1) % len(p.records)
+			}
+		}
+		if selected == nil && busy && request.WaitIfBusy {
+			if p.slotReleased == nil {
+				p.slotReleased = make(chan struct{})
+			}
+			released := p.slotReleased
+			p.mu.Unlock()
+			select {
+			case <-workCtx.Done():
+				return nil, workCtx.Err()
+			case <-released:
+				continue
 			}
 		}
 		p.mu.Unlock()
@@ -103,9 +182,11 @@ func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
 			return nil, nil
 		}
 		tried[selected] = true
-		releaseReservation := func() { p.mu.Lock(); selected.owner = ""; p.mu.Unlock() }
-		if request.ProbeBeforeUse {
-			result := p.probeEndpoint(workCtx, selected, target, public, generation, false)
+		releaseReservation := func() { p.mu.Lock(); p.releaseSlotLocked(selected); p.mu.Unlock() }
+		if reused {
+			preview.Reused++
+		} else if request.ProbeBeforeUse {
+			result := p.probeEndpoint(workCtx, selected, target, public, generation, false, preview)
 			if err := workCtx.Err(); err != nil {
 				releaseReservation()
 				return nil, err
@@ -113,7 +194,7 @@ func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
 			if !result.Healthy {
 				p.mu.Lock()
 				selected.failures++
-				selected.owner = ""
+				p.releaseSlotLocked(selected)
 				p.mu.Unlock()
 				continue
 			}
@@ -133,9 +214,10 @@ func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
 				}
 				p.mu.Lock()
 				selected.failures++
+				selected.previewProbe = previewProbe{}
 				selected.lastError = redaction.Text(err.Error(), 300)
 				selected.cooldown = p.deps.now().Add(p.settings.FailCooldown)
-				selected.owner = ""
+				p.releaseSlotLocked(selected)
 				p.mu.Unlock()
 				continue
 			}
@@ -143,17 +225,22 @@ func (p *Pool) Acquire(ctx context.Context, request Request) (*Lease, error) {
 		lease := Lease{Owner: request.Owner, NodeID: selected.id, Name: selected.name, Protocol: selected.protocol, Endpoint: endpoint, Tags: append([]string{}, selected.tags...), AcquiredAt: unixSeconds(p.deps.now())}
 		p.mu.Lock()
 		current := p.running && p.generation == generation && workCtx.Err() == nil
-		if current {
+		// A concurrent health probe may have invalidated the proof during forwarder setup.
+		invalidated := current && reused && selected.previewProbe.expires.IsZero()
+		if current && !invalidated {
 			p.leases[request.Owner] = heldLease{lease: lease, node: selected, forwarder: forwarder}
 		}
 		p.mu.Unlock()
-		if current {
+		if current && !invalidated {
 			return copyLease(lease), nil
 		}
 		if forwarder != nil {
 			_ = forwarder.Stop()
 		}
 		releaseReservation()
+		if invalidated {
+			continue
+		}
 		return nil, workCtx.Err()
 	}
 }
@@ -166,9 +253,10 @@ func (p *Pool) Release(_ context.Context, owner string, proxyFault bool, reason 
 	}
 	delete(p.leases, owner)
 	r := held.node
-	r.owner = ""
+	p.releaseSlotLocked(r)
 	if proxyFault {
 		r.failures++
+		r.previewProbe = previewProbe{}
 		r.healthy = false
 		r.lastError = redaction.Text(reason, 300)
 		r.cooldown = p.deps.now().Add(p.settings.FailCooldown)

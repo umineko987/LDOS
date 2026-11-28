@@ -18,7 +18,6 @@ import (
 
 	"ldos/backend/internal/crawls"
 	"ldos/backend/internal/discovery"
-	"ldos/backend/internal/search"
 	"ldos/backend/internal/store"
 )
 
@@ -66,66 +65,11 @@ func makePNGBytes(t *testing.T, w, h int, leftColor, rightColor color.RGBA) []by
 	return buf.Bytes()
 }
 
-func TestResolveURLsAndKeywords(t *testing.T) {
+func TestResolveURLs(t *testing.T) {
 	ctx := context.Background()
-	searchCalls := 0
-	var capturedSearchReq search.Request
 
 	svc := New(Dependencies{
 		RequireDataset: func(context.Context, string) error { return nil },
-		AuthStatus: func(_ context.Context, site string) (map[string]any, error) {
-			return map[string]any{
-				"site":       site,
-				"authorized": site == "danbooru" || site == "pixiv",
-				"state":      "ready",
-				"summary":    site + "-status",
-			}, nil
-		},
-		Search: func(_ context.Context, req search.Request) (map[string]any, error) {
-			searchCalls++
-			capturedSearchReq = req
-			return map[string]any{
-				"sources": []any{
-					map[string]any{
-						"site": "pixiv",
-						"auth": map[string]any{"authorized": true, "state": "ready"},
-						"addresses": []any{
-							map[string]any{
-								"url":         "https://www.pixiv.net/users/42",
-								"label":       "Alice",
-								"works_count": 38,
-							},
-						},
-					},
-					map[string]any{
-						"site":  "twitter",
-						"auth":  map[string]any{"authorized": false, "state": "login_required", "summary": "需要登录"},
-						"error": map[string]any{"message": "twitter 需登录后搜索"},
-					},
-					map[string]any{
-						"site": "exhentai",
-						"auth": map[string]any{"authorized": true, "state": "ready"},
-						"addresses": []any{
-							map[string]any{
-								"url":         "https://exhentai.org/g/777/0123456789/",
-								"label":       "Example Gallery",
-								"media_count": 25,
-							},
-						},
-					},
-					map[string]any{
-						"site": "pawchive",
-						"auth": map[string]any{"authorized": true, "state": "ready"},
-						"addresses": []any{
-							map[string]any{
-								"url":   "https://pawchive.pw/patreon/user/99",
-								"label": "Patreon Creator",
-							},
-						},
-					},
-				},
-			}, nil
-		},
 	})
 
 	// 1. Multi-line URLs + @handle + Danbooru single post aggregation
@@ -164,31 +108,241 @@ func TestResolveURLsAndKeywords(t *testing.T) {
 		t.Fatalf("expected 422 collect.Error, got %v", err)
 	}
 
-	// 3. Keyword fast-path (danbooru only) skips search.Service
-	fastRes, err := svc.Resolve(ctx, "ds-1", ResolveRequest{Input: "silver_hair", Sites: []string{"danbooru"}})
-	if err != nil {
-		t.Fatalf("Resolve fast-path: %v", err)
+	for _, raw := range []string{
+		"https://www.pixiv.net/tags/test/artworks", "https://www.pixiv.net/search.php?word=test",
+		"https://x.com/search?q=test", "https://pawchive.pw/posts?q=test", "https://pawchive.st/posts?tag=test",
+		"https://danbooru.donmai.us/posts?tags=test", "https://danbooru.donmai.us/posts?tags=ordfav:alice+test",
+	} {
+		_, err := svc.Resolve(ctx, "ds-1", ResolveRequest{Input: raw})
+		if own, ok := err.(*Error); !ok || own.Status != 422 {
+			t.Errorf("generic search URL %s: want 422, got %v", raw, err)
+		}
 	}
-	if searchCalls != 0 || fastRes.ResolvedMode != "keyword" || len(fastRes.Sources) != 1 || fastRes.Sources[0].Query != "silver_hair" {
-		t.Fatalf("expected fast-path with 0 searchCalls, got calls=%d res=%+v", searchCalls, fastRes)
+	for raw, kind := range map[string]string{
+		"https://danbooru.donmai.us/pools/83":                "pool",
+		"https://danbooru.donmai.us/favorite_groups/32":      "favorite_group",
+		"https://danbooru.donmai.us/users/12/favorites":      "favorites",
+		"https://danbooru.donmai.us/favorites":               "favorites",
+		"https://danbooru.donmai.us/posts?tags=ordfav:alice": "favorites",
+		"https://www.pixiv.net/member.php?id=42":             "timeline",
+		"https://www.pixiv.net/artworks/44":                  "single_work",
+		"https://twitter.com/alice/status/52":                "single_work",
+	} {
+		res, err := svc.Resolve(ctx, "ds-1", ResolveRequest{Input: raw})
+		if err != nil || res.ResolvedMode != "url" || len(res.Sources) != 1 || res.Sources[0].Kind != kind || !res.Sources[0].AutoEnable {
+			t.Errorf("direct URL %s: want enabled %s, got %+v (%v)", raw, kind, res, err)
+		}
 	}
+}
 
-	// 4. Multi-site keyword enriches via search.Service
-	multiRes, err := svc.Resolve(ctx, "ds-1", ResolveRequest{
-		Input: "kurosawa",
-		Sites: []string{"danbooru", "pixiv", "twitter", "exhentai", "pawchive"},
+func TestResolveKeywordListsConfirmedArtistSourcesForSelectedSites(t *testing.T) {
+	artist := discovery.ArtistIdentity{ID: 7, Name: "alice", OtherNames: []string{"alias"}}
+	urls := []string{
+		"http://www.pixiv.net/member.php?id=42", "https://pixiv.net/en/users/42/artworks/",
+		"https://mobile.twitter.com/Alice", "https://x.com/alice/media?s=20",
+		"https://www.pawchive.st/patreon/user/77/?o=50", "https://pawchive.pw/patreon/user/77",
+		"https://x.com/second",
+		"https://www.pixiv.net/artworks/12", "https://www.pixiv.net/tags/alice/artworks",
+		"https://www.pixiv.net/search.php?word=alice", "https://www.pixiv.net/other/member.php?id=99",
+		"https://www.pixiv.net/member.php?id=0", "https://www.pixiv.net/member.php?id=1&id=2",
+		"https://x.com/alice/status/12", "https://x.com/Explore", "https://x.com/search?q=alice",
+		"https://x.com.evil.example/alice", "https://evil.example@x.com/alice", "@unregistered",
+		"https://danbooru.donmai.us/posts?tags=alice", "https://exhentai.org/g/12/abcdef0123/",
+		"https://pawchive.pw/posts?q=alice", "https://pawchive.pw/patreon/user/77/post/99",
+	}
+	pixiv, x := "https://www.pixiv.net/users/42/artworks", "https://x.com/alice/media"
+	dan := "https://danbooru.donmai.us/posts?tags=alice"
+	for _, tc := range []struct {
+		name        string
+		sites, want []string
+		statusSites []string
+		urlCalls    int
+	}{
+		{"all directory channels", []string{"danbooru", "pixiv", "twitter"}, []string{dan, pixiv, x, "https://x.com/second/media"}, []string{"danbooru", "pixiv", "twitter"}, 1},
+		{"only danbooru", []string{"danbooru"}, []string{dan}, []string{"danbooru"}, 0},
+		{"danbooru and pixiv", []string{"danbooru", "pixiv"}, []string{dan, pixiv}, []string{"danbooru", "pixiv"}, 1},
+		{"without danbooru", []string{"x", "twitter", "pixiv"}, []string{pixiv, x, "https://x.com/second/media"}, []string{"pixiv", "twitter"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookupCalls, urlCalls := 0, 0
+			statusCalls := []string{}
+			req := discovery.Request{Site: "danbooru", CredentialsRef: "fixture"}
+			svc := New(Dependencies{
+				RequireDataset: func(context.Context, string) error { return nil },
+				AuthStatus: func(_ context.Context, site string) (map[string]any, error) {
+					statusCalls = append(statusCalls, site)
+					return map[string]any{"state": "ready"}, nil
+				},
+				DanbooruReq: func(context.Context) (discovery.Request, error) { return req, nil },
+				CollectArtists: func(_ context.Context, got discovery.Request, keyword string) ([]discovery.ArtistIdentity, error) {
+					lookupCalls++
+					if !reflect.DeepEqual(got, req) || keyword != "alias" {
+						t.Fatalf("lookup: %+v %q", got, keyword)
+					}
+					return []discovery.ArtistIdentity{artist}, nil
+				},
+				ActiveArtistURLs: func(_ context.Context, got discovery.Request, id int) ([]string, error) {
+					urlCalls++
+					if !reflect.DeepEqual(got, req) || id != artist.ID {
+						t.Fatalf("account lookup: %+v id=%d", got, id)
+					}
+					return urls, nil
+				},
+			})
+			res, err := svc.Resolve(context.Background(), "ds", ResolveRequest{Input: "alias", Sites: tc.sites})
+			if err != nil || lookupCalls != 1 || urlCalls != tc.urlCalls || res.ResolvedMode != "keyword" || !reflect.DeepEqual(res.Artist, &artist) || len(res.ArtistCandidates) != 0 {
+				t.Fatalf("resolve: %+v (%v), calls=%d/%d", res, err, lookupCalls, urlCalls)
+			}
+			got := []string{}
+			for _, src := range res.Sources {
+				if src.AutoEnable {
+					t.Fatalf("artist sources are selectable rather than preselected: %+v", src)
+				}
+				switch src.Site {
+				case "danbooru":
+					if src.ID != "danbooru:artist:7" || src.Kind != "search" || src.Query != artist.Name {
+						t.Fatalf("native source must browse canonical artist, not the input alias: %+v", src)
+					}
+				default:
+					if src.Kind != "timeline" || src.Query != "" {
+						t.Fatalf("not a selectable creator feed: %+v", src)
+					}
+				}
+				got = append(got, src.URL)
+			}
+			if !reflect.DeepEqual(tc.want, got) || res.Sources == nil || res.SiteStatuses == nil || res.Warnings == nil {
+				t.Fatalf("sources: want %v, got %+v", tc.want, res)
+			}
+			if !reflect.DeepEqual(statusCalls, tc.statusSites) || len(res.SiteStatuses) != len(tc.statusSites) {
+				t.Fatalf("status lookups: want %v, got %v (%+v)", tc.statusSites, statusCalls, res.SiteStatuses)
+			}
+		})
+	}
+}
+
+func TestResolveIndependentSearch(t *testing.T) {
+	const keyword = "Alias & Art"
+	deps := Dependencies{
+		RequireDataset: func(context.Context, string) error { return nil },
+		DanbooruReq:    func(context.Context) (discovery.Request, error) { return discovery.Request{}, nil },
+		CollectArtists: func(context.Context, discovery.Request, string) ([]discovery.ArtistIdentity, error) {
+			return nil, nil
+		},
+		SearchSite: func(_ context.Context, site, term string, limit int) (map[string]any, error) {
+			if term != keyword || limit != 20 {
+				return nil, fmt.Errorf("unexpected search: %s, %q, %d", site, term, limit)
+			}
+			row := map[string]any{"title": "Local match"}
+			switch site {
+			case "exhentai":
+				row["url"], row["media_count"] = "https://e-hentai.org/g/12/abcdef0123/", 16
+			case "pawchive":
+				row["kind"], row["url"] = "account", "https://pawchive.st/patreon/user/42"
+			default:
+				return nil, fmt.Errorf("unexpected site search: %s", site)
+			}
+			return map[string]any{"candidates": []map[string]any{row}}, nil
+		},
+	}
+	resolve := func(sites ...string) ResolveResponse {
+		t.Helper()
+		r, err := New(deps).Resolve(context.Background(), "ds", ResolveRequest{Input: keyword, Sites: sites})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// An empty directory result still allows independent keyword search.
+	r := resolve("exhentai", "pawchive")
+	if len(r.Sources) != 2 || r.Artist != nil || r.Sources[0].ID != "exhentai:gallery:12" || r.Sources[0].Total == nil || *r.Sources[0].Total != 16 || r.Sources[1].ID != "pawchive:timeline:patreon:42" || r.Sources[1].Label != "Local match" {
+		t.Fatalf("native results: %+v", r)
+	}
+	deps.CollectArtists = func(context.Context, discovery.Request, string) ([]discovery.ArtistIdentity, error) {
+		return nil, fmt.Errorf("directory offline")
+	}
+	searchSite := deps.SearchSite
+	deps.SearchSite = func(context.Context, string, string, int) (map[string]any, error) {
+		t.Error("a failed artist lookup must not start a site search")
+		return nil, nil
+	}
+	for _, id := range []*int{nil, intPtr(7)} {
+		_, err := New(deps).Resolve(t.Context(), "ds", ResolveRequest{Input: keyword, ArtistID: id, Sites: []string{"pixiv", "exhentai", "pawchive"}})
+		if err == nil || !strings.Contains(err.Error(), "directory offline") {
+			t.Fatalf("unverified artist lookup must not fall back to an alias search: %v", err)
+		}
+	}
+	deps.SearchSite = searchSite
+	deps.CollectArtists = func(context.Context, discovery.Request, string) ([]discovery.ArtistIdentity, error) {
+		return nil, nil
+	}
+	deps.SearchSite = func(_ context.Context, site, _ string, _ int) (map[string]any, error) {
+		if site == "exhentai" {
+			return nil, fmt.Errorf("EH offline")
+		}
+		return map[string]any{}, nil
+	}
+	r = resolve("exhentai", "pawchive")
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "EH offline") || len(r.Sources) != 1 || r.Sources[0].URL != "https://pawchive.pw/posts?q=Alias+%26+Art" || r.Sources[0].Kind != "search" {
+		t.Fatalf("expected independent failure and Pawchive post fallback: %+v", r)
+	}
+	deps.SearchSite = func(context.Context, string, string, int) (map[string]any, error) { return nil, fmt.Errorf("offline") }
+	r = resolve("pawchive")
+	if len(r.Sources) != 0 || len(r.Warnings) != 1 {
+		t.Fatalf("failed creator search must not be treated as zero matches: %+v", r)
+	}
+}
+
+func TestResolveKeywordDisambiguation(t *testing.T) {
+	artists := []discovery.ArtistIdentity{{ID: 7, Name: "alice", OtherNames: []string{"alias"}}, {ID: 9, Name: "bob", OtherNames: []string{"alias"}}}
+	var lookedUp []string
+	var fetched []int
+	svc := New(Dependencies{
+		RequireDataset: func(context.Context, string) error { return nil },
+		AuthStatus: func(_ context.Context, site string) (map[string]any, error) {
+			t.Fatalf("unexpected status lookup without registered accounts: %s", site)
+			return nil, nil
+		},
+		DanbooruReq: func(context.Context) (discovery.Request, error) { return discovery.Request{}, nil },
+		CollectArtists: func(_ context.Context, _ discovery.Request, input string) ([]discovery.ArtistIdentity, error) {
+			lookedUp = append(lookedUp, input)
+			switch input {
+			case "alias":
+				return artists, nil
+			case "alice":
+				return artists[:1], nil
+			default:
+				return nil, nil
+			}
+		},
+		ActiveArtistURLs: func(_ context.Context, _ discovery.Request, id int) ([]string, error) {
+			fetched = append(fetched, id)
+			return nil, nil
+		},
 	})
-	if err != nil {
-		t.Fatalf("Resolve multi-site: %v", err)
+	resolve := func(input string, id *int) (ResolveResponse, error) {
+		return svc.Resolve(context.Background(), "ds", ResolveRequest{Input: input, ArtistID: id, Sites: []string{"pixiv"}})
 	}
-	if searchCalls != 1 || !reflect.DeepEqual(capturedSearchReq.Sites, []string{"danbooru", "pixiv", "twitter", "exhentai", "pawchive"}) {
-		t.Fatalf("expected search.Service invocation, got calls=%d req=%+v", searchCalls, capturedSearchReq)
+	for _, input := range []string{"unknown", "alias"} {
+		res, err := resolve(input, nil)
+		if err != nil || res.Artist != nil || len(res.Sources) != 0 || res.Sources == nil || res.SiteStatuses == nil || res.Warnings == nil || len(fetched) != 0 {
+			t.Fatalf("%s: %+v (%v), fetched %v", input, res, err, fetched)
+		}
+		if input == "alias" && !reflect.DeepEqual(res.ArtistCandidates, artists) || input == "unknown" && len(res.ArtistCandidates) != 0 {
+			t.Fatalf("%s: unexpected candidates %+v", input, res.ArtistCandidates)
+		}
 	}
-	if len(multiRes.Sources) < 4 {
-		t.Fatalf("expected danbooru + enriched sources, got %+v", multiRes.Sources)
+	res, err := resolve("alias", intPtr(9))
+	if err != nil || !reflect.DeepEqual(res.Artist, &artists[1]) || res.Sources == nil || len(res.Sources) != 0 || len(res.ArtistCandidates) != 0 {
+		t.Fatalf("selected artist with no accounts: %+v (%v)", res, err)
 	}
-	if len(multiRes.SiteStatuses) != 5 || len(multiRes.SiteStatuses[2].Warnings) != 1 || multiRes.SiteStatuses[2].Warnings[0] != "twitter 需登录后搜索" {
-		t.Fatalf("unexpected site statuses: %+v", multiRes.SiteStatuses)
+	for _, req := range []ResolveRequest{{Input: "alias", ArtistID: intPtr(10)}, {Input: "alice", ArtistID: intPtr(9)}, {Input: "unknown", ArtistID: intPtr(7)}} {
+		_, err := resolve(req.Input, req.ArtistID)
+		if own, ok := err.(*Error); !ok || own.Status != 422 {
+			t.Fatalf("invalid selection %+v: want 422, got %v", req, err)
+		}
+	}
+	if !reflect.DeepEqual(lookedUp, []string{"unknown", "alias", "alias", "alias", "alice", "unknown"}) || !reflect.DeepEqual(fetched, []int{9}) {
+		t.Fatalf("lookups: %v, account lists: %v", lookedUp, fetched)
 	}
 }
 
@@ -256,6 +410,59 @@ func TestMediaSigningCacheCropAndRejects(t *testing.T) {
 	}
 	if fetchCount != 1 {
 		t.Fatalf("expected 1 fetch due to LRU cache hit, got %d", fetchCount)
+	}
+}
+
+func TestDanbooruCollectDeferredCount(t *testing.T) {
+	var browseCounts []bool
+	countCalls := 0
+	svc := New(Dependencies{
+		RequireDataset: func(_ context.Context, id string) error {
+			if id != "ds" {
+				return problem(404, "dataset_not_found", "missing dataset")
+			}
+			return nil
+		},
+		DanbooruReq: func(context.Context) (discovery.Request, error) {
+			return discovery.Request{ProxyMode: "required"}, nil
+		},
+		DanbooruBrowse: func(_ context.Context, _ discovery.Request, opt discovery.DanbooruBrowseOptions) (*discovery.DanbooruBrowsePage, error) {
+			browseCounts = append(browseCounts, opt.Count)
+			return &discovery.DanbooruBrowsePage{}, nil
+		},
+		DanbooruCount: func(_ context.Context, req discovery.Request, query string) (*int, error) {
+			countCalls++
+			if req.ProxyMode != "required" || query != "fixture" {
+				t.Fatalf("unexpected count request: mode=%s query=%s", req.ProxyMode, query)
+			}
+			return nil, nil
+		},
+	})
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	post := func(path, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/datasets/"+path, strings.NewReader(body)))
+		if rec.Code != want {
+			t.Fatalf("%s: got %d (%s), want %d", path, rec.Code, rec.Body.String(), want)
+		}
+		return rec
+	}
+	const search = `"source":{"site":"danbooru","kind":"search","query":"fixture"}`
+	post("ds/collect/browse", `{`+search+`}`, 200)
+	post("ds/collect/browse", `{`+search+`,"include_count":false}`, 200)
+	post("ds/collect/browse", `{`+search+`,"cursor":"next","include_count":true}`, 200)
+	post("ds/collect/browse", `{"source":{"site":"danbooru","kind":"favorites"},"include_count":false}`, 200)
+	rec := post("ds/collect/count", `{`+search+`}`, 200)
+	if strings.TrimSpace(rec.Body.String()) != `{"total":null}` || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected count response: %s %s", rec.Header(), rec.Body.String())
+	}
+	post("unknown/collect/count", `{`+search+`}`, 404)
+	post("ds/collect/count", `{"source":{"site":"danbooru","kind":"pool"}}`, 422)
+	post("ds/collect/count", `{"source":{"site":"pixiv","kind":"search"}}`, 422)
+	if !reflect.DeepEqual(browseCounts, []bool{true, false, false, true}) || countCalls != 1 {
+		t.Fatalf("browse count flags=%v; independent count calls=%d", browseCounts, countCalls)
 	}
 }
 

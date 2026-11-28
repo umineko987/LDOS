@@ -7,14 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/network"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
@@ -65,11 +62,7 @@ func (v *transportValidator) ValidateProxy(_ context.Context, _ string, endpoint
 }
 func nativeTransport(t *testing.T, p *transportPool, v Validator) *Transport {
 	t.Helper()
-	tr, err := NewTransport(nil, p, v, t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tr
+	return NewTransport(nil, p, v, t.TempDir(), nil)
 }
 func retryOptions() ExecuteOptions {
 	policy := scheduler.DefaultPolicy()
@@ -84,7 +77,6 @@ func TestTransportRetryUsesSameLeaseForDNSAndOperation(t *testing.T) {
 	tr := nativeTransport(t, p, v)
 	options := retryOptions()
 	seen := []string{}
-	cleaned := 0
 	options.Operation = func(_ context.Context, a Attempt) (any, error) {
 		seen = append(seen, a.Endpoint())
 		if a.Number == 1 {
@@ -92,13 +84,12 @@ func TestTransportRetryUsesSameLeaseForDNSAndOperation(t *testing.T) {
 		}
 		return "ok", nil
 	}
-	options.Cleanup = func(Attempt) { cleaned++ }
 	outcome, err := tr.Execute(context.Background(), options)
 	if err != nil || outcome.Value != "ok" || outcome.Attempts != 2 {
 		t.Fatal(outcome, err)
 	}
-	if !reflect.DeepEqual(seen, v.proxy) || !reflect.DeepEqual(p.requests[1].ExcludeIDs, []string{"node-1"}) || !reflect.DeepEqual(p.released, []bool{true, false}) || cleaned != 2 {
-		t.Fatal(seen, v, p, cleaned)
+	if !reflect.DeepEqual(seen, v.proxy) || !reflect.DeepEqual(p.requests[1].ExcludeIDs, []string{"node-1"}) || !reflect.DeepEqual(p.released, []bool{true, false}) {
+		t.Fatal(seen, v, p)
 	}
 	if strings.Contains(p.reasons[0], "proxy-1.example") || strings.Contains(p.reasons[0], "29001") {
 		t.Fatal(p.reasons)
@@ -183,19 +174,31 @@ func TestTransportProxyPreference(t *testing.T) {
 	}
 }
 
+func TestWorkbenchWaitsForRequiredProxySlot(t *testing.T) {
+	p := &transportPool{}
+	tr := nativeTransport(t, p, network.URLValidator{})
+	for _, tc := range []struct {
+		ctx  context.Context
+		mode string
+		wait bool
+	}{
+		{WithRequiredProxyWait(t.Context()), "required", true},
+		{WithRequiredProxyWait(t.Context()), "prefer", false},
+		{t.Context(), "required", false},
+	} {
+		_, err := tr.acquire(tc.ctx, "lookup", tc.mode, retryOptions(), nil, 1, nil)
+		if err != nil || p.requests[len(p.requests)-1].WaitIfBusy != tc.wait {
+			t.Fatalf("mode %s: want wait=%v, requests=%+v, err=%v", tc.mode, tc.wait, p.requests, err)
+		}
+	}
+}
+
 func TestDanbooruSearchWithoutRunningProxyPool(t *testing.T) {
 	for _, entry := range []string{"online", "browse"} {
 		t.Run(entry, func(t *testing.T) {
 			pool := &transportPool{empty: true}
 			tr := nativeTransport(t, pool, network.URLValidator{})
-			galleryCalls, httpCalls := 0, 0
-			tr.Gallery = captureFunc(func(_ context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-				galleryCalls++
-				if r.ProxyURL != "" {
-					t.Fatalf("unexpected gallery proxy: %q", r.ProxyURL)
-				}
-				return gallery.CaptureResult{Stdout: "[]"}, nil
-			})
+			httpCalls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/posts.json" || r.URL.Query().Get("tags") != "umehara_sei" {
 					t.Errorf("unexpected search request: %s", r.URL)
@@ -216,16 +219,16 @@ func TestDanbooruSearchWithoutRunningProxyPool(t *testing.T) {
 			request := Request{Keyword: &keyword, Limit: 1, Policy: scheduler.DefaultPolicy(), TimeoutSeconds: 5}
 			if entry == "online" {
 				result, err := adapter.Search(context.Background(), request)
-				if err != nil || result["candidate_count"] != 1 || galleryCalls != 1 {
-					t.Fatal(result, err, galleryCalls)
+				if err != nil || result["candidate_count"] != 1 {
+					t.Fatal(result, err)
 				}
 			} else {
 				page, err := adapter.Browse(context.Background(), request, DanbooruBrowseOptions{Kind: "search", Query: keyword, Limit: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(page.Items) != 1 || page.Items[0].ID != "1" || galleryCalls != 0 {
-					t.Fatal(page, galleryCalls)
+				if len(page.Items) != 1 || page.Items[0].ID != "1" {
+					t.Fatal(page)
 				}
 			}
 			if httpCalls != 1 || len(pool.released) != 0 {
@@ -273,43 +276,5 @@ func TestTransportHTTPIsExplicitAndDoesNotFollowRedirects(t *testing.T) {
 	result, err = requestJSON(context.Background(), "GET", server.URL+"/redirect", nil, nil, "", time.Second)
 	if err != nil || result.StatusCode != 302 || hit != 2 {
 		t.Fatal(result, err, hit)
-	}
-}
-
-type captureFunc func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error)
-
-func (f captureFunc) Capture(ctx context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	return f(ctx, r)
-}
-func TestGalleryAdapterProtocolAndPartialOutput(t *testing.T) {
-	tr := nativeTransport(t, &transportPool{}, &transportValidator{})
-	keyword := "fixture"
-	policy := scheduler.DefaultPolicy()
-	policy.ProxyMode = "direct"
-	tr.Gallery = captureFunc(func(_ context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		if !reflect.DeepEqual(r.ExtraArgs, []string{"--dump-json", "--post-range", "1-3"}) || r.CookiesFile != "cookies" || r.CredentialsRef != "token" {
-			t.Fatal(r)
-		}
-		if err := os.Mkdir(r.OutputDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		return gallery.CaptureResult{ProcessResult: gallery.ProcessResult{ExitCode: 0}, Stdout: `[[2,{"id":123,"tag_string_artist":"fixture","file_url":"https://example.test/a.jpg"}],[-1,{"message":"late timeout"}]]`}, nil
-	})
-	adapter := GalleryAdapter{tr}
-	result, err := adapter.Discover(context.Background(), Request{Site: "danbooru", URL: "https://example.test/posts", Keyword: &keyword, Limit: 3, Policy: policy, CookiesFile: "cookies", CredentialsRef: "token", TimeoutSeconds: 5})
-	if err != nil || result["candidate_count"] != 1 || result["attempts"] != 1 {
-		t.Fatal(result, err)
-	}
-	files, err := os.ReadDir(tr.RuntimeDir)
-	if err != nil || len(files) != 0 {
-		t.Fatal(files, err)
-	}
-	root := t.TempDir()
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(root, "discovery")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewTransport(nil, nil, nil, root, nil); err == nil {
-		t.Fatal("accepted discovery symlink")
 	}
 }

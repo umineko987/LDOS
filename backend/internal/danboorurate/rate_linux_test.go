@@ -3,11 +3,11 @@ package danboorurate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,35 +128,50 @@ func TestLocalStateErrors(t *testing.T) {
 	}
 }
 
-func pythonCommand(t *testing.T, ctx context.Context, source string, args ...string) *exec.Cmd {
-	t.Helper()
-	_, file, _, _ := runtime.Caller(0)
-	repo := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
-	python := filepath.Join(repo, "gallery-dl-backend", ".venv", "bin", "python")
-	if _, err := os.Stat(python); err != nil {
-		python, err = exec.LookPath("python3")
-		if err != nil {
-			t.Skip("cross-language test requires Python 3")
-		}
+func TestRateProcessHelper(t *testing.T) {
+	operation := os.Getenv("LDOS_RATE_OPERATION")
+	if operation == "" {
+		return
 	}
-	cmd := exec.CommandContext(ctx, python, append([]string{"-c", source}, args...)...)
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "PYTHONPATH="+filepath.Join(repo, "backend", "executors"))
+	path := os.Getenv("LDOS_RATE_PATH")
+	if operation == "cooldown" {
+		if err := Cooldown(context.Background(), path, "2"); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := Wait(context.Background(), path); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println(time.Now().UnixNano())
+	}
+	os.Exit(0)
+}
+
+func rateProcess(t *testing.T, ctx context.Context, path, operation string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, self, "-test.run=^TestRateProcessHelper$")
+	cmd.Env = append(os.Environ(), "LDOS_RATE_PATH="+path, "LDOS_RATE_OPERATION="+operation)
 	return cmd
 }
 
-func TestGoAndMultiplePythonProcessesShareSlots(t *testing.T) {
+func TestGoProcessesShareSlots(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	const source = "import sys,time; from ldos_gallery.danbooru_rate import wait; wait(sys.argv[1]); print(time.time_ns())"
-	outputs := make(chan []byte, 2)
-	errors := make(chan error, 2)
+	type result struct {
+		output []byte
+		err    error
+	}
+	results := make(chan result, 2)
 	for range 2 {
-		cmd := pythonCommand(t, ctx, source, path)
+		cmd := rateProcess(t, ctx, path, "wait")
 		go func() {
 			output, err := cmd.CombinedOutput()
-			outputs <- output
-			errors <- err
+			results <- result{output, err}
 		}()
 	}
 	if err := Wait(ctx, path); err != nil {
@@ -164,13 +179,13 @@ func TestGoAndMultiplePythonProcessesShareSlots(t *testing.T) {
 	}
 	observed := []int64{time.Now().UnixNano()}
 	for range 2 {
-		output := <-outputs
-		if err := <-errors; err != nil {
-			t.Fatalf("Python: %v: %s", err, output)
+		res := <-results
+		if res.err != nil {
+			t.Fatalf("Go child: %v: %s", res.err, res.output)
 		}
-		stamp, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+		stamp, err := strconv.ParseInt(strings.TrimSpace(string(res.output)), 10, 64)
 		if err != nil {
-			t.Fatal(err, string(output))
+			t.Fatal(err, string(res.output))
 		}
 		observed = append(observed, stamp)
 	}
@@ -182,28 +197,31 @@ func TestGoAndMultiplePythonProcessesShareSlots(t *testing.T) {
 	}
 }
 
-func TestCrossLanguageCooldowns(t *testing.T) {
+func TestCrossProcessCooldowns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	const cooldownSource = "import sys; from ldos_gallery.danbooru_rate import cooldown; cooldown(sys.argv[1], '2')"
-	if output, err := pythonCommand(t, ctx, cooldownSource, path).CombinedOutput(); err != nil {
+	if output, err := rateProcess(t, ctx, path, "cooldown").CombinedOutput(); err != nil {
 		t.Fatal(err, string(output))
 	}
 	short, stop := context.WithTimeout(ctx, 60*time.Millisecond)
 	defer stop()
 	if err := Wait(short, path); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Go ignored Python cooldown: %v", err)
+		t.Fatalf("parent ignored child cooldown: %v", err)
 	}
+	start := time.Now()
 	if err := Cooldown(ctx, path, "3"); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	const waitSource = "import sys; from ldos_gallery.danbooru_rate import wait; wait(sys.argv[1])"
-	if output, err := pythonCommand(t, ctx, waitSource, path).CombinedOutput(); err != nil {
+	output, err := rateProcess(t, ctx, path, "wait").CombinedOutput()
+	if err != nil {
 		t.Fatal(err, string(output))
 	}
-	if time.Since(start) < 2900*time.Millisecond {
-		t.Fatal("Python ignored Go cooldown")
+	stamp, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	if err != nil {
+		t.Fatal(err, string(output))
+	}
+	if gap := time.Unix(0, stamp).Sub(start); gap < 2900*time.Millisecond {
+		t.Fatalf("child ignored parent cooldown: waited %s", gap)
 	}
 }

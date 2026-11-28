@@ -130,7 +130,7 @@ func TestHTTPCancellationDrainsConcurrentAliasWorkers(t *testing.T) {
 				return result, nil
 			},
 			search: func(ctx context.Context, r discovery.Request) (map[string]any, error) {
-				if r.Site == "exhentai" && *r.Keyword == "fixture" {
+				if r.Site == "exhentai" && *r.Keyword == `artist:"fixture$"` {
 					return ehResult(), nil
 				}
 				active.Add(1)
@@ -153,7 +153,7 @@ func TestHTTPCancellationDrainsConcurrentAliasWorkers(t *testing.T) {
 		for range 5 {
 			seen[<-started] = true
 		}
-		for _, label := range []string{"exhentai:alias_a", "exhentai:alias_b", "pawchive:alias_a", "pawchive:alias_b", "pawchive:fixture"} {
+		for _, label := range []string{`exhentai:artist:"alias_a$"`, `exhentai:artist:"alias_b$"`, "pawchive:alias_a", "pawchive:alias_b", "pawchive:fixture"} {
 			if !seen[label] {
 				t.Fatalf("missing in-flight worker %s: %v", label, seen)
 			}
@@ -186,7 +186,7 @@ func TestHTTPAliasDeadlineDoesNotBecomeEmptySuccess(t *testing.T) {
 				s := fixtureService(t, fakeEngine{
 					artists: func(context.Context, discovery.Request) (map[string]any, error) { return directory(), nil },
 					search: func(ctx context.Context, r discovery.Request) (map[string]any, error) {
-						if *r.Keyword == "fixture" {
+						if *r.Keyword == `artist:"fixture$"` {
 							return emptyResult(), nil
 						}
 						<-ctx.Done()

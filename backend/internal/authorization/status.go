@@ -44,7 +44,7 @@ func (s *Service) Status(ctx context.Context, input string) (map[string]any, err
 		if x != nil && active(x.state) {
 			state, summary = "authorizing", x.message
 		} else if token {
-			state, summary = "authorized", "Pixiv 登录授权有效；gallery-dl 会自动使用托管 Token。"
+			state, summary = "authorized", "Pixiv 授权已保存；采集时会使用托管 Token。"
 		} else if x != nil && x.failure != "" {
 			summary = x.failure
 		}

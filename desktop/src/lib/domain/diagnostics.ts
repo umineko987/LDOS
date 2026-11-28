@@ -1,4 +1,4 @@
-// 设置 › 诊断：把 /readyz 的组件按领域分组并排序。组件 ID 与 gdl_backend/diagnostics.py 一致。
+// 设置 › 诊断：把 /readyz 的组件按领域分组并排序。组件 ID 与 Go 后端 一致。
 
 import type { ComponentStatus, ReadinessComponent } from "#lib/api/queries/system.ts";
 
@@ -12,7 +12,7 @@ export type DiagnosticDomain = (typeof DIAGNOSTIC_DOMAINS)[number];
 export const KNOWN_COMPONENTS: Readonly<Record<string, DiagnosticDomain>> = Object.freeze({
   process: "service",
   database: "service",
-  gallery_source: "service",
+  gallery_native: "service",
   project_proxy: "network",
   mihomo: "network",
   scheduler: "tasks",

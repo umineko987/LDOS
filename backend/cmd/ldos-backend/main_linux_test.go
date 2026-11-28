@@ -27,6 +27,9 @@ func TestBackendProcessHelper(t *testing.T) {
 	if os.Getenv("LDOS_GO_TEST_HELPER") != "1" {
 		return
 	}
+	if address := os.Getenv("LDOS_TEST_DNS"); address != "" {
+		useNativeTaskDNS(address)
+	}
 	args := os.Args
 	for i, arg := range args {
 		if arg == "--" {
@@ -59,11 +62,7 @@ func TestNativeServerWithoutPythonAndParentShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executors, err := filepath.Abs("../../executors")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(executable, "-test.run=^TestBackendProcessHelper$", "--", "--config", path, "--executors-dir", executors)
+	cmd := exec.Command(executable, "-test.run=^TestBackendProcessHelper$", "--", "--config", path)
 	// No Python or other external executables are available to this child.
 	cmd.Env = []string{"PATH=" + filepath.Join(dir, "empty-path"), "LDOS_GO_TEST_HELPER=1", "GDL_BACKEND_PARENT_PIPE=1"}
 	var output bytes.Buffer
@@ -162,8 +161,8 @@ func TestNativeServerWithoutPythonAndParentShutdown(t *testing.T) {
 	if status, body := request("GET", "/api/v1/jobs", ""); status != 200 || body["last_event_id"] == "" {
 		t.Fatal(status, body)
 	}
-	// The native process is healthy without Python; missing required executors and
-	// models are reported by live diagnostics, not a migration gate.
+	// Missing model dependencies are reported by live diagnostics without
+	// preventing the native process from serving requests.
 	if status, body := request("GET", "/readyz", ""); status != 503 || body["ready"] != false || body["reason"] != nil {
 		t.Fatal(status, body)
 	} else {

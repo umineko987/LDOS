@@ -14,17 +14,36 @@ import (
 	"ldos/backend/internal/discoverydata"
 	"ldos/backend/internal/httpapi"
 	"ldos/backend/internal/redaction"
-	"ldos/backend/internal/search"
 )
 
 func (s *Service) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/collect/preview-capacity/{site}", func(w http.ResponseWriter, r *http.Request) {
+		limit, err := s.previewCapacity(r.Context(), r.PathValue("site"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		httpapi.JSON(w, http.StatusOK, map[string]int{"limit": limit})
+	})
 	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/collect/resolve", func(w http.ResponseWriter, r *http.Request) {
-		var body ResolveRequest
+		var body struct {
+			ResolveRequest
+			Selection json.RawMessage `json:"artist_id"` // distinguish an omitted ID from explicit null
+		}
 		if err := decodeBody(w, r, &body, 64<<10); err != nil {
 			writeError(w, err)
 			return
 		}
-		res, err := s.Resolve(r.Context(), r.PathValue("dataset_id"), body)
+		if body.Selection != nil {
+			var id int
+			if err := json.Unmarshal(body.Selection, &id); err != nil {
+				writeError(w, problem(422, "invalid_collect_artist", "artist_id 必须是正整数"))
+				return
+			}
+			body.ArtistID = &id
+		}
+		res, err := s.Resolve(r.Context(), r.PathValue("dataset_id"), body.ResolveRequest)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -48,6 +67,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 		httpapi.JSON(w, http.StatusOK, res)
 	})
 
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/collect/count", func(w http.ResponseWriter, r *http.Request) {
+		var body CountRequest
+		if err := decodeBody(w, r, &body, 64<<10); err != nil {
+			writeError(w, err)
+			return
+		}
+		res, err := s.Count(r.Context(), r.PathValue("dataset_id"), body)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		httpapi.JSON(w, http.StatusOK, res)
+	})
+
 	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/collect/submit", func(w http.ResponseWriter, r *http.Request) {
 		var body SubmitRequest
 		if err := decodeBody(w, r, &body, 2<<20); err != nil {
@@ -63,7 +97,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("GET /api/v1/collect/media/{token}", func(w http.ResponseWriter, r *http.Request) {
-		data, mime, err := s.Media(r.Context(), r.PathValue("token"))
+		var timing mediaTiming
+		data, mime, err := s.media(r.Context(), r.PathValue("token"), &timing)
+		w.Header().Set("Server-Timing", timing.serverTiming())
 		if err != nil {
 			writeError(w, err)
 			return
@@ -93,7 +129,6 @@ func writeError(w http.ResponseWriter, err error) {
 	var own *Error
 	var remote *discovery.Error
 	var remoteData *discoverydata.Error
-	var searchErr *search.Error
 	var dataset *datasets.Error
 	var crawl *crawls.Error
 	switch {
@@ -107,8 +142,6 @@ func writeError(w http.ResponseWriter, err error) {
 		status, code, message, details = dataset.Status, dataset.Code, dataset.Message, dataset.Details
 	case errors.As(err, &crawl) && crawl.Status >= 400 && crawl.Status < 600:
 		status, code, message, details = crawl.Status, crawl.Code, crawl.Message, crawl.Details
-	case errors.As(err, &searchErr) && searchErr.Status >= 400 && searchErr.Status < 600:
-		status, code, message = searchErr.Status, searchErr.Code, searchErr.Message
 	case errors.As(err, &remote):
 		status, code, message, details = 502, remote.Code, remote.Message, remote.Details
 		if strings.HasPrefix(remote.Code, "invalid_") {

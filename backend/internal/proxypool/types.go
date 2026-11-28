@@ -35,11 +35,26 @@ type Forwarder interface {
 	Stop() error
 }
 
+// PreviewLeaseTiming is request-local. Only collect media opts in to reusing a
+// successful before-use probe from the same site, node and exact target.
+type PreviewLeaseTiming struct {
+	Site           string
+	Acquire, Probe time.Duration
+	Probes, Reused int
+}
+
+type previewProbe struct {
+	site, target string
+	expires      time.Time
+}
+
 type Request struct {
 	Owner                            string
 	NodeTags, ExcludeIDs, AllowedIDs []string // nil AllowedIDs means unrestricted; empty means no nodes.
 	ProbeBeforeUse                   bool
 	ProbeURL                         string
+	WaitIfBusy                       bool
+	Preview                          *PreviewLeaseTiming
 }
 type Lease struct {
 	Owner, NodeID, Name, Protocol, Endpoint string
@@ -59,6 +74,7 @@ type record struct {
 	cooldown                     time.Time
 	lastError                    string
 	owner                        string
+	previewProbe                 previewProbe
 }
 type heldLease struct {
 	lease     Lease
@@ -104,6 +120,7 @@ type Pool struct {
 	deps                 dependencies
 	lifecycle            chan struct{}
 	mu                   sync.Mutex
+	slotReleased         chan struct{}
 	records              []*record
 	leases               map[string]heldLease
 	pending              map[string]*pendingAcquire

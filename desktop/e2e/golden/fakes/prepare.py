@@ -9,7 +9,7 @@
 
 模型占位只为通过“已安装”检查，不含权重：
 - 去重 SSCD / DINOv2：非空文件（model_setup 只看大小）；
-- 完成度过滤模型：按清单大小建稀疏文件（文件校验由假的 Python 探测代替，见 golden/setup.ts）；
+- 完成度和黑白过滤模型：按清单大小建稀疏文件（文件校验由假的 Python 探测代替，见 golden/setup.ts）；
 - 打标 wd-vit-v3：manifest + 空的 model.onnx + 假词表 selected_tags.csv（推理由 tagger_cli.py 代替）。
 """
 
@@ -23,10 +23,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 REPO = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(REPO / "gallery-dl-backend"))
+sys.path.insert(0, str(REPO / "dedup"))
 sys.path.insert(0, str(REPO / "tagger"))
 
-from gdl_backend.review_filter_models import MODEL_FILES, model_paths  # noqa: E402
+from review_filter_models import MODEL_FILES, model_paths  # noqa: E402
 from specs import SPECS  # noqa: E402
 
 TAGGER_MODEL = "wd-vit-v3"
@@ -78,11 +78,12 @@ def dedup_models(root: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
     (root / "sscd_disc_mixup.torchscript.pt").write_bytes(b"0")
     (checkpoints / "dinov2_vits14_pretrain.pth").write_bytes(b"0")
-    (hub / "hubconf.py").write_text("", encoding="utf-8")
-    for path, entry in zip(model_paths(root, "completeness"), MODEL_FILES["completeness"]):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as handle:
-            handle.truncate(entry[1])
+    (hub / "hubconf.py").write_text("# golden fixture\n", encoding="utf-8")
+    for model in ("completeness", "monochrome"):
+        for path, entry in zip(model_paths(root, model), MODEL_FILES[model], strict=True):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as handle:
+                handle.truncate(entry[1])
 
 
 def tagger_models(root: Path) -> None:

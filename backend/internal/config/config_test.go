@@ -9,7 +9,7 @@ import (
 func TestExistingConfigurationAndEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(path, []byte(`{"runtime_dir":"runtime","database_path":"runtime/backend.sqlite3","server":{"host":"127.0.0.1","port":8787,"cors_origins":["mygo://localhost"]},"gallery":{"repo_path":"../gallery-dl-codeberg"}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"runtime_dir":"runtime","database_path":"runtime/backend.sqlite3","server":{"host":"127.0.0.1","port":8787,"cors_origins":["mygo://localhost"]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]string{"GDL_BACKEND_PORT": "19091", "LDOS_DESKTOP_ORIGIN": "http://localhost:1420"}

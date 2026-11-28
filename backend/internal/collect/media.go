@@ -9,21 +9,26 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "golang.org/x/image/webp"
 
 	"ldos/backend/internal/discovery"
+	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/proxytransport"
 )
 
@@ -170,7 +175,27 @@ func allowedMediaURL(site, raw string) (string, bool) {
 	return u.String(), true
 }
 
+type mediaTiming struct {
+	slot, connect, fetch time.Duration
+	lease                proxypool.PreviewLeaseTiming
+	cacheHit             bool
+}
+
+func (m mediaTiming) serverTiming() string {
+	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	if m.cacheHit {
+		return fmt.Sprintf("media_cache;desc=hit, media_slot;dur=%.2f", ms(m.slot))
+	}
+	// Lease excludes probe time; HTTP connect runs through proxy negotiation and TLS.
+	return fmt.Sprintf("media_slot;dur=%.2f, lease;dur=%.2f, probe;dur=%.2f;desc=\"ran=%d reused=%d\", connect;dur=%.2f, fetch;dur=%.2f",
+		ms(m.slot), ms(m.lease.Acquire-m.lease.Probe), ms(m.lease.Probe), m.lease.Probes, m.lease.Reused, ms(m.connect), ms(m.fetch))
+}
+
 func (s *Service) Media(ctx context.Context, token string) ([]byte, string, error) {
+	return s.media(ctx, token, &mediaTiming{})
+}
+
+func (s *Service) media(ctx context.Context, token string, timing *mediaTiming) ([]byte, string, error) {
 	claims, err := s.verifyMediaToken(token)
 	if err != nil {
 		return nil, "", err
@@ -179,13 +204,17 @@ func (s *Service) Media(ctx context.Context, token string) ([]byte, string, erro
 	s.mu.Lock()
 	if cached, hit := s.cache[token]; hit {
 		s.mu.Unlock()
+		timing.cacheHit = true
 		return cached.data, cached.contentType, nil
 	}
 	s.mu.Unlock()
 
+	slotStart := time.Now()
 	select {
 	case s.mediaSlots <- struct{}{}:
+		timing.slot = time.Since(slotStart)
 	case <-ctx.Done():
+		timing.slot = time.Since(slotStart)
 		return nil, "", ctx.Err()
 	}
 	defer func() { <-s.mediaSlots }()
@@ -193,15 +222,19 @@ func (s *Service) Media(ctx context.Context, token string) ([]byte, string, erro
 	s.mu.Lock()
 	if cached, hit := s.cache[token]; hit {
 		s.mu.Unlock()
+		timing.cacheHit = true
 		return cached.data, cached.contentType, nil
 	}
 	s.mu.Unlock()
 
-	fetch := s.deps.FetchMedia
-	if fetch == nil {
-		fetch = s.fetchHTTPMedia
+	var raw []byte
+	if s.deps.FetchMedia == nil {
+		raw, err = s.fetchHTTPMedia(ctx, claims.Site, claims.URL, timing)
+	} else {
+		start := time.Now()
+		raw, err = s.deps.FetchMedia(ctx, claims.Site, claims.URL)
+		timing.fetch = time.Since(start)
 	}
-	raw, err := fetch(ctx, claims.Site, claims.URL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -243,7 +276,29 @@ func (s *Service) Media(ctx context.Context, token string) ([]byte, string, erro
 	return data, contentType, nil
 }
 
-func (s *Service) fetchHTTPMedia(ctx context.Context, site, target string) ([]byte, error) {
+func previewPrefix(site string) string { return "collect-preview-" + site }
+
+func (s *Service) previewCapacity(ctx context.Context, site string) (int, error) {
+	if !slices.Contains(defaultSiteOrder, site) {
+		return 0, problem(422, "invalid_collect_site", "不支持的图源站点")
+	}
+	policy, err := s.deps.PolicyFor(ctx, site)
+	if err != nil {
+		return 0, err
+	}
+	if policy.ProxyMode == "direct" {
+		return cap(s.mediaSlots), nil
+	}
+	slots, matched := s.deps.PoolCapacity(proxypool.Request{
+		NodeTags: policy.NodeTags, AllowedIDs: policy.AllowedProxyIDs, ProbeBeforeUse: policy.ProbeBeforeUse,
+	}, previewPrefix(site)+"-")
+	if !matched && policy.ProxyMode == "prefer" {
+		return cap(s.mediaSlots), nil // Same direct fallback as Transport.Execute.
+	}
+	return min(cap(s.mediaSlots), slots), nil
+}
+
+func (s *Service) fetchHTTPMedia(ctx context.Context, site, target string, timing *mediaTiming) ([]byte, error) {
 	if s.deps.Transport == nil || s.deps.PolicyFor == nil {
 		return nil, problem(503, "media_unavailable", "媒体预览服务尚未就绪")
 	}
@@ -253,13 +308,16 @@ func (s *Service) fetchHTTPMedia(ctx context.Context, site, target string) ([]by
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	timing.lease.Site = site
 	result, err := s.deps.Transport.Execute(ctx, discovery.ExecuteOptions{
 		URL:               target,
 		Mode:              policy.ProxyMode,
 		Policy:            policy,
-		Prefix:            "collect-preview",
+		Prefix:            previewPrefix(site),
 		Secure:            true,
 		AcquireErrorFatal: true,
+		WaitIfBusy:        true,
+		Preview:           &timing.lease,
 		Operation: func(ctx context.Context, attempt discovery.Attempt) (any, error) {
 			if attempt.Mode == "prefer" && attempt.Lease == nil {
 				if err := s.deps.Transport.ValidateDirect(ctx, target); err != nil {
@@ -284,6 +342,20 @@ func (s *Service) fetchHTTPMedia(ctx context.Context, site, target string) ([]by
 			if site == "pixiv" {
 				req.Header.Set("Referer", "https://www.pixiv.net/")
 			}
+			start := time.Now()
+			var ready atomic.Int64
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				GotConn: func(httptrace.GotConnInfo) { ready.Store(int64(time.Since(start))) },
+			}))
+			defer func() {
+				total := time.Since(start)
+				connect := time.Duration(ready.Load())
+				if connect == 0 { // Connection failed before it could carry a request.
+					connect = total
+				}
+				timing.connect += connect
+				timing.fetch += total - connect
+			}()
 			response, err := client.Do(req)
 			if err != nil {
 				return nil, err
@@ -294,8 +366,13 @@ func (s *Service) fetchHTTPMedia(ctx context.Context, site, target string) ([]by
 			}
 			return io.ReadAll(io.LimitReader(response.Body, maxMediaBytes+1))
 		},
-		Classify: func(error, discovery.Attempt) *discovery.Failure {
-			return &discovery.Failure{Message: "无法获取站点图片预览", ErrorClass: "preview_failed"}
+		Classify: func(err error, attempt discovery.Attempt) *discovery.Failure {
+			var op *net.OpError
+			var timeout net.Error
+			fault := attempt.Lease != nil && (errors.Is(err, proxytransport.ErrProxyConnect) ||
+				errors.As(err, &op) || (errors.As(err, &timeout) && timeout.Timeout()) ||
+				errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+			return &discovery.Failure{Message: "无法获取站点图片预览", ErrorClass: "preview_failed", Retryable: fault, ProxyFault: fault}
 		},
 	})
 	if err != nil {

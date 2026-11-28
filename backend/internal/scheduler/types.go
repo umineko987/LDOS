@@ -13,12 +13,10 @@ type Repository interface {
 	GetTask(context.Context, string) (map[string]any, error)
 	QueuedTasks(context.Context, int, []string) ([]map[string]any, error)
 	QueuedTaskIDs(context.Context, []string) (map[string]struct{}, error)
-	IncompleteProcesses(context.Context) ([]map[string]any, error)
 	RecoverIncomplete(context.Context) (int, error)
 	MarkTaskCredentialsUnavailable(context.Context, string, string) (bool, error)
 	ClaimTask(context.Context, string) (bool, error)
 	BeginAttempt(context.Context, string) (map[string]any, error)
-	SetProcess(context.Context, string, string, int, string) error
 	FinishAttempt(context.Context, string, store.FinishAttemptOptions) error
 	CompleteTask(context.Context, string, string, store.CompleteTaskOptions) (map[string]any, error)
 	RequeueTask(context.Context, string, store.RequeueTaskOptions) (bool, error)
@@ -39,17 +37,17 @@ type RunRequest struct {
 	Policy                                  Policy
 	ExtraArgs                               []string
 	OnLine                                  func(stream, line string) error
-	OnStarted                               func(pid int, marker string) error
+	OnArtifact                              func(path string) error
 }
 
 type RunResult struct {
 	ExitCode   *int
 	OutputTail string
 	TimedOut   bool
+	Decision   *Decision // native outcomes do not have a child exit code
 }
 
-// Runner owns the child until it and its output readers have stopped. Cancelling
-// ctx must terminate and reap the process, not only abandon its result.
+// Runner must stop its work when ctx is cancelled, before returning.
 type Runner interface {
 	Run(context.Context, string, RunRequest) (RunResult, error)
 }
@@ -77,7 +75,6 @@ type Dependencies struct {
 	Proxy                 ProxyPool
 	ValidateCredentials   func(context.Context, string, string) (bool, error)
 	InvalidateCredentials func(context.Context, string, string, string) (bool, error)
-	TerminateStale        func(context.Context, int, string) error
 }
 
 type Settings struct {

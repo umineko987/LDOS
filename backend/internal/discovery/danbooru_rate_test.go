@@ -17,23 +17,16 @@ import (
 	"time"
 
 	"ldos/backend/internal/danboorurate"
-	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
 )
 
-type rateCapturer struct{ path string }
-
-func (c rateCapturer) Capture(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	return gallery.CaptureResult{}, nil
-}
-func (c rateCapturer) DanbooruRatePath() string { return c.path }
-
-func TestTransportUsesRunnerRatePath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cache", danboorurate.FileName)
-	transport, err := NewTransport(rateCapturer{path}, nil, nil, t.TempDir(), nil)
-	if err != nil || transport.DanbooruRatePath != path {
-		t.Fatalf("runner limiter wiring: %v %v", transport, err)
+func TestTransportUsesNativeCacheRatePath(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	reader := NewNativeReader(filepath.Join(cacheDir, "cache.sqlite"))
+	transport := NewTransport(reader, nil, nil, t.TempDir(), nil)
+	if transport.Native != reader || transport.DanbooruRatePath != filepath.Join(cacheDir, danboorurate.FileName) {
+		t.Fatalf("native limiter wiring: %v", transport)
 	}
 }
 

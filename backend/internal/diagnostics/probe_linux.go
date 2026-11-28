@@ -41,9 +41,6 @@ except Exception:
     result["error"] = "torch_unavailable"
 print(json.dumps(result, separators=(",", ":")))
 `
-const galleryProbe = `import importlib.util, json
-print(json.dumps({"ready": all(importlib.util.find_spec(n) is not None for n in ("requests", "yaml"))}))
-`
 
 type boundedOutput struct{ data []byte }
 

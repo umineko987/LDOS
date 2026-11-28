@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"math"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -11,15 +10,12 @@ import (
 )
 
 type Gallery struct {
-	RepoPath              string   `json:"repo_path"`
-	CacheFile             string   `json:"cache_file"`
-	PythonExecutable      string   `json:"python_executable"`
-	MigrateDefaultAuth    bool     `json:"migrate_default_auth"`
-	DefaultHTTPTimeout    float64  `json:"default_http_timeout"`
-	DefaultRetries        int      `json:"default_retries"`
-	TerminateGraceSeconds float64  `json:"terminate_grace_seconds"`
-	MaxLogLineChars       int      `json:"max_log_line_chars"`
-	ForbiddenArgs         []string `json:"forbidden_args"`
+	CacheFile          string   `json:"cache_file"`
+	MigrateDefaultAuth bool     `json:"migrate_default_auth"`
+	DefaultHTTPTimeout float64  `json:"default_http_timeout"`
+	DefaultRetries     int      `json:"default_retries"`
+	MaxLogLineChars    int      `json:"max_log_line_chars"`
+	ForbiddenArgs      []string `json:"forbidden_args"`
 }
 
 type Scheduler struct {
@@ -33,7 +29,7 @@ type Scheduler struct {
 }
 
 func (s *Settings) executionDefaults() {
-	s.Gallery = Gallery{DefaultHTTPTimeout: 30, DefaultRetries: 2, TerminateGraceSeconds: 5, MaxLogLineChars: 4000, MigrateDefaultAuth: true}
+	s.Gallery = Gallery{DefaultHTTPTimeout: 30, DefaultRetries: 2, MaxLogLineChars: 4000, MigrateDefaultAuth: true}
 	s.Scheduler = Scheduler{MaxConcurrentTasks: 20, MaxConcurrentBatches: 4, PollIntervalSeconds: .5, ShutdownGraceSeconds: 15, MaxLogsPerTask: 5000, RetryJitterSeconds: .5, RetryBackoffCapSeconds: 300}
 	s.Proxy = defaultProxy()
 	s.EncryptedDNS = defaultEncryptedDNS()
@@ -41,22 +37,9 @@ func (s *Settings) executionDefaults() {
 	s.modelDefaults()
 }
 
-func (s *Settings) executionPaths(base string, getenv func(string) string) {
+func (s *Settings) executionPaths(base string) {
 	s.ProjectDir = resolve(base, s.ProjectDir, base)
-	s.Gallery.RepoPath = resolve(base, s.Gallery.RepoPath, filepath.Join(s.ProjectDir, "..", "gallery-dl-codeberg"))
 	s.Gallery.CacheFile = resolve(base, s.Gallery.CacheFile, filepath.Join(s.ProjectDir, "credentials", "managed", "gallery-dl-cache.sqlite3"))
-	if s.Gallery.PythonExecutable == "" {
-		s.Gallery.PythonExecutable = getenv("PYTHON")
-		if s.Gallery.PythonExecutable == "" {
-			candidate := filepath.Join(s.ProjectDir, ".venv", "bin", "python")
-			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-				s.Gallery.PythonExecutable = candidate
-			} else {
-				s.Gallery.PythonExecutable = "python3"
-			}
-		}
-	}
-	s.Gallery.PythonExecutable = modelExecutable(base, s.Gallery.PythonExecutable, "python3")
 	s.modelPaths(base)
 }
 
@@ -64,12 +47,11 @@ func (s *Settings) normalizeExecution() error {
 	// Preserve the source loader's clamping for scheduler inputs, but reject
 	// nonfinite/overflowing durations before converting them to time.Duration.
 	maxSeconds := float64(math.MaxInt64) / float64(time.Second)
-	for _, seconds := range []float64{s.Gallery.TerminateGraceSeconds, s.Scheduler.PollIntervalSeconds, s.Scheduler.ShutdownGraceSeconds, s.Scheduler.RetryJitterSeconds, s.Scheduler.RetryBackoffCapSeconds} {
+	for _, seconds := range []float64{s.Scheduler.PollIntervalSeconds, s.Scheduler.ShutdownGraceSeconds, s.Scheduler.RetryJitterSeconds, s.Scheduler.RetryBackoffCapSeconds} {
 		if math.IsNaN(seconds) || math.IsInf(seconds, 0) || math.Abs(seconds) >= maxSeconds {
 			return errors.New("execution duration is out of range")
 		}
 	}
-	s.Gallery.TerminateGraceSeconds = max(.2, s.Gallery.TerminateGraceSeconds)
 	s.Scheduler.MaxConcurrentTasks = max(1, s.Scheduler.MaxConcurrentTasks)
 	s.Scheduler.PollIntervalSeconds = max(.1, s.Scheduler.PollIntervalSeconds)
 	s.Scheduler.ShutdownGraceSeconds = max(1, s.Scheduler.ShutdownGraceSeconds)

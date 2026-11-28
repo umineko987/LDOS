@@ -1,10 +1,7 @@
-// 黄金路径的全局准备：在临时目录里建数据目录、素材和模型占位，启动真实后端（和桌面宿主开发模式同一个入口：
-// `python -m gdl_backend --config …`，带 GDL_BACKEND_PARENT_PIPE 和 LDOS_DESKTOP_ORIGIN），返回的函数负责收尾。
-// 去重和打标的子进程走 fakes/ 里的替身（真实 worker / CLI，推理换成按像素判断），不需要模型、不联网。
+// 临时生成素材、配置和模型占位，启动真实 Go 后端；返回的函数负责收尾。
+// 去重和打标走真实的 worker / CLI，仅把推理换成 fakes/ 里的替身，不需要下载模型。
 //
-// 解释器默认用仓库里 setup-linux.sh 建好的两个虚拟环境，可以用环境变量覆盖：
-//   LDOS_GOLDEN_BACKEND_PYTHON  后端（默认 gallery-dl-backend/.venv/bin/python）
-//   LDOS_GOLDEN_TOOL_PYTHON     去重 worker 和打标 CLI（默认 .venv/bin/python，要有 numpy、opencv、Pillow）
+//   LDOS_GOLDEN_TOOL_PYTHON     模型解释器（默认 .venv/bin/python）
 //   LDOS_GOLDEN_KEEP=1          收尾时保留临时目录（后端日志在 <临时目录>/backend.log）
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -77,7 +74,8 @@ async function waitHealthy(origin: string, child: ChildProcess, log: string): Pr
 }
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
-  const backendPython = python("LDOS_GOLDEN_BACKEND_PYTHON", "gallery-dl-backend/.venv/bin/python");
+  const backendBin = join(REPO, "backend", "build", "ldos-backend");
+  if (!existsSync(backendBin)) throw new Error("找不到 Go 后端：先跑 scripts/setup-linux.sh 或 npm run build:backend");
   const toolPython = python("LDOS_GOLDEN_TOOL_PYTHON", ".venv/bin/python");
 
   const root = mkdtempSync(join(tmpdir(), "ldos-golden-"));
@@ -106,6 +104,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const credentials = join(data, "credentials");
   const config = join(data, "config.json");
   writeFileSync(config, JSON.stringify({
+    workspace_dir: REPO,
     runtime_dir: runtime,
     database_path: join(runtime, "backend.sqlite3"),
     default_output_root: join(data, "downloads"),
@@ -115,9 +114,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     server: { host: "127.0.0.1", port, cors_origins: [], allow_private_targets: false, strict_target_dns: true },
     encrypted_dns: { enabled: false },
     gallery: {
-      repo_path: join(REPO, "gallery-dl-codeberg"),
-      cache_file: join(credentials, "managed", "gallery-dl-cache.sqlite3"),
-      python_executable: backendPython,
+      cache_file: join(credentials, "managed", "cache.sqlite3"),
       migrate_default_auth: false,
     },
     auth: { chrome_executable: "", authorization_proxy: "" },
@@ -139,7 +136,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       device: "cpu",
       workers: 1,
       no_sscd: true,
-      no_dino: true,
       poll_interval_seconds: 0.2,
     },
     tagger: {
@@ -149,19 +145,18 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       model_dir: taggerModels,
       cache_path: join(data, "tagger", "tags.sqlite3"),
     },
-  }, null, 2));
+  }, null, 2), { mode: 0o600 });
 
   const log = join(root, "backend.log");
   const output = openSync(log, "a");
   const local = "localhost,127.0.0.1,::1";
   // stdin 留着不关：GDL_BACKEND_PARENT_PIPE=1 时后端读到 EOF 就退出，测试进程意外退出也不会留下后端。
-  const backend = spawn(backendPython, ["-m", "gdl_backend", "--config", config], {
+  const backend = spawn(backendBin, ["--config", config], {
     cwd: join(REPO, "gallery-dl-backend"),
     env: {
       ...process.env,
       GDL_BACKEND_PARENT_PIPE: "1",
       LDOS_DESKTOP_ORIGIN: DEV_ORIGIN,
-      PYTHONUNBUFFERED: "1",
       no_proxy: local,
       NO_PROXY: local,
     },

@@ -17,7 +17,7 @@ if [[ ! -x "$desktop_dir/../backend/build/ldos-backend" ]]; then
     exit 1
 fi
 
-# This build embeds the frontend. The native backend and its executors run from this checkout.
+# This build embeds the frontend. The native backend runs from this checkout.
 export LDOS_DESKTOP_SOURCE=1
 cd "$desktop_dir"
 exec ./build/linux-amd64/ldos "$@"

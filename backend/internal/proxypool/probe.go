@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"ldos/backend/internal/redaction"
 )
@@ -82,7 +83,7 @@ func (p *Pool) probe(ctx context.Context, target, nodeID string) (ProbeResult, e
 		go func() {
 			defer workers.Done()
 			for i := range jobs {
-				result.Results[i] = p.probeEndpoint(ctx, records[i], target, public, generation, true)
+				result.Results[i] = p.probeEndpoint(ctx, records[i], target, public, generation, true, nil)
 			}
 		}()
 	}
@@ -139,7 +140,12 @@ func (p *Pool) probe(ctx context.Context, target, nodeID string) (ProbeResult, e
 	}
 	return result, nil
 }
-func (p *Pool) probeEndpoint(ctx context.Context, r *record, target, public string, generation uint64, update bool) ProbeNode {
+func (p *Pool) probeEndpoint(ctx context.Context, r *record, target, public string, generation uint64, update bool, preview *PreviewLeaseTiming) ProbeNode {
+	if preview != nil {
+		start := time.Now()
+		preview.Probes++
+		defer func() { preview.Probe += time.Since(start) }()
+	}
 	started := p.deps.now()
 	status, err := p.deps.probe(ctx, target, r.endpoint, p.settings.ProbeTimeout)
 	healthy := err == nil && status < 500 && status != 407
@@ -164,10 +170,14 @@ func (p *Pool) probeEndpoint(ctx context.Context, r *record, target, public stri
 	if healthy {
 		r.latency = &latency
 		r.cooldown = p.deps.now()
+		if preview != nil && p.settings.ProbeCacheTTL > 0 {
+			r.previewProbe = previewProbe{site: preview.Site, target: target, expires: r.cooldown.Add(min(15*time.Second, p.settings.ProbeCacheTTL))}
+		}
 		if update {
 			r.successes++
 		}
 	} else {
+		r.previewProbe = previewProbe{}
 		r.cooldown = p.deps.now().Add(p.settings.FailCooldown)
 		if update {
 			r.failures++

@@ -112,13 +112,13 @@ func usesSourceBackend(development bool, getenv func(string) string) bool {
 }
 
 type launchSpec struct {
-	executable, backendDir, executorsDir, configPath, desktopOrigin string
-	endpoint                                                        endpoint
-	environment                                                     map[string]string
+	executable, backendDir, configPath, desktopOrigin string
+	endpoint                                          endpoint
+	environment                                       map[string]string
 }
 
-func specFromPaths(executable, backendDir, executorsDir, configPath, origin string, environment map[string]string, getenv func(string) string) (launchSpec, error) {
-	for _, path := range []string{executable, filepath.Join(executorsDir, "ldos_gallery", "worker_entry.py"), configPath} {
+func specFromPaths(executable, backendDir, configPath, origin string, environment map[string]string, getenv func(string) string) (launchSpec, error) {
+	for _, path := range []string{executable, configPath} {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || (path == executable && info.Mode().Perm()&0111 == 0) {
 			return launchSpec{}, errors.New("missing backend resource")
@@ -137,7 +137,7 @@ func specFromPaths(executable, backendDir, executorsDir, configPath, origin stri
 	if err != nil {
 		return launchSpec{}, err
 	}
-	return launchSpec{executable, backendDir, executorsDir, configPath, origin, ep, environment}, nil
+	return launchSpec{executable, backendDir, configPath, origin, ep, environment}, nil
 }
 
 func developmentSpec(projectDir, origin string, getenv func(string) string) (launchSpec, error) {
@@ -161,13 +161,9 @@ func developmentSpec(projectDir, origin string, getenv func(string) string) (lau
 	if err != nil {
 		return launchSpec{}, err
 	}
-	executorsDir, err := filepath.Abs(filepath.Join(nativeRoot, "executors"))
-	if err != nil {
-		return launchSpec{}, err
-	}
 	environment := map[string]string{}
 	if python := getenv("PYTHON"); python != "" {
-		// This selects the isolated executors' runtime, never the business server.
+		// This selects the model runtime, never the business server.
 		if strings.ContainsRune(python, filepath.Separator) {
 			python, err = filepath.Abs(python)
 			if err != nil {
@@ -176,11 +172,11 @@ func developmentSpec(projectDir, origin string, getenv func(string) string) (lau
 		}
 		environment["PYTHON"] = python
 	}
-	return specFromPaths(executable, backendDir, executorsDir, configPath, origin, environment, getenv)
+	return specFromPaths(executable, backendDir, configPath, origin, environment, getenv)
 }
 
 func (s launchSpec) command() *exec.Cmd {
-	cmd := exec.Command(s.executable, "--config", s.configPath, "--executors-dir", s.executorsDir)
+	cmd := exec.Command(s.executable, "--config", s.configPath)
 	cmd.Dir = s.backendDir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	// AppImage Python variables must not override the controlled runtime.
