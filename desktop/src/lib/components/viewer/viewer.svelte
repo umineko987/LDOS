@@ -246,14 +246,17 @@
       }}
     >
       {#if chrome}
-        <header class="flex h-12 flex-none items-center gap-3 border-b border-line px-4">
-          <DialogPrimitive.Title class="min-w-0 truncate text-sm font-medium">
+        <header class="flex h-11 flex-none items-center gap-3 border-b border-line bg-bg1/85 px-4">
+          <DialogPrimitive.Title class="min-w-0 truncate text-sm font-semibold text-fg">
             {current?.name ?? m.viewer_title()}
           </DialogPrimitive.Title>
-          <span class="flex-none text-2xs text-fg3 tabular-nums" data-testid="viewer-position">
+          <span
+            class="flex-none rounded-full border border-line2 bg-bg2 px-2 py-px font-mono text-2xs text-fg2 tabular-nums"
+            data-testid="viewer-position"
+          >
             {m.viewer_position({ index: index + 1, total: items.length })}{hasMore ? "+" : ""}
           </span>
-          {#if current?.meta}<span class="truncate text-2xs text-fg3">{current.meta}</span>{/if}
+          {#if current?.meta}<span class="truncate font-mono text-2xs text-fg3">{current.meta}</span>{/if}
           <div class="ml-auto flex flex-none items-center gap-2">
             {#if current && actions}{@render actions(current, index)}{/if}
             <Button variant="ghost" size="sm" onclick={() => (chrome = false)}>
@@ -325,7 +328,7 @@
       </div>
 
       {#if chrome}
-        <nav class="flex h-[76px] flex-none items-center gap-2 border-t border-line px-3" aria-label={m.viewer_strip()}>
+        <nav class="flex h-[74px] flex-none items-center gap-2 border-t border-line bg-bg1/85 px-3" aria-label={m.viewer_strip()}>
           <Button variant="ghost" size="icon" aria-label={m.viewer_prev()} disabled={index <= 0} onclick={() => go(-1)}>
             <ChevronLeftIcon />
           </Button>
@@ -337,8 +340,8 @@
                 aria-label={item.name}
                 aria-current={position === index ? "true" : undefined}
                 class={cn(
-                  "h-14 w-11 flex-none overflow-hidden rounded-sm border bg-bg2",
-                  position === index ? "border-fg2" : "border-transparent opacity-60 hover:opacity-100",
+                  "h-14 w-11 flex-none overflow-hidden rounded-sm border bg-bg2 transition-opacity",
+                  position === index ? "border-gold ring-1 ring-gold/40" : "border-transparent opacity-55 hover:opacity-100",
                 )}
                 onclick={() => (index = position)}
               >

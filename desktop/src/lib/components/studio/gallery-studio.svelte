@@ -63,8 +63,8 @@
 
   const LEFT = { min: 220, max: 420 };
   const RIGHT = { min: 260, max: 480 };
-  let leftWidth = $state(250);
-  let rightWidth = $state(300);
+  let leftWidth = $state(236);
+  let rightWidth = $state(284);
   let search = $state("");
   let status = $state<ReviewFilter>("all");
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -442,7 +442,7 @@
 </PageHeader>
 
 <div class="flex min-h-0 flex-1" data-testid="studio" data-source={sourceId} data-directory={directoryId}>
-  <aside class="flex flex-none flex-col border-r border-line" style:width="min({leftWidth}px, 26vw)" aria-label={m.studio_frequency()}>
+  <aside class="flex flex-none flex-col border-r border-line bg-bg1/45" style:width="min({leftWidth}px, 26vw)" aria-label={m.studio_frequency()}>
     <FrequencyPane {table} query={parsed} blacklist={preferences.blacklist} ontoggle={toggleTag} onblacklist={toggleBlacklisted} gallery>
       {#snippet settings()}
         <details class="max-h-[45%] flex-none overflow-y-auto border-t border-line px-4 py-2 text-xs" data-testid="studio-gallery-settings">
@@ -468,8 +468,8 @@
   </aside>
   <PaneGutter bind:width={leftWidth} limits={LEFT} side="left" label={m.studio_resize_left()} />
 
-  <section class="flex min-w-0 flex-1 flex-col" aria-label={m.studio_gallery_review()}>
-    <fieldset disabled={saving} class="flex min-w-0 flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2" data-testid="studio-toolbar">
+  <section class="flex min-w-0 flex-1 flex-col bg-bg0" aria-label={m.studio_gallery_review()}>
+    <fieldset disabled={saving} class="flex min-w-0 flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-line bg-bg1/30 px-4 py-1.5" data-testid="studio-toolbar">
       <legend class="sr-only">{m.studio_gallery_view_controls()}</legend>
       <Segmented options={modes} value={triage ? "triage" : "grid"} onchange={(next) => next === "triage" ? enterTriage() : exitTriage()}
         label={m.studio_mode()} size="sm" data-testid="studio-mode" />
@@ -488,7 +488,7 @@
       <Button variant="outline" size="xs" aria-pressed={parsed.terms.some((term) => term.kind === "untagged" && !term.negate)}
         onclick={() => toggleNoTags()} data-testid="studio-gallery-no-tags">{m.studio_gallery_no_tags()}</Button>
     </fieldset>
-    <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-1.5">
+    <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-bg1/15 px-4 py-1.5">
       <fieldset disabled={saving || !ready} class="min-w-0">
         <legend class="sr-only">{m.studio_gallery_status()}</legend>
         <Segmented options={statuses} value={status} onchange={changeStatus} label={m.studio_gallery_status()} data-testid="studio-gallery-status" />
@@ -566,7 +566,7 @@
               </div>
               <p
                 class={cn(
-                  "line-clamp-2 h-8 flex-none px-1.5 pt-1 text-2xs leading-tight break-all",
+                  "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-all",
                   item.tags.length ? "text-fg2" : "text-fg3 italic",
                 )}
                 data-caption
@@ -590,7 +590,7 @@
   </section>
 
   <PaneGutter bind:width={rightWidth} limits={RIGHT} side="right" label={m.studio_resize_right()} />
-  <aside class="flex flex-none flex-col border-l border-line" style:width="min({rightWidth}px, 29vw)" aria-label={m.studio_inspector()}>
+  <aside class="flex flex-none flex-col border-l border-line bg-bg1/45" style:width="min({rightWidth}px, 29vw)" aria-label={m.studio_inspector()}>
     {#if batches.isError}
       <p class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-danger" role="alert">
         {m.studio_gallery_history_failed({ reason: apiErrorMessage(batches.error) })}

@@ -102,14 +102,16 @@
       <p class="text-xs text-fg3" data-testid="studio-inspector-empty">{m.studio_inspector_empty()}</p>
     {:else}
       <div class="flex items-center gap-2">
-        <h3 class="min-w-0 flex-1 text-sm font-medium" data-testid="studio-inspector-title" data-scope={scope} data-count={summary.total}>
+        <h3 class="min-w-0 flex-1 text-sm font-semibold text-fg" data-testid="studio-inspector-title" data-scope={scope} data-count={summary.total}>
           {scope === "selection"
             ? m.studio_inspector_selection({ count: summary.total })
             : scope === "results"
               ? m.studio_inspector_results({ count: summary.total })
               : m.studio_inspector_current()}
         </h3>
-        <span class="text-2xs text-fg3">{m.studio_inspector_approved({ count: approved, total: summary.total })}</span>
+        <span class="rounded-full border border-line2 bg-bg2 px-2 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
+          {m.studio_inspector_approved({ count: approved, total: summary.total })}
+        </span>
       </div>
       {#if quickAdd}
         <form onsubmit={submit} class="flex items-center gap-2">

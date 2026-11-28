@@ -26,17 +26,20 @@
   <Segmented label={m.jobs_tabs()} value={tab} options={TABS} onchange={(next) => (tab = next)} size="sm" class="mt-3 self-start" data-testid="jobs-tabs" />
 </PageHeader>
 
-<div class="flex min-h-0 flex-1 flex-col px-7 py-4" data-testid="jobs-page" data-tab={tab}>
+<div class="flex min-h-0 flex-1 flex-col px-7 py-5" data-testid="jobs-page" data-tab={tab}>
   {#if tab === "live"}
     {#if jobs.items.length === 0}
-      <div class="flex flex-col gap-1.5 py-6">
-        <p class="text-sm text-fg2">{m.activity_empty()}</p>
-        <p class="text-xs text-fg3">{m.jobs_live_hint()}</p>
+      <div class="flex max-w-[520px] flex-col gap-1.5 rounded-lg border border-dashed border-line2 bg-bg1/50 p-5">
+        <p class="text-sm font-medium text-fg">{m.activity_empty()}</p>
+        <p class="text-xs leading-5 text-fg3">{m.jobs_live_hint()}</p>
       </div>
     {:else}
-      <ul class="flex min-h-0 max-w-[880px] flex-col overflow-y-auto" data-testid="jobs-live">
+      <ul
+        class="flex min-h-0 max-w-[960px] flex-col overflow-y-auto rounded-lg border border-line bg-bg1/70 px-4"
+        data-testid="jobs-live"
+      >
         {#each jobs.items as job (job.id)}
-          <JobRow {job} now={now.seconds} class="px-1" />
+          <JobRow {job} now={now.seconds} class="last:border-b-0" />
         {/each}
       </ul>
     {/if}

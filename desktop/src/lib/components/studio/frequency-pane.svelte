@@ -36,6 +36,13 @@
   let adding = $state("");
 
   const banned = $derived(new Set(blacklist));
+  const maxCount = $derived.by(() => {
+    let best = table.trigger?.count ?? 0;
+    for (const group of table.groups) {
+      if (group.rows[0] && group.rows[0].count > best) best = group.rows[0].count;
+    }
+    return Math.max(1, best);
+  });
 
   function expand(category: TagCategory) {
     expanded = new Set([...expanded, category]);
@@ -53,8 +60,8 @@
   {@const isBanned = banned.has(entry.tag)}
   <li
     class={cn(
-      "group/row flex h-6 items-center gap-1 rounded-sm pr-1 pl-2 text-xs",
-      trigger && "border border-gold",
+      "group/row relative flex h-6 items-center gap-1 overflow-hidden rounded-sm pr-1 pl-2 text-xs transition-colors hover:bg-bg2/70",
+      trigger && "border border-gold/75 bg-gold-12/35",
       state === "include" && "bg-bg3",
       state === "exclude" && "bg-danger-12",
     )}
@@ -62,20 +69,27 @@
     data-count={entry.count}
     data-state={state ?? undefined}
   >
+    {#if !state && !trigger}
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-[3px] bg-bg2/80"
+        style:transform="scaleX({Math.min(1, entry.count / maxCount)})"
+      ></span>
+    {/if}
     <button
       type="button"
-      class={cn("min-w-0 flex-1 truncate text-left", tone, isBanned && "text-fg3 line-through")}
+      class={cn("relative min-w-0 flex-1 truncate text-left", tone, isBanned && "text-fg3 line-through")}
       title={m.studio_freq_toggle()}
       onclick={(event) => ontoggle(entry.tag, event.altKey || event.shiftKey)}
     >
       {#if state === "exclude"}−{/if}{entry.tag}
     </button>
-    <span class="font-mono text-2xs text-fg3 tabular-nums">{entry.count}</span>
+    <span class="relative font-mono text-2xs text-fg3 tabular-nums">{entry.count}</span>
     {#if !trigger}
       <button
         type="button"
         class={cn(
-          "flex size-5 items-center justify-center rounded-sm text-fg3 opacity-0 group-hover/row:opacity-100 hover:text-fg focus-visible:opacity-100",
+          "relative flex size-5 items-center justify-center rounded-sm text-fg3 opacity-0 group-hover/row:opacity-100 hover:text-fg focus-visible:opacity-100",
           isBanned && "text-danger opacity-100",
         )}
         aria-label={isBanned ? m.studio_blacklist_remove({ tag: entry.tag }) : m.studio_blacklist_add({ tag: entry.tag })}

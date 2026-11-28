@@ -188,48 +188,57 @@
   {/snippet}
 </PageHeader>
 
-<div class="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="library">
+<div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-7 py-5" data-testid="library">
   {#if sources.isPending}
-    <p class="px-7 py-4 text-sm text-fg3" role="status">{m.library_loading()}</p>
+    <p class="text-sm text-fg3" role="status">{m.library_loading()}</p>
   {:else if sources.isError}
-    <div class="flex items-center gap-3 px-7 py-4 text-sm text-danger" role="alert">
-      {apiErrorMessage(sources.error)}
+    <div class="flex max-w-[600px] items-center gap-3 rounded-lg border border-danger/30 bg-danger-12/50 px-4 py-3 text-sm text-danger" role="alert">
+      <span class="min-w-0 flex-1">{apiErrorMessage(sources.error)}</span>
       <Button variant="outline" size="sm" onclick={() => sources.refetch()}>{m.common_retry()}</Button>
     </div>
   {:else if list.length === 0}
-    <div class="flex flex-1 flex-col items-start justify-center gap-3 px-7" data-testid="library-empty">
-      <h2 class="text-base font-medium">{m.library_empty_title()}</h2>
-      <p class="max-w-[520px] text-sm text-fg2">{m.library_empty_hint()}</p>
-      <Button variant="outline" onclick={pickFolder}><FolderPlusIcon />{m.library_add_folder()}</Button>
+    <div class="flex max-w-[520px] flex-col items-start gap-3 rounded-lg border border-dashed border-line2 bg-bg1/55 p-6" data-testid="library-empty">
+      <h2 class="text-base font-semibold text-fg">{m.library_empty_title()}</h2>
+      <p class="text-sm leading-relaxed text-fg2">{m.library_empty_hint()}</p>
+      <Button variant="primary" onclick={pickFolder}><FolderPlusIcon />{m.library_add_folder()}</Button>
     </div>
   {:else}
-    <ul class="flex flex-col" aria-label={m.library_sources()} data-testid="library-sources">
+    <ul
+      class="flex max-w-[1120px] flex-col overflow-hidden rounded-lg border border-line bg-bg1/75"
+      aria-label={m.library_sources()}
+      data-testid="library-sources"
+    >
       {#each list as source (source.source_id)}
         {@const state = stateOf(source)}
         {@const job = scans.job(source.source_id)}
         <li
-          class="grid min-h-row grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-7 py-2"
+          class="grid min-h-[60px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-4 py-3 transition-colors last:border-b-0 hover:bg-bg2/55"
           data-source={source.source_id}
           data-state={state}
         >
-          <div class="flex min-w-0 flex-col gap-0.5">
+          <div class="flex min-w-0 flex-col gap-1">
             <div class="flex min-w-0 items-center gap-2">
               <StatusDot status={SOURCE_DOT[state]} />
               <a
-                class="min-w-0 truncate text-sm font-medium text-fg hover:underline"
+                class="min-w-0 truncate text-sm font-semibold text-fg underline-offset-4 hover:underline"
                 href={`#${libraryPath(source.source_id)}`}
                 data-testid="library-source-link"
               >
                 {source.display_name}
               </a>
-              {#if source.kind === "crawl_batch"}<span class="flex-none text-2xs text-fg3">{m.library_kind_crawl()}</span>{/if}
+              {#if source.kind === "crawl_batch"}
+                <span class="flex-none rounded-full border border-ok/25 bg-ok-12 px-2 py-px text-2xs font-medium text-ok">
+                  {m.library_kind_crawl()}
+                </span>
+              {/if}
             </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-3.5 text-2xs text-fg3">
-              <span data-testid="library-source-state">{STATES[state]()}</span>
-              <span class="tabular-nums" data-testid="library-source-count">{m.library_asset_count({ count: source.asset_count })}</span>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-4 text-2xs text-fg3">
+              <span class="font-medium text-fg2" data-testid="library-source-state">{STATES[state]()}</span>
+              <span aria-hidden="true">·</span>
+              <span class="font-mono text-fg2 tabular-nums" data-testid="library-source-count">{m.library_asset_count({ count: source.asset_count })}</span>
               {#if state === "scanning"}
                 <!-- 遍历文件夹时只有已读张数；开始写索引时才有总数，这时才画进度条。 -->
-                <span class="flex items-center gap-1 text-fg2" role="status" data-testid="library-scan-progress">
+                <span class="flex items-center gap-1 text-info" role="status" data-testid="library-scan-progress">
                   <LoaderCircleIcon class="size-3 animate-spin" />
                   {#if job?.total}
                     {m.library_scan_progress({ done: job.current ?? 0, total: job.total })}
@@ -248,12 +257,13 @@
                   />
                 {/if}
               {:else}
+                <span aria-hidden="true">·</span>
                 <span>{lastScan(source)}</span>
               {/if}
             </div>
           </div>
-          <div class="flex items-center gap-1">
-            <Button variant="ghost" size="xs" href={`#${galleryStudioPath(source.source_id)}`} data-testid="library-source-review">
+          <div class="flex items-center gap-1.5">
+            <Button variant="outline" size="xs" href={`#${galleryStudioPath(source.source_id)}`} data-testid="library-source-review">
               <ClipboardCheckIcon data-icon="inline-start" />{m.studio_gallery_review()}
             </Button>
             {#if source.availability === "offline"}

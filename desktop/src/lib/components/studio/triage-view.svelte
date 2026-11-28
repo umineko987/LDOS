@@ -81,13 +81,16 @@
       <img crossorigin="anonymous" {src} alt={item.name} class="max-h-full max-w-full object-contain" draggable="false" onerror={(event) => (failedSrc = event.currentTarget.getAttribute("src"))} />
     {/if}
     {#if approved}
-      <span class="absolute top-3 right-3 flex items-center gap-1 rounded-sm bg-bg0/80 px-1.5 py-0.5 text-2xs text-ok" data-testid="studio-triage-approved">
+      <span
+        class="absolute top-3 right-3 flex items-center gap-1 rounded-full border border-ok/40 bg-bg0/90 px-2.5 py-0.5 text-2xs font-medium text-ok"
+        data-testid="studio-triage-approved"
+      >
         <CircleCheckIcon class="size-3" />{m.studio_approved()}
       </span>
     {/if}
   </div>
 
-  <div class="flex flex-none flex-col gap-2.5 border-t border-line px-5 py-3">
+  <div class="flex flex-none flex-col gap-2.5 border-t border-line bg-bg1/65 px-5 py-3">
     <div class="flex items-center gap-2 text-xs">
       <span class="min-w-0 flex-1 truncate text-fg2" title={item.name}>{item.name}</span>
       <span class="font-mono text-2xs text-fg3 tabular-nums" data-testid="studio-triage-position">{position + 1} / {total}</span>
