@@ -2,15 +2,15 @@
 	import { type VariantProps, tv } from "tailwind-variants";
 
 	export const badgeVariants = tv({
-		base: "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-[7px] text-2xs whitespace-nowrap transition-colors aria-invalid:border-destructive [&>svg]:pointer-events-none [&>svg]:size-3!",
+		base: "group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 text-2xs font-medium whitespace-nowrap transition-colors aria-invalid:border-destructive [&>svg]:pointer-events-none [&>svg]:size-3!",
 		variants: {
 			variant: {
-				default: "bg-bg3 text-fg2 [a]:hover:text-fg",
-				ok: "bg-bg3 text-ok",
-				warn: "bg-bg3 text-warn",
-				secondary: "bg-bg2 text-fg2 [a]:hover:text-fg",
-				destructive: "bg-bg3 text-danger",
-				outline: "border-line2 text-fg2 [a]:hover:text-fg",
+				default: "border-line2/70 bg-bg3 text-fg2 [a]:hover:text-fg",
+				ok: "border-ok/25 bg-ok-12 text-ok",
+				warn: "border-warn/25 bg-warn-12 text-warn",
+				secondary: "border-line bg-bg2 text-fg2 [a]:hover:text-fg",
+				destructive: "border-danger/25 bg-danger-12 text-danger",
+				outline: "border-line2 text-fg2 [a]:hover:border-line3 [a]:hover:text-fg",
 				ghost: "text-fg2 [a]:hover:bg-bg2",
 				link: "text-fg underline-offset-4 hover:underline",
 			},

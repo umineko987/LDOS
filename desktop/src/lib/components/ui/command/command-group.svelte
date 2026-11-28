@@ -22,7 +22,7 @@
 	{...restProps}
 >
 	{#if heading}
-		<CommandPrimitive.GroupHeading class="px-3 pt-2 pb-1 text-2xs text-fg3">
+		<CommandPrimitive.GroupHeading class="px-3 pt-2.5 pb-1 text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">
 			{heading}
 		</CommandPrimitive.GroupHeading>
 	{/if}

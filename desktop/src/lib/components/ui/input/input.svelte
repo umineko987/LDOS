@@ -25,7 +25,7 @@
 		bind:this={ref}
 		data-slot={dataSlot}
 		class={cn(
-			"h-control w-full min-w-0 rounded-md border border-input bg-bg1 px-[9px] text-sm text-fg transition-colors outline-none placeholder:text-fg3 focus-visible:border-ring aria-invalid:border-destructive disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
+			"h-control w-full min-w-0 rounded-md border border-input bg-bg0/80 px-2.5 text-sm text-fg transition-[color,background-color,border-color] outline-none placeholder:text-fg3 hover:border-line3 focus-visible:border-ring focus-visible:bg-bg1 aria-invalid:border-destructive disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
 			className
 		)}
 		type="file"
@@ -38,7 +38,7 @@
 		bind:this={ref}
 		data-slot={dataSlot}
 		class={cn(
-			"h-control w-full min-w-0 rounded-md border border-input bg-bg1 px-[9px] text-sm text-fg transition-colors outline-none placeholder:text-fg3 focus-visible:border-ring aria-invalid:border-destructive disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
+			"h-control w-full min-w-0 rounded-md border border-input bg-bg0/80 px-2.5 text-sm text-fg transition-[color,background-color,border-color] outline-none placeholder:text-fg3 hover:border-line3 focus-visible:border-ring focus-visible:bg-bg1 aria-invalid:border-destructive disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground",
 			className
 		)}
 		{type}
