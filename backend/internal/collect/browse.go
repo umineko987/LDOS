@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"ldos/backend/internal/crawls"
+	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/discoverydata"
+	"ldos/backend/internal/gallerycatalog"
 )
 
 func (s *Service) Browse(ctx context.Context, datasetID string, req BrowseRequest) (BrowseResponse, error) {
@@ -24,21 +26,46 @@ func (s *Service) Browse(ctx context.Context, datasetID string, req BrowseReques
 		return BrowseResponse{}, problem(422, "invalid_collect_limit", "每页数量必须在 1 到 100 之间")
 	}
 
+	var result BrowseResponse
+	var err error
 	switch req.Source.Site {
 	case "danbooru":
-		return s.browseDanbooru(ctx, datasetID, req.Source, req.Cursor, limit)
+		count := req.Cursor == "" && (req.Source.Kind != "search" || req.IncludeCount == nil || *req.IncludeCount)
+		result, err = s.browseDanbooru(ctx, datasetID, req.Source, req.Cursor, limit, count)
 	case "exhentai":
-		return s.browseExhentai(ctx, req.Source, req.Cursor, limit)
+		result, err = s.browseExhentai(ctx, req.Source, req.Cursor, limit)
 	case "pawchive":
-		return s.browsePawchive(ctx, req.Source, req.Cursor, limit)
+		result, err = s.browsePawchive(ctx, req.Source, req.Cursor, limit)
 	case "pixiv", "twitter":
-		return s.browseTimelineOrWork(ctx, datasetID, req.Source, req.Cursor, limit)
+		result, err = s.browseTimelineOrWork(ctx, datasetID, req.Source, req.Cursor, limit)
 	default:
 		return BrowseResponse{}, problem(422, "invalid_collect_site", "不支持的图源站点")
 	}
+	if err != nil {
+		return BrowseResponse{}, err
+	}
+	return result, s.applyNativeMembership(ctx, datasetID, req.Source.Site, result.Items)
 }
 
-func (s *Service) browseDanbooru(ctx context.Context, datasetID string, src SourceSpec, cursor string, limit int) (BrowseResponse, error) {
+func (s *Service) Count(ctx context.Context, datasetID string, req CountRequest) (CountResponse, error) {
+	if err := s.deps.RequireDataset(ctx, datasetID); err != nil {
+		return CountResponse{}, err
+	}
+	if req.Source.Site != "danbooru" || req.Source.Kind != "search" {
+		return CountResponse{}, problem(422, "invalid_collect_source", "独立计数仅支持 Danbooru 搜索来源")
+	}
+	if s.deps.DanbooruReq == nil || s.deps.DanbooruCount == nil {
+		return CountResponse{}, problem(503, "danbooru_unavailable", "Danbooru 服务尚未就绪")
+	}
+	request, err := s.deps.DanbooruReq(ctx)
+	if err != nil {
+		return CountResponse{}, err
+	}
+	total, err := s.deps.DanbooruCount(ctx, request, req.Source.Query)
+	return CountResponse{Total: total}, err
+}
+
+func (s *Service) browseDanbooru(ctx context.Context, datasetID string, src SourceSpec, cursor string, limit int, count bool) (BrowseResponse, error) {
 	if s.deps.DanbooruReq == nil || s.deps.DanbooruBrowse == nil {
 		return BrowseResponse{}, problem(503, "danbooru_unavailable", "Danbooru 服务尚未就绪")
 	}
@@ -56,7 +83,7 @@ func (s *Service) browseDanbooru(ctx context.Context, datasetID string, src Sour
 		Reference: src.Reference,
 		Cursor:    cursor,
 		Limit:     limit,
-		Count:     cursor == "",
+		Count:     count,
 	})
 	if err != nil {
 		return BrowseResponse{}, err
@@ -92,6 +119,11 @@ func (s *Service) browseDanbooru(ctx context.Context, datasetID string, src Sour
 			UnavailableReason: post.UnavailableReason,
 			LocalState:        "none",
 			Tags:              post.Tags,
+		}
+		if item.FileExt != "" && !gallerycatalog.SupportedImage("image."+item.FileExt) {
+			item.Downloadable = false
+			item.UnavailableReason = "no_collectible_images"
+			item.SkippedMediaCount = 1
 		}
 		if asset := local[post.ID]; asset != "" {
 			assetCopy := asset
@@ -291,14 +323,16 @@ func (s *Service) projectPawchiveRows(rows []map[string]any) []BrowseItem {
 		thumb, _ := row["thumbnail_url"].(string)
 		count := max(1, toInt(row["media_count"]))
 		items = append(items, BrowseItem{
-			ID:           id,
-			Title:        title,
-			Author:       author,
-			PreviewURL:   s.signMedia("pawchive", thumb, nil),
-			MediaCount:   count,
-			URL:          workURL,
-			Downloadable: workURL != "",
-			LocalState:   "none",
+			ID:                id,
+			Title:             title,
+			Author:            author,
+			PreviewURL:        s.signMedia("pawchive", thumb, nil),
+			MediaCount:        count,
+			URL:               workURL,
+			Downloadable:      rowDownloadable(row, workURL),
+			UnavailableReason: rowString(row, "download_unavailable_reason"),
+			nativePages:       rowImagePages(row),
+			LocalState:        "none",
 		})
 	}
 	return items
@@ -399,14 +433,17 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 		localState = "in_dataset"
 	}
 	return BrowseItem{
-		ID:           id,
-		Title:        title,
-		Author:       author,
-		PreviewURL:   s.signMedia(site, thumb, nil),
-		MediaCount:   count,
-		URL:          workURL,
-		Downloadable: workURL != "",
-		LocalState:   localState,
+		ID:                id,
+		Title:             title,
+		Author:            author,
+		PreviewURL:        s.signMedia(site, thumb, nil),
+		MediaCount:        count,
+		URL:               workURL,
+		Downloadable:      rowDownloadable(row, workURL),
+		UnavailableReason: rowString(row, "download_unavailable_reason"),
+		nativePages:       rowImagePages(row),
+		nativePageCount:   toInt(row["native_page_count"]),
+		LocalState:        localState,
 	}
 }
 
@@ -439,10 +476,40 @@ func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, pos
 	if err != nil {
 		return nil, nil, err
 	}
+	var live map[string]bool
+	if s.nativeCollection() && len(found) > 0 {
+		ids := make([]string, 0, len(found))
+		for _, row := range found {
+			ids = append(ids, fmt.Sprint(row["id"]))
+		}
+		live, err = datasets.LiveCollectionAssets(ctx, s.deps.Store, ids)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	for _, row := range found {
 		postID, assetID := fmt.Sprint(row["post_id"]), fmt.Sprint(row["id"])
+		if live != nil && !live[assetID] {
+			continue
+		}
 		if local[postID] == "" || members[assetID] {
 			local[postID] = assetID
+		}
+	}
+	if s.nativeCollection() {
+		ids := make([]string, 0, len(posts))
+		for _, p := range posts {
+			ids = append(ids, p.ID)
+		}
+		found, err := datasets.NativeImageAssets(ctx, s.deps.Store, datasetID, "danbooru", ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for k, asset := range found {
+			if k.Page == 1 {
+				members[asset] = true
+				local[k.WorkID] = asset
+			}
 		}
 	}
 	return local, members, nil
@@ -450,7 +517,7 @@ func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, pos
 
 func (s *Service) datasetSourceKeys(ctx context.Context, datasetID string) (map[string]bool, error) {
 	keys := map[string]bool{}
-	if s.deps.Store == nil {
+	if s.deps.Store == nil || s.nativeCollection() {
 		return keys, nil
 	}
 	rows, err := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT ctsk.source_key

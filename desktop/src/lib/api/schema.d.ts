@@ -728,6 +728,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/datasets/{dataset_id}/collect/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Get the optional match count for a Danbooru search without fetching posts */
+        post: operations["count_collect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datasets/{dataset_id}/collect/resolve": {
         parameters: {
             query?: never;
@@ -737,7 +754,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resolve multi-source collection input (URLs, handles, or keywords) */
+        /** Resolve artist directory sources, independent EH/Pawchive searches, or explicit collection links and handles */
         post: operations["resolve_collect"];
         delete?: never;
         options?: never;
@@ -3103,10 +3120,17 @@ export interface components {
             /** Width */
             width: number;
         };
+        /** CollectArtistIdentity */
+        CollectArtistIdentity: {
+            id: number;
+            name: string;
+            other_names?: string[];
+        };
         /** CollectBrowseItem */
         CollectBrowseItem: {
             author?: string;
             downloadable: boolean;
+            existing_image_count?: number;
             file_ext?: string;
             file_size?: number;
             height?: number;
@@ -3119,6 +3143,7 @@ export interface components {
             rating?: string;
             sample_url?: string;
             score?: number;
+            skipped_media_count?: number;
             source_url?: string;
             tags?: {
                 [key: string]: string[];
@@ -3131,6 +3156,11 @@ export interface components {
         /** CollectBrowseRequest */
         CollectBrowseRequest: {
             cursor?: string;
+            /**
+             * @description Include the optional count on the first page of a Danbooru search. Other source kinds are unchanged.
+             * @default true
+             */
+            include_count?: boolean;
             limit?: number;
             source: components["schemas"]["CollectSourceSpec"];
         };
@@ -3142,13 +3172,27 @@ export interface components {
             total?: number | null;
             warnings: string[];
         };
+        /** CollectCountRequest */
+        CollectCountRequest: {
+            source: components["schemas"]["CollectSourceSpec"];
+        };
+        /** CollectCountResponse */
+        CollectCountResponse: {
+            /** @description Number of matching posts, or null if the upstream count is unavailable. */
+            total: number | null;
+        };
         /** CollectResolveRequest */
         CollectResolveRequest: {
+            /** @description Choose a Danbooru artist returned for the same input. */
+            artist_id?: number;
             input: string;
             sites?: string[];
         };
         /** CollectResolveResponse */
         CollectResolveResponse: {
+            artist?: components["schemas"]["CollectArtistIdentity"];
+            /** @description Ambiguous matches. Choose one to resolve directory sources; independent EH/Pawchive results do not require a choice. */
+            artist_candidates?: components["schemas"]["CollectArtistIdentity"][];
             resolved_mode: string;
             site_statuses: components["schemas"]["CollectSiteStatus"][];
             sources: components["schemas"]["CollectSourceSpec"][];
@@ -3164,6 +3208,8 @@ export interface components {
         };
         /** CollectSourceSpec */
         CollectSourceSpec: {
+            /** @description Submitted alias that found this source when the canonical artist name did not. */
+            alias_keyword?: string;
             auto_enable?: boolean;
             badge?: string;
             cover_url?: string;
@@ -5171,6 +5217,19 @@ export interface components {
             modified_ns: number;
             /** Name */
             name: string;
+            /** @description Per-image source information when available; independent of the editable caption. */
+            provenance?: {
+                author?: string;
+                date?: string;
+                page: number;
+                /** @enum {string} */
+                quality?: "original" | "display";
+                site: string;
+                source_url?: string;
+                tags?: string[];
+                title?: string;
+                work_id: string;
+            };
             /**
              * Read State
              * @enum {string}
@@ -9126,6 +9185,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectBrowseResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    count_collect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectCountRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectCountResponse"];
                 };
             };
             /** @description API error */

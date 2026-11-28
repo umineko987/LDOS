@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"time"
 
 	"ldos/backend/internal/config"
 	"ldos/backend/internal/credentials"
 	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/network"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/store"
 	"ldos/backend/internal/tasks"
@@ -21,28 +21,13 @@ type taskRuntime struct {
 	grace     time.Duration
 }
 
-func validateTaskExecution(settings config.Settings, enabled bool, executorsDir string) error {
-	if !enabled {
-		if executorsDir != "" {
-			return errors.New("--executors-dir requires --enable-tasks")
-		}
-		return nil
-	}
-	if executorsDir == "" {
-		return errors.New("--enable-tasks requires --executors-dir pointing to backend/executors")
-	}
-	return nil
-}
-
 func newTaskRuntime(settings config.Settings, db *store.Store, executorsDir string, proxy scheduler.ProxyPool) (*taskRuntime, error) {
-	if err := validateTaskExecution(settings, true, executorsDir); err != nil {
-		return nil, err
-	}
 	grace := time.Duration(settings.Gallery.TerminateGraceSeconds * float64(time.Second))
-	runner, err := gallery.New(gallery.Settings{
+	runner, err := gallery.NewNative(gallery.Settings{
 		RepoPath: settings.Gallery.RepoPath, CacheFile: settings.Gallery.CacheFile,
 		PythonExecutable: settings.Gallery.PythonExecutable, TerminateGrace: grace,
 		MaxLogLineChars: settings.Gallery.MaxLogLineChars, ForbiddenArgs: settings.Gallery.ForbiddenArgs,
+		OutputRoots: settings.AllowedOutputRoots,
 	}, executorsDir)
 	if err != nil {
 		return nil, err
@@ -52,8 +37,16 @@ func newTaskRuntime(settings config.Settings, db *store.Store, executorsDir stri
 		return nil, err
 	}
 	db.SetMaxLogsPerTask(settings.Scheduler.MaxLogsPerTask)
+	validator := network.URLValidator{AllowPrivate: settings.Server.AllowPrivateTargets}
 	control, err := scheduler.New(db, scheduler.Dependencies{
-		Runner: scheduler.GalleryRunner{Runner: runner}, Proxy: proxy,
+		Runner: scheduler.GalleryRunner{Runner: runner, ValidateURL: func(ctx context.Context, target, endpoint string) error {
+			if endpoint == "" {
+				_, err := validator.ValidateDirect(ctx, target)
+				return err
+			}
+			_, err := validator.ValidateProxy(ctx, target, endpoint)
+			return err
+		}}, Proxy: proxy,
 		ValidateCredentials: vault.Available, InvalidateCredentials: vault.Invalidate,
 		TerminateStale: scheduler.StaleProcessTerminator(grace),
 	}, settings.Scheduler.RuntimeSettings())

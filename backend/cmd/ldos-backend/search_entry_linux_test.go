@@ -142,8 +142,8 @@ func TestNativeSearchEntryPointsWithStoppedProxy(t *testing.T) {
 				if httpCalls.Load() != 0 || captureCalls.Load() != 0 {
 					t.Fatal("required mode fell back to direct")
 				}
-			} else if postCalls.Load() != 2 || captureCalls.Load() == 0 {
-				t.Fatalf("missing actual requests: HTTP=%d extractor=%d", httpCalls.Load(), captureCalls.Load())
+			} else if postCalls.Load() != 2 || captureCalls.Load() != 0 {
+				t.Fatalf("expected native posts API only; HTTP=%d external extractor=%d", httpCalls.Load(), captureCalls.Load())
 			}
 			if dnsHits.Load() != 0 {
 				t.Fatal("legacy DNS flags enabled preflight")

@@ -1937,6 +1937,30 @@
         "title": "CleanItemResponse",
         "type": "object"
       },
+      "CollectArtistIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "other_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "CollectArtistIdentity",
+        "type": "object"
+      },
       "CollectBrowseItem": {
         "additionalProperties": false,
         "properties": {
@@ -1945,6 +1969,9 @@
           },
           "downloadable": {
             "type": "boolean"
+          },
+          "existing_image_count": {
+            "type": "integer"
           },
           "file_ext": {
             "type": "string"
@@ -1996,6 +2023,9 @@
           "score": {
             "type": "integer"
           },
+          "skipped_media_count": {
+            "type": "integer"
+          },
           "source_url": {
             "type": "string"
           },
@@ -2037,6 +2067,11 @@
         "properties": {
           "cursor": {
             "type": "string"
+          },
+          "include_count": {
+            "default": true,
+            "description": "Include the optional count on the first page of a Danbooru search. Other source kinds are unchanged.",
+            "type": "boolean"
           },
           "limit": {
             "type": "integer"
@@ -2092,9 +2127,45 @@
         "title": "CollectBrowseResponse",
         "type": "object"
       },
+      "CollectCountRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "CollectCountRequest",
+        "type": "object"
+      },
+      "CollectCountResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "total": {
+            "description": "Number of matching posts, or null if the upstream count is unavailable.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "total"
+        ],
+        "title": "CollectCountResponse",
+        "type": "object"
+      },
       "CollectResolveRequest": {
         "additionalProperties": false,
         "properties": {
+          "artist_id": {
+            "description": "Choose a Danbooru artist returned for the same input.",
+            "minimum": 1,
+            "type": "integer"
+          },
           "input": {
             "type": "string"
           },
@@ -2114,6 +2185,16 @@
       "CollectResolveResponse": {
         "additionalProperties": false,
         "properties": {
+          "artist": {
+            "$ref": "#/components/schemas/CollectArtistIdentity"
+          },
+          "artist_candidates": {
+            "description": "Ambiguous matches. Choose one to resolve directory sources; independent EH/Pawchive results do not require a choice.",
+            "items": {
+              "$ref": "#/components/schemas/CollectArtistIdentity"
+            },
+            "type": "array"
+          },
           "resolved_mode": {
             "type": "string"
           },
@@ -2179,6 +2260,10 @@
       "CollectSourceSpec": {
         "additionalProperties": false,
         "properties": {
+          "alias_keyword": {
+            "description": "Submitted alias that found this source when the canonical artist name did not.",
+            "type": "string"
+          },
           "auto_enable": {
             "type": "boolean"
           },
@@ -8854,6 +8939,52 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "provenance": {
+            "description": "Per-image source information when available; independent of the editable caption.",
+            "properties": {
+              "author": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              },
+              "page": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "quality": {
+                "enum": [
+                  "original",
+                  "display"
+                ],
+                "type": "string"
+              },
+              "site": {
+                "type": "string"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "work_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "site",
+              "work_id",
+              "page"
+            ],
+            "type": "object"
           },
           "read_state": {
             "enum": [
@@ -19433,6 +19564,54 @@
         "summary": "Browse paginated items for a resolved collect source"
       }
     },
+    "/api/v1/datasets/{dataset_id}/collect/count": {
+      "post": {
+        "operationId": "count_collect",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectCountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectCountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Get the optional match count for a Danbooru search without fetching posts"
+      }
+    },
     "/api/v1/datasets/{dataset_id}/collect/resolve": {
       "post": {
         "operationId": "resolve_collect",
@@ -19478,7 +19657,7 @@
             "description": "API error"
           }
         },
-        "summary": "Resolve multi-source collection input (URLs, handles, or keywords)"
+        "summary": "Resolve artist directory sources, independent EH/Pawchive searches, or explicit collection links and handles"
       }
     },
     "/api/v1/datasets/{dataset_id}/collect/submit": {

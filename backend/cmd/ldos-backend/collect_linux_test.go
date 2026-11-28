@@ -65,15 +65,12 @@ func TestCollectEndpointsWiredWithOriginGuard(t *testing.T) {
 		t.Fatalf("expected 403 from origin guard, got %d", blocked.Code)
 	}
 
-	// Danbooru fast-path keyword resolve returns 200
-	resRec := doJSON("POST", "/api/v1/datasets/"+dsID+"/collect/resolve", `{"input":"silver_hair","sites":["danbooru"]}`, "http://127.0.0.1:8787", nil)
-	if resRec.Code != http.StatusOK {
-		t.Fatalf("resolve failed status=%d body=%s", resRec.Code, resRec.Body.String())
-	}
-	var resolved collect.ResolveResponse
-	nativeOK(t, json.Unmarshal(resRec.Body.Bytes(), &resolved))
-	if resolved.ResolvedMode != "keyword" || len(resolved.Sources) != 1 || resolved.Sources[0].Site != "danbooru" {
-		t.Fatalf("unexpected resolve response: %+v", resolved)
+	// An artist selection must be a positive ID before the server queries the directory.
+	for _, id := range []string{"0", "-1", "null", "1.5", `"1"`} {
+		resRec := doJSON("POST", "/api/v1/datasets/"+dsID+"/collect/resolve", `{"input":"alice","artist_id":`+id+`}`, "http://127.0.0.1:8787", nil)
+		if resRec.Code != http.StatusUnprocessableEntity || !strings.Contains(resRec.Body.String(), "invalid_collect_artist") {
+			t.Fatalf("invalid artist_id %s: status=%d body=%s", id, resRec.Code, resRec.Body.String())
+		}
 	}
 
 	// Multi-line URL resolve returns Pixiv + EH gallery with smart defaults

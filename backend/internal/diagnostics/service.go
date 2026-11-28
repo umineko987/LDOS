@@ -29,6 +29,13 @@ func check(ok bool, summary string) Component {
 	}
 	return component(status, summary, true)
 }
+func checkOptional(ok bool, summary string) Component {
+	status := "optional_warning"
+	if ok {
+		status = "ok"
+	}
+	return component(status, summary, false)
+}
 func ready(items Snapshot) bool {
 	for _, item := range items {
 		if item["required"] != false && item["status"] != "ok" && item["status"] != "disabled" {
@@ -279,8 +286,8 @@ func (s *Service) Readiness(ctx context.Context, databaseOK bool, proxy, health,
 	settings := s.settings()
 	loop := Loop(object(scheduler["dispatch_loop"]))
 	operational := loop["state"] != "unexpected_exit" && !((loop["state"] == "running" || loop["state"] == "degraded") && loop["operational"] != true)
-	items := Snapshot{"process": component("ok", "Go 后端进程正在响应", true), "database": check(databaseOK, "SQLite 可访问"), "gallery_source": check(present(filepath.Join(settings.Gallery.RepoPath, "gallery_dl", "__init__.py")), "gallery-dl 执行器源码"), "project_proxy": ProjectProxy(settings, proxy, health), "mihomo": Core(settings), "scheduler": check(operational && scheduler != nil, "任务调度器"), "ordered_crawls": check(crawls != nil && crawls["running"] == true, "顺序批次管理器")}
-	items["gallery_python"] = check(executable(settings.Gallery.PythonExecutable), "gallery-dl Python 执行器")
+	items := Snapshot{"process": component("ok", "Go 后端进程正在响应", true), "database": check(databaseOK, "SQLite 可访问"), "gallery_native": component("ok", "Go 原生采集通道", true), "gallery_source": checkOptional(present(filepath.Join(settings.Gallery.RepoPath, "gallery_dl", "__init__.py")), "可选 gallery-dl 源码"), "project_proxy": ProjectProxy(settings, proxy, health), "mihomo": Core(settings), "scheduler": check(operational && scheduler != nil, "任务调度器"), "ordered_crawls": check(crawls != nil && crawls["running"] == true, "顺序批次管理器")}
+	items["gallery_python"] = checkOptional(executable(settings.Gallery.PythonExecutable), "可选 gallery-dl Python 执行器")
 	items["scheduler"]["details"] = scheduler
 	items["ordered_crawls"]["details"] = crawls
 	for k, v := range s.Models(ctx, false) {

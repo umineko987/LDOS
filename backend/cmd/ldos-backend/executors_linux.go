@@ -37,5 +37,8 @@ func findExecutors(settings config.Settings, explicit, resourceRoot string, exec
 			return filepath.Clean(path), nil
 		}
 	}
-	return "", errors.New("isolated gallery-dl executor not found; install app/executors or pass --executors-dir pointing to backend/executors")
+	if explicit != "" {
+		return "", errors.New("isolated gallery-dl executor not found in --executors-dir")
+	}
+	return "", nil
 }

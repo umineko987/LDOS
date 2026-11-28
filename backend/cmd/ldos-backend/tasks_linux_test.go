@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"ldos/backend/internal/config"
 )
 
 func TestMain(m *testing.M) {
@@ -53,24 +51,6 @@ func TestMain(m *testing.M) {
 		os.Exit(12)
 	}
 	os.Exit(m.Run())
-}
-
-func TestTaskExecutionRequiresExplicitConfiguration(t *testing.T) {
-	settings := config.Settings{Proxy: config.Proxy{Enabled: true}}
-	if err := validateTaskExecution(settings, false, ""); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range []struct {
-		enabled bool
-		root    string
-	}{{false, "executor"}, {true, ""}} {
-		if err := validateTaskExecution(settings, args.enabled, args.root); err == nil {
-			t.Fatal("incomplete dependency accepted", args)
-		}
-	}
-	if err := validateTaskExecution(settings, true, "executor"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestNativeTaskProcessLifecycle(t *testing.T) {

@@ -35,8 +35,8 @@ func run(args []string) error {
 	configPath := flags.String("config", "", "existing JSON configuration path")
 	flags.Bool("allow-incomplete", false, "deprecated compatibility flag; all native services are enabled")
 	flags.Bool("enable-tasks", true, "deprecated compatibility flag; native task execution is always enabled")
-	executorsDir := flags.String("executors-dir", "", "directory containing the isolated ldos_gallery executor")
-	doctor := flags.Bool("doctor", false, "check native backend and isolated executor readiness")
+	executorsDir := flags.String("executors-dir", "", "optional isolated legacy gallery executor directory")
+	doctor := flags.Bool("doctor", false, "check native backend, model, and optional legacy dependencies")
 	jsonOutput := flags.Bool("json", false, "print doctor output as JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -53,7 +53,7 @@ func run(args []string) error {
 	}
 	executors, err := resolveExecutors(settings, *executorsDir)
 	if err != nil {
-		return err
+		log.Printf("optional legacy executor unavailable: %v", err)
 	}
 	syscall.Umask(0077)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -115,7 +115,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("initialize native search: %w", err)
 	}
-	business, err := newBusinessRuntime(ctx, &liveSettings{value: settings}, db, jobs, bus, task, proxy.pool, vault, businessOptions{Downloads: downloadSettings, Search: search, AuthStatus: auth.Status})
+	business, err := newBusinessRuntime(ctx, &liveSettings{value: settings}, db, jobs, bus, task, proxy.pool, vault, businessOptions{Downloads: downloadSettings, AuthStatus: auth.Status})
 	if err != nil {
 		return fmt.Errorf("initialize native services: %w", err)
 	}

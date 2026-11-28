@@ -144,10 +144,17 @@ func TestReadinessUsesLiveDependencies(t *testing.T) {
 	}
 	python := s.Gallery.PythonExecutable
 	s.Gallery.PythonExecutable = filepath.Join(t.TempDir(), "missing-python")
-	if value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls); value["ready"] != false {
-		t.Fatal("missing executor not reflected")
+	if value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls); value["ready"] != true || value["components"].(Snapshot)["gallery_python"]["required"] != false {
+		t.Fatal("optional executor affected native readiness", value)
 	}
 	s.Gallery.PythonExecutable = python
+	s.Dedup.Enabled = true
+	s.Dedup.PythonExecutable = filepath.Join(t.TempDir(), "missing-model-python")
+	value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls)
+	if value["ready"] != false || value["components"].(Snapshot)["gallery_native"]["status"] != "ok" {
+		t.Fatal("native gallery masked the required model dependency", value)
+	}
+	s.Dedup.Enabled = false
 	if value := service.Readiness(context.Background(), false, nil, nil, tasks, crawls); value["ready"] != false {
 		t.Fatal("database failure not reflected")
 	}

@@ -22,6 +22,7 @@ func newDiscoveryRuntime(settings config.Settings, runner *gallery.Runner, pool 
 	if err != nil {
 		return nil, nil, err
 	}
+	transport.Native = discovery.NewNativeReader(settings.Gallery.CacheFile)
 	return discovery.New(transport), validator, nil
 }
 

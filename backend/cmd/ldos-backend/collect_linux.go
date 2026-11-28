@@ -3,12 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"ldos/backend/internal/collect"
 	"ldos/backend/internal/credentials"
 	"ldos/backend/internal/discovery"
-	"ldos/backend/internal/discoverydata"
-	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/search"
@@ -17,10 +16,8 @@ import (
 func (b *businessRuntime) newCollect(
 	vault *credentials.Store,
 	pool *proxypool.Pool,
-	runner *gallery.Runner,
-	searchSvc *search.Service,
 	authStatus func(context.Context, string) (map[string]any, error),
-) (*collect.Service, error) {
+) *collect.Service {
 	requestFor := func(ctx context.Context, site string) (discovery.Request, error) {
 		settings := b.settings.snapshot()
 		policy, err := runtimePolicy(ctx, settings, b.db, site)
@@ -42,36 +39,6 @@ func (b *businessRuntime) newCollect(
 		}, nil
 	}
 
-	if authStatus == nil {
-		authStatus = func(_ context.Context, site string) (map[string]any, error) {
-			return map[string]any{"site": site, "authorized": true, "state": "ready"}, nil
-		}
-	}
-	if searchSvc == nil {
-		var err error
-		searchSvc, err = search.New(search.Dependencies{
-			Discovery:  b.discovery,
-			AuthStatus: authStatus,
-			Policy: func(ctx context.Context, site string) (scheduler.Policy, error) {
-				return runtimePolicy(ctx, b.settings.snapshot(), b.db, site)
-			},
-			Credentials: func(ctx context.Context, site string, options search.SourceOptions) (search.Credentials, error) {
-				return searchCredentials(ctx, b.settings.snapshot(), vault, site, options)
-			},
-			ValidateStatic: func(value string) error { _, err := b.validator.ValidateStatic(value); return err },
-			ValidateDirect: func(ctx context.Context, value string) error { _, err := b.validator.ValidateDirect(ctx, value); return err },
-			ValidateArgs: func(args []string) ([]string, error) {
-				if _, err := discoverydata.ValidateArgs(args); err != nil {
-					return nil, err
-				}
-				return runner.ValidateArgs(args)
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	return collect.New(collect.Dependencies{
 		Store:          b.db,
 		RequireDataset: b.datasets.Require,
@@ -81,14 +48,35 @@ func (b *businessRuntime) newCollect(
 			link, err := b.datasets.StartCrawl(ctx, dataset, body, key)
 			return valueString(link["batch_id"]), err
 		},
-		Search:     searchSvc.Perform,
-		AuthStatus: authStatus,
+		SearchSite: func(ctx context.Context, site, keyword string, limit int) (map[string]any, error) {
+			request, err := requestFor(ctx, site)
+			if err != nil {
+				return nil, err
+			}
+			request.Keyword, request.Limit, request.TimeoutSeconds = &keyword, limit, 45
+			result, err := b.discovery.Search(ctx, request)
+			if err != nil || site != "exhentai" {
+				return result, err
+			}
+			// Optional gdata supplies gallery titles, page counts and covers. Keep the
+			// primary gallery links if that lookup is slow or unavailable.
+			previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if enriched, err := b.discovery.EnrichPreviews(previewCtx, result, request.Policy, request.ProxyMode, 5); err == nil {
+				return enriched, nil
+			}
+			return result, nil
+		},
+		CollectArtists:   b.discovery.Danbooru.CollectArtists,
+		ActiveArtistURLs: b.discovery.Danbooru.ActiveArtistURLs,
+		AuthStatus:       authStatus,
 		PolicyFor: func(ctx context.Context, site string) (scheduler.Policy, error) {
 			return runtimePolicy(ctx, b.settings.snapshot(), b.db, site)
 		},
 		DanbooruReq: func(ctx context.Context) (discovery.Request, error) {
 			return requestFor(ctx, "danbooru")
 		},
+		DanbooruCount:  b.discovery.Danbooru.CountSearch,
 		DanbooruBrowse: b.discovery.Danbooru.Browse,
 		BrowseTimeline: func(ctx context.Context, site, target string, limit int) ([]map[string]any, bool, error) {
 			request, err := requestFor(ctx, site)
@@ -115,5 +103,5 @@ func (b *businessRuntime) newCollect(
 		},
 		Transport:    b.discovery.Transport,
 		PoolCapacity: pool.Capacity,
-	}), nil
+	})
 }
