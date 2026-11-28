@@ -99,6 +99,17 @@ func assertJSON(t *testing.T, actual, expected any) {
 	}
 }
 
+func TestPawchiveAccountAddressUsesNamesNotLabelForEvidence(t *testing.T) {
+	const label = "Anon（betanon）· Patreon"
+	candidate := object{"id": "patreon:3", "kind": "account", "url": "https://pawchive.pw/patreon/user/3", "title": label, "author": object{"name": "Anon"}, "metadata": object{"public_id": "betanon"}}
+	for query, confidence := range map[string]string{"ANON": "verified", "BETANON": "verified", "beta": "site_search", "Patreon": "site_search"} {
+		addresses, err := Addresses("pawchive", object{"candidates": []object{candidate}}, query, 1)
+		if err != nil || len(addresses) != 1 || addresses[0]["label"] != label || addresses[0]["confidence"] != confidence {
+			t.Errorf("query %q: got %+v, err %v; want %q, %s", query, addresses, err, label, confidence)
+		}
+	}
+}
+
 func TestSiteAndArgumentIsolation(t *testing.T) {
 	for alias, canonical := range map[string]string{" X ": "twitter", "e_hentai": "exhentai", "EH": "exhentai", "e-hentai": "exhentai", "pixiv": "pixiv", "danbooru": "danbooru", "pawchive": "pawchive"} {
 		s, err := SearchSite(alias)

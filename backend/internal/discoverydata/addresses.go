@@ -107,17 +107,18 @@ func Addresses(site string, result map[string]any, keyword string, limit int) ([
 			if metadata == nil {
 				metadata = object{}
 			}
-			name := strings.TrimSpace(stringOr(c["title"]))
-			nk := identity(name)
-			exact := key != "" && nk == key
-			aliasExact := !exact && nk != "" && aliases[nk]
+			label := strings.TrimSpace(stringOr(c["title"]))
+			name := identity(first(obj(c["author"])["name"], label))
+			publicID := identity(metadata["public_id"])
+			exact := key != "" && (name == key || publicID == key)
+			aliasExact := !exact && (aliases[name] || aliases[publicID])
 			confidence, reason := "site_search", "keyword_creator_search"
 			if exact {
 				confidence, reason = "verified", "account_name_exact_match"
 			} else if aliasExact {
 				confidence, reason = "verified", "danbooru_alias_name_match"
 			}
-			entry := object{"id": "pawchive:account:" + str(c["id"]), "address_type": "account", "label": first(name, str(c["id"])), "url": str(first(c["download_url"], c["url"])), "profile_url": c["url"], "thumbnail_url": c["thumbnail_url"], "media_count": c["media_count"], "metadata": metadata, "confidence": confidence, "evidence_reasons": []string{reason}}
+			entry := object{"id": "pawchive:account:" + str(c["id"]), "address_type": "account", "label": first(label, str(c["id"])), "url": str(first(c["download_url"], c["url"])), "profile_url": c["url"], "thumbnail_url": c["thumbnail_url"], "media_count": c["media_count"], "metadata": metadata, "confidence": confidence, "evidence_reasons": []string{reason}}
 			if terms := stringsOf(c["matched_keywords"]); len(terms) > 0 {
 				entry["matched_keywords"] = terms
 			}
