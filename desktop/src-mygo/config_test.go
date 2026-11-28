@@ -82,7 +82,7 @@ func TestProductionSourceModeIsExplicitAndKeepsEmbeddedOrigin(t *testing.T) {
 		t.Fatal(spec)
 	}
 	if args := spec.command().Args; !reflect.DeepEqual(args, []string{spec.executable, "--config", config}) {
-		t.Fatalf("source launch without a legacy executor: %v", args)
+		t.Fatalf("source launch: %v", args)
 	}
 }
 
@@ -90,17 +90,15 @@ func TestDevelopmentConfigLookupAndLaunchCommand(t *testing.T) {
 	root := t.TempDir()
 	project, backend := filepath.Join(root, "desktop"), filepath.Join(root, "gallery-dl-backend")
 	executable := filepath.Join(root, "backend", "build", "ldos-backend")
-	executors := filepath.Join(root, "backend", "executors")
-	python := filepath.Join(root, "executor-python")
+	python := filepath.Join(root, "model-python")
 	fixtureFile(t, executable, "#!/bin/sh\nexit 0\n", 0700)
-	fixtureFile(t, filepath.Join(executors, "ldos_gallery", "worker_entry.py"), "", 0600)
 	config := filepath.Join(backend, "isolated", "config.json")
 	fixtureFile(t, config, `{"server":{"port":9234}}`, 0600)
 	spec, err := developmentSpec(project, "http://localhost:1421", mapEnv(map[string]string{"GDL_BACKEND_CONFIG": "isolated/config.json", "PYTHON": python}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.configPath != config || spec.backendDir != backend || spec.executable != executable || spec.executorsDir != executors {
+	if spec.configPath != config || spec.backendDir != backend || spec.executable != executable {
 		t.Fatalf("unexpected spec: %+v", spec)
 	}
 	t.Setenv("PYTHONHOME", "wrong-home")
@@ -110,7 +108,7 @@ func TestDevelopmentConfigLookupAndLaunchCommand(t *testing.T) {
 	t.Setenv("LDOS_DESKTOP_RESOURCE_ROOT", "/stale/resources")
 	t.Setenv("LDOS_DESKTOP_DATA_ROOT", "/stale/data")
 	cmd := spec.command()
-	if !reflect.DeepEqual(cmd.Args, []string{executable, "--config", config, "--executors-dir", executors}) || cmd.Dir != backend {
+	if !reflect.DeepEqual(cmd.Args, []string{executable, "--config", config}) || cmd.Dir != backend {
 		t.Fatal(cmd.Args, cmd.Dir)
 	}
 	env := map[string]string{}
@@ -150,16 +148,15 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	}
 	resourceDir := filepath.Join(root, "resources")
 	backendRoot := filepath.Join(resourceDir, "backend")
-	for _, rel := range []string{"runtime/python/bin/python3.13", "bin/ldos-backend", "app/executors/ldos_gallery/worker_entry.py", "app/gallery-dl-codeberg/gallery_dl/__init__.py", "app/dedup_review_worker.py", "app/dedup_core.py", "release-manifest.json"} {
+	for _, rel := range []string{"runtime/python/bin/python3.13", "bin/ldos-backend", "app/dedup_review_worker.py", "app/dedup_core.py", "release-manifest.json"} {
 		fixtureFile(t, filepath.Join(backendRoot, rel), "", 0700)
 	}
 	spec, err := packagedSpec(resourceDir, paths, "mygo://localhost", noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	executors := filepath.Join(backendRoot, "app/executors")
-	if args := spec.command().Args; !reflect.DeepEqual(args, []string{spec.executable, "--config", spec.configPath, "--executors-dir", executors}) {
-		t.Fatalf("packaged launch with a legacy executor: %v", args)
+	if args := spec.command().Args; !reflect.DeepEqual(args, []string{spec.executable, "--config", spec.configPath}) {
+		t.Fatalf("packaged launch: %v", args)
 	}
 	configPath := filepath.Join(paths.config, "backend.json")
 	data, err := os.ReadFile(configPath)
@@ -172,6 +169,17 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	}
 	if config["database_path"] != filepath.Join(paths.data, "runtime/backend.sqlite3") {
 		t.Fatal(config["database_path"])
+	}
+	if got := config["gallery"]; !reflect.DeepEqual(got, map[string]any{
+		"cache_file": filepath.Join(paths.data, "credentials/managed/gallery-dl-cache.sqlite3"), "migrate_default_auth": false,
+	}) {
+		t.Fatal(got)
+	}
+	python := filepath.Join(backendRoot, "runtime/python/bin/python3.13")
+	for _, key := range []string{"dedup", "tagger"} {
+		if got := config[key].(map[string]any)["python_executable"]; got != python {
+			t.Errorf("%s Python = %v, want %s", key, got, python)
+		}
 	}
 	if got := config["server"].(map[string]any)["cors_origins"]; !reflect.DeepEqual(got, []any{"mygo://localhost"}) {
 		t.Fatal(got)

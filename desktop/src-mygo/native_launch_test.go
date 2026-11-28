@@ -74,7 +74,7 @@ func TestPackagedNativeProcessContract(t *testing.T) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
 	config := filepath.Join(paths.config, "backend.json")
-	original := fmt.Sprintf(`{"server":{"port":%d},"runtime_dir":"/stale/runtime","database_path":"/stale/database","gallery":{"python_executable":"/stale/python"}}`, port)
+	original := fmt.Sprintf(`{"server":{"port":%d},"runtime_dir":"/stale/runtime","database_path":"/stale/database","dedup":{"python_executable":"/stale/python"}}`, port)
 	fixtureFile(t, config, original, 0600)
 	snapshotPath := filepath.Join(root, "snapshot.json")
 	t.Setenv("LDOS_NATIVE_HELPER", "1")

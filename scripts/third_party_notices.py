@@ -320,6 +320,9 @@ def generate(
     licenses = tree / "licenses"
     shutil.rmtree(licenses / "go", ignore_errors=True)
     shutil.rmtree(licenses / "npm", ignore_errors=True)
+    protocol_notices = ("gallery-dl-attribution.txt", "gallery-dl-GPL-2.0.txt")
+    for name in protocol_notices:
+        shutil.copyfile(ROOT / "desktop" / "release" / name, licenses / name)
     components = [
         {
             "ecosystem": "build-provenance",
@@ -331,12 +334,12 @@ def generate(
             "license_files": [distribution["license_file"]],
         },
         {
-            "ecosystem": "python-source",
-            "name": "gallery-dl",
-            "version": distribution["gallery_version"],
+            "ecosystem": "source-attribution",
+            "name": "gallery-dl (Pixiv and X protocol references)",
+            "version": "1.32.21-dev",
             "license": "GPL-2.0-only",
-            "source": distribution["gallery_source"],
-            "license_files": ["licenses/gallery-dl-GPL-2.0.txt"],
+            "source": "https://codeberg.org/mikf/gallery-dl/src/commit/0d6394420d838a92bad8abd4314103a94a222029",
+            "license_files": [f"licenses/{name}" for name in protocol_notices],
         },
     ]
     components.extend(_runtime_components(tree, target, distribution))
