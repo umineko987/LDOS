@@ -74,16 +74,22 @@
   useOverlay(() => deleteOpen, { id: "dataset-delete" });
 </script>
 
-<header class="flex flex-col border-b border-line px-7 pt-4" data-testid="dataset-header">
-  <div class="flex min-h-control items-center gap-3">
-    <h1 class="truncate text-lg font-semibold tracking-[0.01em]">{dataset.name}</h1>
+<header class="flex flex-col border-b border-line bg-bg1/55 px-7 pt-3" data-testid="dataset-header">
+  <div class="flex min-h-control items-center gap-2.5">
+    <h1 class="truncate text-[17px] font-semibold tracking-[-0.01em] text-fg">{dataset.name}</h1>
     {#if dataset.detail}
       <span class="flex min-w-0 items-center gap-2 text-xs text-fg3">
-        {#if dataset.kind}<span data-testid="dataset-kind">{KIND_LABELS[dataset.kind]()}</span>{/if}
-        <span aria-hidden="true">·</span>
+        {#if dataset.kind}
+          <span
+            class="flex-none rounded-full border border-line2 bg-bg2 px-2 py-px text-2xs font-medium text-fg2"
+            data-testid="dataset-kind"
+          >
+            {KIND_LABELS[dataset.kind]()}
+          </span>
+        {/if}
         <button
           type="button"
-          class="truncate rounded-sm font-mono text-fg2 transition-colors hover:text-fg"
+          class="max-w-[220px] truncate rounded-md border border-line2/80 bg-bg2/70 px-2 py-0.5 font-mono text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
           title={m.dataset_trigger_edit()}
           data-testid="dataset-trigger"
           onclick={() => edit("trigger")}

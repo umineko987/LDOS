@@ -27,6 +27,9 @@
 
   const bars = $derived(outputBars(dataset.member_count, dataset.stage_outputs));
   const cover = $derived(dataset.cover_thumbnail_url ? api.resourceUrl(dataset.cover_thumbnail_url) : null);
+  const yieldPercent = $derived(
+    dataset.member_count > 0 ? Math.round((dataset.output_count / dataset.member_count) * 100) : null,
+  );
   const updated = $derived(
     new Intl.DateTimeFormat(i18n.current, { dateStyle: "medium" }).format(new Date(dataset.updated_at * 1000)),
   );
@@ -38,29 +41,58 @@
   data-testid="dataset-card"
   data-dataset={dataset.dataset_id}
   data-focused={focused || undefined}
-  class="grid grid-cols-[56px_minmax(0,1fr)_auto_120px] items-center gap-5 rounded-lg border border-line bg-bg1 px-4 py-3 transition-colors duration-(--t-color) hover:border-line2 data-focused:border-line3"
+  class="group grid h-full grid-cols-[76px_minmax(0,1fr)] items-stretch gap-4 rounded-lg border border-line bg-bg1 p-3.5 transition-[border-color,background-color] duration-(--t-color) hover:border-line3 hover:bg-bg2/60 data-focused:border-line3 data-focused:bg-bg2/70"
 >
-  <span class="flex h-[70px] w-14 items-center justify-center overflow-hidden rounded-md bg-bg2 text-fg3">
+  <span class="relative flex h-[102px] w-[76px] flex-none items-center justify-center overflow-hidden rounded-md border border-line2/70 bg-bg2 text-fg3">
     {#if cover}
-      <img crossorigin="anonymous" src={cover} alt="" loading="lazy" draggable="false" class="size-full object-cover" />
+      <img
+        crossorigin="anonymous"
+        src={cover}
+        alt=""
+        loading="lazy"
+        draggable="false"
+        class="size-full object-cover transition-transform duration-(--t-over) ease-ldos group-hover:scale-[1.03]"
+      />
     {:else}
-      <ImagesIcon class="size-4" />
+      <ImagesIcon class="size-5 text-fg3" />
     {/if}
   </span>
-  <span class="flex min-w-0 flex-col gap-1">
-    <span class="truncate text-sm font-medium text-fg">{dataset.name}</span>
-    <span class="flex min-w-0 items-center gap-1.5 text-2xs text-fg3">
-      <span>{KIND_LABELS[dataset.kind]()}</span>
-      {#if dataset.trigger_word}<span aria-hidden="true">·</span><span class="truncate font-mono text-fg2">{dataset.trigger_word}</span>{/if}
-      <span aria-hidden="true">·</span>
-      <span>{m.home_card_roots({ count: dataset.root_count })}</span>
-      <span aria-hidden="true">·</span>
-      <span>{m.home_card_updated({ date: updated })}</span>
+
+  <span class="flex min-w-0 flex-col justify-between gap-2.5">
+    <span class="flex min-w-0 flex-col gap-1.5">
+      <span class="flex min-w-0 items-center gap-2">
+        <span class="truncate text-[15px] leading-5 font-semibold text-fg">{dataset.name}</span>
+        <span class="flex-none rounded-full border border-line2 bg-bg2 px-2 py-px text-2xs font-medium text-fg2">
+          {KIND_LABELS[dataset.kind]()}
+        </span>
+        {#if dataset.trigger_word}
+          <span
+            class="max-w-[140px] truncate rounded-sm border border-gold/25 bg-gold-12/70 px-1.5 py-px font-mono text-2xs text-tag-character"
+            title={dataset.trigger_word}
+          >
+            {dataset.trigger_word}
+          </span>
+        {/if}
+      </span>
+      <span class="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-fg3">
+        <span>{m.home_card_roots({ count: dataset.root_count })}</span>
+        <span aria-hidden="true">·</span>
+        <span>{m.home_card_updated({ date: updated })}</span>
+        {#if yieldPercent !== null}
+          <span aria-hidden="true">·</span>
+          <span class="tabular-nums text-fg2">{m.dataset_yield({ percent: yieldPercent })}</span>
+        {/if}
+      </span>
     </span>
-  </span>
-  <FunnelChart {bars} />
-  <span class="flex flex-col items-end">
-    <span class="text-[15px] font-medium text-fg tabular-nums" data-testid="dataset-output">{dataset.output_count}</span>
-    <span class="text-2xs text-fg3">{m.home_card_output({ total: dataset.member_count })}</span>
+
+    <span class="flex items-end justify-between gap-4 border-t border-line/80 pt-2">
+      <FunnelChart {bars} height={30} />
+      <span class="flex flex-col items-end">
+        <span class="font-mono text-[18px] leading-5 font-semibold text-fg tabular-nums" data-testid="dataset-output">
+          {dataset.output_count}
+        </span>
+        <span class="text-2xs text-fg3 tabular-nums">{m.home_card_output({ total: dataset.member_count })}</span>
+      </span>
+    </span>
   </span>
 </a>

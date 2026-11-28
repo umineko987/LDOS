@@ -92,29 +92,43 @@
 <PageHeader title={m.nav_datasets()} subtitle={list.data ? m.home_count({ count: datasets.length }) : undefined}>
   {#snippet actions()}
     <Button variant="primary" onclick={() => (createOpen = true)} data-testid="dataset-create">
-      <PlusIcon />{m.home_create()} <Kbd class="ml-1 bg-gold-ink/10 text-gold-ink">N</Kbd>
+      <PlusIcon />{m.home_create()} <Kbd class="ml-1 border-gold-ink/20 bg-gold-ink/12 text-gold-ink shadow-none">N</Kbd>
     </Button>
   {/snippet}
 </PageHeader>
 
 <div class="min-h-0 flex-1 overflow-y-auto px-7 py-5" data-testid="dataset-list">
   {#if list.isPending}
-    <p class="text-sm text-fg3" role="status">{m.home_loading()}</p>
+    <div class="grid max-w-[1280px] grid-cols-1 gap-3 xl:grid-cols-2" role="status" aria-label={m.home_loading()}>
+      {#each [0, 1, 2, 3] as idx (idx)}
+        <div class="flex h-[126px] items-center gap-4 rounded-lg border border-line bg-bg1/70 p-3.5">
+          <div class="h-[98px] w-[74px] flex-none rounded-md bg-bg2"></div>
+          <div class="flex flex-1 flex-col gap-2.5">
+            <div class="h-4 w-40 rounded-sm bg-bg2"></div>
+            <div class="h-3 w-56 rounded-sm bg-bg2/80"></div>
+            <div class="mt-2 h-6 w-full rounded-sm bg-bg2/60"></div>
+          </div>
+        </div>
+      {/each}
+    </div>
   {:else if list.isError}
-    <div class="flex items-center gap-3 text-sm text-danger" role="alert">
-      {m.home_load_failed({ reason: apiErrorMessage(list.error) })}
+    <div class="flex max-w-[600px] items-center gap-3 rounded-lg border border-danger/30 bg-danger-12/50 px-4 py-3 text-sm text-danger" role="alert">
+      <span class="min-w-0 flex-1">{m.home_load_failed({ reason: apiErrorMessage(list.error) })}</span>
       <Button variant="outline" size="sm" onclick={() => list.refetch()}>{m.common_retry()}</Button>
     </div>
   {:else if datasets.length === 0}
-    <div class="flex max-w-[460px] flex-col items-start gap-3 pt-10" data-testid="dataset-empty">
-      <h2 class="text-base font-medium">{m.home_empty_title()}</h2>
-      <p class="text-sm text-fg2">{m.home_empty_hint()}</p>
-      <Button variant="outline" onclick={() => (createOpen = true)}><PlusIcon />{m.home_create()}</Button>
+    <div
+      class="flex max-w-[520px] flex-col items-start gap-3 rounded-lg border border-dashed border-line2 bg-bg1/55 p-6"
+      data-testid="dataset-empty"
+    >
+      <h2 class="text-base font-semibold text-fg">{m.home_empty_title()}</h2>
+      <p class="text-sm leading-relaxed text-fg2">{m.home_empty_hint()}</p>
+      <Button variant="primary" onclick={() => (createOpen = true)}><PlusIcon />{m.home_create()}</Button>
     </div>
   {:else}
-    <ul class="flex max-w-[1080px] flex-col gap-2" aria-label={m.nav_datasets()}>
+    <ul class="grid max-w-[1280px] grid-cols-1 gap-3 xl:grid-cols-2" aria-label={m.nav_datasets()}>
       {#each datasets as dataset, index (dataset.dataset_id)}
-        <li>
+        <li class="min-w-0">
           <DatasetCard {dataset} focused={focus === index} bind:ref={cards[index]} />
         </li>
       {/each}
