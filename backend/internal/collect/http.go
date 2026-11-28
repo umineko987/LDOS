@@ -72,7 +72,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("GET /api/v1/collect/media/{token}", func(w http.ResponseWriter, r *http.Request) {
-		data, mime, err := s.Media(r.Context(), r.PathValue("token"))
+		var timing mediaTiming
+		data, mime, err := s.media(r.Context(), r.PathValue("token"), &timing)
+		w.Header().Set("Server-Timing", timing.serverTiming())
 		if err != nil {
 			writeError(w, err)
 			return

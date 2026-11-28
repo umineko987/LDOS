@@ -106,6 +106,7 @@ type ExecuteOptions struct {
 	Policy                                        scheduler.Policy
 	Secure, AcquireErrorFatal, DirectPrevalidated bool
 	WaitIfBusy                                    bool
+	Preview                                       *proxypool.PreviewLeaseTiming
 	NodeTags, FallbackTags                        []string
 	Operation                                     func(context.Context, Attempt) (any, error)
 	Classify                                      func(error, Attempt) *Failure
@@ -150,6 +151,15 @@ func (t *Transport) ValidateDirect(ctx context.Context, target string) error {
 	}
 	return &Error{Code: "invalid_network_target", Message: redaction.Text(err.Error(), 500), Details: map[string]any{"attempts": 0, "proxy": ProxyMetadata("direct", nil)}}
 }
+
+type requiredProxyWaitKey struct{}
+
+// WithRequiredProxyWait lets related workbench lookups share a busy required
+// proxy by waiting for a slot, without falling back to a different route.
+func WithRequiredProxyWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requiredProxyWaitKey{}, true)
+}
+
 func (t *Transport) acquire(ctx context.Context, id, mode string, opts ExecuteOptions, tried []string, attempt int, lastProxy map[string]any) (*proxypool.Lease, error) {
 	if mode == "direct" {
 		return nil, nil
@@ -162,7 +172,10 @@ func (t *Transport) acquire(ctx context.Context, id, mode string, opts ExecuteOp
 	if opts.Policy.ProbeURL != nil {
 		probeURL = *opts.Policy.ProbeURL
 	}
-	request := proxypool.Request{Owner: id, NodeTags: tags, ExcludeIDs: tried, AllowedIDs: opts.Policy.AllowedProxyIDs, ProbeBeforeUse: opts.Policy.ProbeBeforeUse, ProbeURL: probeURL, WaitIfBusy: opts.WaitIfBusy}
+	request := proxypool.Request{Owner: id, NodeTags: tags, ExcludeIDs: tried, AllowedIDs: opts.Policy.AllowedProxyIDs, ProbeBeforeUse: opts.Policy.ProbeBeforeUse, ProbeURL: probeURL, WaitIfBusy: opts.WaitIfBusy, Preview: opts.Preview}
+	if mode == "required" && ctx.Value(requiredProxyWaitKey{}) == true {
+		request.WaitIfBusy = true
+	}
 	lease, err := t.Pool.Acquire(ctx, request)
 	if err == nil && lease == nil && opts.FallbackTags != nil {
 		request.NodeTags = opts.FallbackTags

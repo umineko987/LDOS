@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"ldos/backend/internal/discovery"
@@ -43,9 +44,11 @@ func TestPreviewCapacity(t *testing.T) {
 type previewTestPool struct {
 	endpoints []string
 	faults    []bool
+	preview   *proxypool.PreviewLeaseTiming
 }
 
 func (p *previewTestPool) Acquire(_ context.Context, req proxypool.Request) (*proxypool.Lease, error) {
+	p.preview = req.Preview
 	for _, endpoint := range p.endpoints {
 		if !slices.Contains(req.ExcludeIDs, endpoint) {
 			return &proxypool.Lease{Owner: req.Owner, NodeID: endpoint, Endpoint: endpoint}, nil
@@ -99,10 +102,40 @@ func TestPreviewProxyFailover(t *testing.T) {
 					return scheduler.Policy{ProxyMode: "required", RetryLimit: tc.retries}, nil
 				},
 			})
-			data, err := s.fetchHTTPMedia(t.Context(), "danbooru", tc.target)
+			var timing mediaTiming
+			data, err := s.fetchHTTPMedia(t.Context(), "danbooru", tc.target, &timing)
+			if pool.preview != &timing.lease || pool.preview.Site != "danbooru" {
+				t.Fatal("preview lease scope not propagated to the pool")
+			}
+			if timing.connect <= 0 || (tc.wantOK && timing.fetch <= 0) {
+				t.Fatalf("missing HTTP timing: %s", timing.serverTiming())
+			}
 			if (err == nil) != tc.wantOK || (tc.wantOK && string(data) != "preview") || !slices.Equal(pool.faults, tc.faults) {
 				t.Fatalf("data=%q err=%v lease faults=%v, want success=%t faults=%v", data, err, pool.faults, tc.wantOK, tc.faults)
 			}
 		})
+	}
+}
+
+func TestPreviewServerTiming(t *testing.T) {
+	s := New(Dependencies{FetchMedia: func(context.Context, string, string) ([]byte, error) {
+		return []byte("GIF89a"), nil
+	}})
+	path := s.signMedia("danbooru", "https://cdn.donmai.us/preview/private.jpg", nil)
+	mux := http.NewServeMux()
+	s.Register(mux)
+	for i := range 2 {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		header := response.Header().Get("Server-Timing")
+		want := []string{"media_slot;dur=", "lease;dur=", "probe;dur=", "ran=0 reused=0", "connect;dur=", "fetch;dur="}
+		if i == 1 {
+			want = []string{"media_cache;desc=hit", "media_slot;dur="}
+		}
+		for _, field := range want {
+			if response.Code != http.StatusOK || !strings.Contains(header, field) || strings.Contains(header, "private.jpg") {
+				t.Fatalf("status=%d timing=%q missing or unsafe field %q", response.Code, header, field)
+			}
+		}
 	}
 }

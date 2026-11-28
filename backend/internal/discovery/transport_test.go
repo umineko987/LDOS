@@ -183,6 +183,25 @@ func TestTransportProxyPreference(t *testing.T) {
 	}
 }
 
+func TestWorkbenchWaitsForRequiredProxySlot(t *testing.T) {
+	p := &transportPool{}
+	tr := nativeTransport(t, p, network.URLValidator{})
+	for _, tc := range []struct {
+		ctx  context.Context
+		mode string
+		wait bool
+	}{
+		{WithRequiredProxyWait(t.Context()), "required", true},
+		{WithRequiredProxyWait(t.Context()), "prefer", false},
+		{t.Context(), "required", false},
+	} {
+		_, err := tr.acquire(tc.ctx, "lookup", tc.mode, retryOptions(), nil, 1, nil)
+		if err != nil || p.requests[len(p.requests)-1].WaitIfBusy != tc.wait {
+			t.Fatalf("mode %s: want wait=%v, requests=%+v, err=%v", tc.mode, tc.wait, p.requests, err)
+		}
+	}
+}
+
 func TestDanbooruSearchWithoutRunningProxyPool(t *testing.T) {
 	for _, entry := range []string{"online", "browse"} {
 		t.Run(entry, func(t *testing.T) {
