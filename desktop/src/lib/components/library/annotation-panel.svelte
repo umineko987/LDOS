@@ -6,11 +6,12 @@
   import { useApi } from "#lib/api/context.ts";
   import { ApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
-  import { libraryAnnotationQuery, libraryKeys, saveAnnotation, type LibraryAnnotation } from "#lib/api/queries/library.ts";
+  import { libraryAnnotationQuery, libraryAssetQuery, libraryKeys, saveAnnotation, type LibraryAnnotation } from "#lib/api/queries/library.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import AssetProvenance from "./asset-provenance.svelte";
 
   // 查看器右侧的同名 TXT：读出来可以直接改，Ctrl+Enter 或「保存」写回（带版本检查，别处改过时提示并重读）。
   let { assetId }: { assetId: string } = $props();
@@ -19,6 +20,7 @@
   const client = useQueryClient();
 
   const annotation = createQuery(() => libraryAnnotationQuery(api, assetId));
+  const asset = createQuery(() => libraryAssetQuery(api, assetId));
   let draft = $state("");
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -103,3 +105,5 @@
     </div>
   {/if}
 </section>
+
+<AssetProvenance provenance={asset.data?.provenance} />

@@ -4,6 +4,7 @@ import { createApi } from "../client.ts";
 import { ApiError } from "../errors.ts";
 import {
   browseCollect,
+  countCollect,
   collectMediaUrl,
   createCollectSubmitTracker,
   resolveCollect,
@@ -70,6 +71,15 @@ describe("collect api queries", () => {
     const submitCall = fetchImpl.mock.calls[2][0];
     expect(submitCall.url).toBe(`${origin}/api/v1/datasets/ds%2F1/collect/submit`);
     expect(submitCall.headers.get("Idempotency-Key")).toBe("collect-key-1");
+  });
+
+  it("fetches a deferred Danbooru search count without rebrowsing", async () => {
+    const source = { id: "d", site: "danbooru", kind: "search", label: "tag", query: "tag", unit_kind: "post", default_mode: "all" };
+    const { api, fetchImpl } = mockApi(Response.json({ total: null }));
+    expect(await countCollect(api, "ds/1", { source })).toEqual({ total: null });
+    const request = fetchImpl.mock.calls[0][0];
+    expect(request.url).toBe(`${origin}/api/v1/datasets/ds%2F1/collect/count`);
+    expect(await request.json()).toEqual({ source });
   });
 
   it("propagates ApiError on failure", async () => {

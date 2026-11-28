@@ -73,6 +73,7 @@ export const libraryKeys = {
   searchAll: () => [...libraryKeys.all, "search"] as const,
   search: (params: SearchParams) => [...libraryKeys.searchAll(), searchKey(params)] as const,
   trash: () => [...libraryKeys.all, "trash"] as const,
+  asset: (assetId: string) => [...libraryKeys.all, "asset", assetId] as const,
   annotation: (assetId: string) => [...libraryKeys.all, "annotation", assetId] as const,
 };
 
@@ -281,6 +282,15 @@ export function renameAsset(api: Api, assetId: string, newStem: string): Promise
   return data(api.client.POST("/api/v1/gallery/assets/{asset_id}/rename", { ...assetPath(assetId), body: { new_stem: newStem } }));
 }
 
+export function libraryAssetQuery(api: Api, assetId: string) {
+  return queryOptions({
+    queryKey: libraryKeys.asset(assetId),
+    queryFn: async ({ signal }) => (await data(api.client.GET("/api/v1/gallery/assets/{asset_id}", {
+      params: { path: { asset_id: assetId }, query: { view: "desktop" } },
+      signal,
+    }))).asset,
+  });
+}
 export function libraryAnnotationQuery(api: Api, assetId: string) {
   return queryOptions({
     queryKey: libraryKeys.annotation(assetId),

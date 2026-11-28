@@ -8,6 +8,8 @@ export type CollectResolveRequest = Schemas["CollectResolveRequest"];
 export type CollectResolveResponse = Schemas["CollectResolveResponse"];
 export type CollectBrowseRequest = Schemas["CollectBrowseRequest"];
 export type CollectBrowseResponse = Schemas["CollectBrowseResponse"];
+export type CollectCountRequest = Schemas["CollectCountRequest"];
+export type CollectCountResponse = Schemas["CollectCountResponse"];
 export type CollectSubmitRequest = Schemas["CollectSubmitRequest"];
 export type CollectSubmitResponse = Schemas["CollectSubmitResponse"];
 export type CollectSiteStatus = Schemas["CollectSiteStatus"];
@@ -35,6 +37,21 @@ export function browseCollect(
 ): Promise<CollectBrowseResponse> {
   return data(
     api.client.POST("/api/v1/datasets/{dataset_id}/collect/browse", {
+      params: { path: { dataset_id: datasetId } },
+      body,
+      signal,
+    }),
+  );
+}
+
+export function countCollect(
+  api: Api,
+  datasetId: string,
+  body: CollectCountRequest,
+  signal?: AbortSignal,
+): Promise<CollectCountResponse> {
+  return data(
+    api.client.POST("/api/v1/datasets/{dataset_id}/collect/count", {
       params: { path: { dataset_id: datasetId } },
       body,
       signal,

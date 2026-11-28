@@ -1,9 +1,11 @@
+export type PreviewState = "waiting" | "loading" | "ready" | "failed";
 type Card = {
   img: HTMLImageElement;
   url: string;
   index: number;
   visible: boolean;
-  state: "waiting" | "loading" | "done";
+  state: PreviewState;
+  onState: (state: PreviewState) => void;
 };
 
 /** Leave src unset until admitted: native lazy loading alone can start dozens of requests. */
@@ -18,7 +20,7 @@ export class PreviewQueue {
     this.schedule();
   }
 
-  image(url: string, index: number) {
+  image(url: string, index: number, onState: (state: PreviewState) => void) {
     return (img: HTMLImageElement) => {
       this.observer ??= new IntersectionObserver((entries) => {
         for (const entry of entries) {
@@ -27,11 +29,14 @@ export class PreviewQueue {
         }
         this.schedule();
       });
-      const card: Card = { img, url, index, visible: false, state: "waiting" };
+      const card: Card = { img, url, index, onState, visible: false, state: "waiting" };
       this.cards.set(img, card);
       this.observer.observe(img);
-      const finish = () => {
-        card.state = "done";
+      onState("waiting");
+      const finish = (event: Event) => {
+        if (card.state !== "loading") return;
+        card.state = event.type === "load" ? "ready" : "failed";
+        onState(card.state);
         this.schedule();
       };
       img.addEventListener("load", finish);
@@ -69,6 +74,7 @@ export class PreviewQueue {
           if (card.state !== "waiting" || card.visible !== visible) continue;
           if (!visible && (card.index <= lastVisible || card.index > lastVisible + this.limit)) continue;
           card.state = "loading";
+          card.onState("loading");
           card.img.src = card.url;
           if (--free === 0) return;
         }
