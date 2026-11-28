@@ -72,6 +72,8 @@ func (s *Service) scanLocked(ctx context.Context, sourceID string) (Row, error) 
 }
 
 func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate func(context.Context) error) (Row, error) {
+	// A crawl finishing during the walk may have added files we did not see.
+	snapshotAt := now()
 	source, e := s.Source(ctx, sourceID)
 	if e != nil {
 		return nil, e
@@ -219,7 +221,7 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 			return nil, e
 		}
 	}
-	e = s.commitScan(ctx, source, sorted, assets, stats)
+	e = s.commitScan(ctx, source, sorted, assets, stats, snapshotAt)
 	if e != nil {
 		return nil, e
 	}
@@ -233,7 +235,7 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 	stats["directory_count"] = len(sorted)
 	return stats, nil
 }
-func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, assets []Row, stats Row) error {
+func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, assets []Row, stats Row, snapshotAt float64) error {
 	sid := str(source, "source_id")
 	at := now()
 	return s.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
@@ -369,7 +371,7 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 		if truth(current, "dedup_required") && contentChanged && num(current, "dedup_applied_version") > 0 {
 			state = "stale"
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE gallery_sources SET availability='available',indexed_version=?,content_version=content_version+?,annotation_version=annotation_version+?,dedup_state=?,last_scanned_at=?,updated_at=? WHERE id=?`, indexed, contentChanged, annotationChanged, state, at, at, sid)
+		_, e = tx.ExecContext(ctx, `UPDATE gallery_sources SET availability='available',indexed_version=?,content_version=content_version+?,annotation_version=annotation_version+?,dedup_state=?,last_scanned_at=?,updated_at=? WHERE id=?`, indexed, contentChanged, annotationChanged, state, snapshotAt, at, sid)
 		if e != nil {
 			return e
 		}
@@ -389,7 +391,26 @@ func (s *Service) StartScan(ctx context.Context, sourceID string) (Row, error) {
 	return scan, err
 }
 
+func (s *Service) ensureBatchScan(ctx context.Context, sourceID string, finished float64) error {
+	for {
+		_, op, err := s.startScanAfter(ctx, sourceID, nil, &finished)
+		if err == nil || errorCode(err) != "scan_in_progress" {
+			return err
+		}
+		// This scan predates the latest batch completion. Queue behind it
+		// rather than treating a potentially stale result as covering the retry.
+		select {
+		case <-op.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
 func (s *Service) startScan(ctx context.Context, sourceID string, validate func(context.Context) error) (Row, *scanOperation, error) {
+	return s.startScanAfter(ctx, sourceID, validate, nil)
+}
+
+func (s *Service) startScanAfter(ctx context.Context, sourceID string, validate func(context.Context) error, since *float64) (Row, *scanOperation, error) {
 	source, e := s.Source(ctx, sourceID)
 	if e != nil {
 		return nil, nil, e
@@ -399,12 +420,26 @@ func (s *Service) startScan(ctx context.Context, sourceID string, validate func(
 		s.mu.Unlock()
 		return nil, nil, failure("service_stopping", 503)
 	}
-	if op := s.scans[sourceID]; op != nil && str(op.row, "state") == "running" {
+	op := s.scans[sourceID]
+	if since != nil {
+		last, indexed := source["last_scanned_at"].(float64)
+		if indexed && last >= *since {
+			s.mu.Unlock()
+			return nil, nil, nil
+		}
+		// The database read may have raced with a just-completed scan.
+		if op != nil && op.row["started_at"].(float64) >= *since &&
+			(str(op.row, "state") == "running" || str(op.row, "state") == "succeeded" && !truth(op.row["stats"].(Row), "offline")) {
+			s.mu.Unlock()
+			return nil, op, nil
+		}
+	}
+	if op != nil && str(op.row, "state") == "running" {
 		s.mu.Unlock()
 		return nil, op, failure("scan_in_progress", 409)
 	}
 	row := Row{"operation_id": id(), "source_id": sourceID, "state": "running", "started_at": now(), "finished_at": nil, "error_code": "", "stats": nil}
-	op := &scanOperation{row: row, done: make(chan struct{})}
+	op = &scanOperation{row: row, done: make(chan struct{})}
 	s.scans[sourceID] = op
 	s.wg.Add(1)
 	s.mu.Unlock()

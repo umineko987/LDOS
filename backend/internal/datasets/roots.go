@@ -466,6 +466,15 @@ func (s *Service) ListCrawls(ctx context.Context, id string) ([]Record, error) {
 	}
 	return s.deps.Store.QueryRows(ctx, crawlSelect+" WHERE c.dataset_id=? ORDER BY c.created_at DESC,c.batch_id", id)
 }
+
+type crawlDatasetKey struct{}
+
+// CrawlDatasetID is set only while the dataset service creates an attached
+// crawl, so its batch and dataset link can commit before planning starts.
+func CrawlDatasetID(ctx context.Context) string {
+	id, _ := ctx.Value(crawlDatasetKey{}).(string)
+	return id
+}
 func (s *Service) StartCrawl(ctx context.Context, id string, request json.RawMessage, key string) (Record, error) {
 	if e := s.Require(ctx, id); e != nil {
 		return nil, e
@@ -473,7 +482,7 @@ func (s *Service) StartCrawl(ctx context.Context, id string, request json.RawMes
 	if s.deps.Crawls == nil {
 		return nil, failure(503, "crawl_service_unavailable", "采集服务尚未连接")
 	}
-	batch, e := s.deps.Crawls.StartCrawl(ctx, request, key)
+	batch, e := s.deps.Crawls.StartCrawl(context.WithValue(ctx, crawlDatasetKey{}, id), request, key)
 	if e != nil {
 		return nil, e
 	}
@@ -494,7 +503,7 @@ func (s *Service) RegisterCrawl(ctx context.Context, id, batch string) (Record, 
 	return s.deps.Store.QueryRow(ctx, crawlSelect+" WHERE c.dataset_id=? AND c.batch_id=?", id, batch)
 }
 func (s *Service) OnBatchFinished(ctx context.Context, batch string) error {
-	rows, e := s.deps.Store.QueryRows(ctx, crawlSelect+" WHERE c.state='pending' AND c.batch_id=? ORDER BY c.created_at", batch)
+	rows, e := s.deps.Store.QueryRows(ctx, crawlSelect+" WHERE c.state IN ('pending','failed') AND c.batch_id=? ORDER BY c.created_at", batch)
 	if e != nil {
 		return e
 	}
@@ -525,6 +534,16 @@ func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 	case "succeeded", "completed_with_errors", "cancelled":
 	default:
 		return false, nil
+	}
+	if str(b["status"]) == "succeeded" && num(b["task_count"]) == 0 {
+		row, err := s.deps.Store.QueryRow(ctx, "SELECT 1 FROM crawl_addresses WHERE batch_id=? AND pre_dedup_skipped_count>0 LIMIT 1", batch)
+		if err != nil {
+			return false, err
+		}
+		if row != nil {
+			// All requested images already existed; there is no output root to attach.
+			return true, mark("attached", "", "")
+		}
 	}
 	src, e := s.deps.Store.QueryRow(ctx, "SELECT id FROM gallery_sources WHERE batch_id=?", batch)
 	if e != nil {
