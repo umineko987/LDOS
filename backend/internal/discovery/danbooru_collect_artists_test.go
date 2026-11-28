@@ -3,36 +3,20 @@ package discovery
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"ldos/backend/internal/gallery"
 )
 
-// The real auth/proxy/APIJSON path runs; only the network response and offline
-// credential resolver are fixtures. Neither may receive an external profile target.
+// Use native credentials and the ordinary proxy/APIJSON path with a stubbed network response.
 func danCollectFixture(t *testing.T, resource string, reply func(url.Values) HTTPResult) (*DanbooruAdapter, Request) {
 	t.Helper()
 	a, _, _ := danTestAdapter()
 	r := danTestRequest()
-	r.ProxyMode, r.CredentialsRef = "required", "fixture-account"
-	resolutions := 0
-	a.Transport.Gallery = danAuthTestCapturer{resolve: func(_ context.Context, req gallery.Request) (http.Header, error) {
-		resolutions++
-		if !strings.HasPrefix(req.URL, danBaseURL+"/artists?") || req.CredentialsRef != r.CredentialsRef {
-			t.Fatalf("wrong auth target or account: %s", req.URL)
-		}
-		return http.Header{"Authorization": {"fixture-token"}}, nil
-	}}
-	t.Cleanup(func() {
-		if resolutions != 1 {
-			t.Errorf("auth resolutions = %d, want 1 per operation", resolutions)
-		}
-	})
+	r.ProxyMode = "required"
+	r.ConfigFile = writeDanAuthConfig(t, `{"extractor":{"danbooru":{"artist-search":{"headers":{"Authorization":"fixture-token"}}}}}`)
 	a.Transport.HTTPRequest = func(ctx context.Context, method, target string, params url.Values, _ any, proxy string, _ time.Duration) (HTTPResult, error) {
 		if method != "GET" || target != danBaseURL+resource || proxy == "" || params.Get("limit") != "100" || danbooruRequestHeaders(ctx).Get("Authorization") != "fixture-token" || strings.Contains(params.Encode(), "fixture-token") {
 			t.Fatalf("wrong API request: %s %s", method, target)

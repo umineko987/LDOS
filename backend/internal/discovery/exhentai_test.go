@@ -78,7 +78,7 @@ func ehTestRows(body any) HTTPResult {
 }
 func TestExhentaiDelegation(t *testing.T) {
 	keyword := "foo bar"
-	original := Request{Keyword: &keyword, Limit: 20, CredentialsRef: "cred", CookiesFile: "cookie", ConfigFile: "config", ExtraArgs: []string{"--verbose"}, TimeoutSeconds: 30, Policy: scheduler.Policy{ProxyMode: "direct", HTTPTimeout: 60, GalleryRetries: 2}}
+	original := Request{Keyword: &keyword, Limit: 20, CredentialsRef: "cred", CookiesFile: "cookie", ConfigFile: "config", ExtraArgs: []string{"--verbose"}, TimeoutSeconds: 30, Policy: scheduler.Policy{ProxyMode: "direct", HTTPTimeout: 60}}
 	var captured Request
 	adapter := ExhentaiAdapter{GalleryDiscover: func(_ context.Context, r Request) (map[string]any, error) {
 		captured = r
@@ -90,7 +90,7 @@ func TestExhentaiDelegation(t *testing.T) {
 	if captured.URL != "https://e-hentai.org/?f_search=foo+bar" || captured.Site != "exhentai" || captured.RangeKind != "child" {
 		t.Fatalf("search: %+v", captured)
 	}
-	if captured.Policy.HTTPTimeout != 10 || captured.Policy.GalleryRetries != 0 || original.Policy.HTTPTimeout != 60 || original.Policy.GalleryRetries != 2 {
+	if captured.Policy.HTTPTimeout != 10 || original.Policy.HTTPTimeout != 60 {
 		t.Fatalf("search must bound each attempt without changing the download policy: %+v", captured.Policy)
 	}
 	if captured.CredentialsRef != original.CredentialsRef || captured.CookiesFile != original.CookiesFile || captured.ConfigFile != original.ConfigFile || !reflect.DeepEqual(captured.ExtraArgs, original.ExtraArgs) || captured.Keyword != original.Keyword {

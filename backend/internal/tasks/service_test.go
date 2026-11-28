@@ -240,12 +240,17 @@ func TestEnqueueExplicitCredentialsOverrideManagedPerField(t *testing.T) {
 }
 
 func TestEnqueueBoundaryFailuresDoNotPersist(t *testing.T) {
-	for _, name := range []string{"site conflict", "forbidden args", "output traversal", "credential escape"} {
+	for _, name := range []string{"unsupported URL", "site conflict", "forbidden args", "output traversal", "credential escape"} {
 		t.Run(name, func(t *testing.T) {
 			service, db, fake := newTaskTestService(t)
 			body := Create{URL: "https://gallery.example/item"}
 			var message string
 			switch name {
+			case "unsupported URL":
+				service.deps.Resolve = func(context.Context, string) (SiteInfo, error) { return SiteInfo{Site: "unknown"}, nil }
+				site := "pixiv"
+				body.Site = &site
+				message = "不支持该站点或链接类型"
 			case "site conflict":
 				site := "pixiv"
 				body.Site = &site

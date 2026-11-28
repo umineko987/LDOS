@@ -22,7 +22,7 @@ func TestGalleryRunnerNativeProxyFailureHasNoProcess(t *testing.T) {
 	}))
 	defer proxy.Close()
 	root := t.TempDir()
-	runner, err := gallery.NewNative(gallery.Settings{CacheFile: filepath.Join(root, "cache.sqlite"), PythonExecutable: "/missing/python"}, "")
+	runner, err := gallery.NewNative(gallery.Settings{CacheFile: filepath.Join(root, "cache.sqlite")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +35,8 @@ func TestGalleryRunnerNativeProxyFailureHasNoProcess(t *testing.T) {
 		return nil
 	}}
 	got, err := adapter.Run(context.Background(), "task", RunRequest{
-		URL: "twitter:https://pbs.twimg.com/media/example?format=jpg", Site: "twitter", OutputDir: root, ProxyURL: proxy.URL,
+		URL: "https://pbs.twimg.com/media/example?format=jpg", Site: "twitter", OutputDir: root, ProxyURL: proxy.URL,
 		Policy:     Policy{HTTPTimeout: 1, TaskTimeout: 2},
-		OnStarted:  func(int, string) error { t.Error("native download reported a child process"); return nil },
 		OnArtifact: func(string) error { t.Error("failed download reported an image"); return nil },
 	})
 	if err != nil || got.ExitCode != nil || got.Decision == nil || got.Decision.ErrorClass != "proxy_failure" || !got.Decision.Retryable || !got.Decision.ProxyFault || checks != 1 {
@@ -51,7 +50,7 @@ func TestGalleryRunnerNativeTaskDeadline(t *testing.T) {
 	}))
 	defer proxy.Close()
 	root := t.TempDir()
-	runner, err := gallery.NewNative(gallery.Settings{CacheFile: filepath.Join(root, "cache.sqlite")}, "")
+	runner, err := gallery.NewNative(gallery.Settings{CacheFile: filepath.Join(root, "cache.sqlite")})
 	if err != nil {
 		t.Fatal(err)
 	}

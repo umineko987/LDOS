@@ -4,10 +4,9 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 )
 
 func TestRequestItemLimitExcludedIDsAnd2000Addresses(t *testing.T) {
@@ -54,11 +53,7 @@ func TestRequestItemLimitExcludedIDsAnd2000Addresses(t *testing.T) {
 func TestPlanAddressItemLimitAndExcludedIDs(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(_ context.Context, req gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return gallery.CaptureResult{
-			Stdout: `[[2,{"id":101,"page_count":1}],[2,{"id":102,"page_count":1}],[2,{"id":103,"page_count":1}],[2,{"id":104,"page_count":1}]]`,
-		}, nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(101, 1), pixivWork(102, 1), pixivWork(103, 1), pixivWork(104, 1))
 
 	req, err := DecodeRequest([]byte(`{
 		"sources":[{
@@ -93,9 +88,7 @@ func TestPlanAddressItemLimitAndExcludedIDs(t *testing.T) {
 func TestPlanAddressAllExcludedCompletesWithoutError(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(_ context.Context, req gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return gallery.CaptureResult{Stdout: `[[2,{"id":101,"page_count":1}]]`}, nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(101, 1))
 	req, err := DecodeRequest([]byte(`{
 		"sources":[{
 			"site":"pixiv",
@@ -114,17 +107,19 @@ func TestPlanAddressAllExcludedCompletesWithoutError(t *testing.T) {
 	}
 }
 
-func TestPlanAddressCrossBatchDatasetSourceKeyDedup(t *testing.T) {
+func TestWorkLevelEvidenceDoesNotSkipPixivPages(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
 
 	// Prepare dataset and historical attached batch with succeeded pixiv:101 source key.
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(_ context.Context, req gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		if strings.Contains(req.URL, "danbooru") {
-			return gallery.CaptureResult{Stdout: `[[2,{"id":5001,"source":"https://www.pixiv.net/artworks/101","file_url":"https://cdn.donmai.us/original/a.png"}]]`}, nil
+	s.deps.Discovery.Transport.Native.Walk = func(ctx context.Context, c *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+		if in.Site == "danbooru" {
+			item := imagePost(5001, in.URL, "https://cdn.donmai.us/original/a.png")
+			item.Meta = map[string]any{"source": "https://www.pixiv.net/artworks/101"}
+			return yield(item)
 		}
-		return gallery.CaptureResult{Stdout: `[[2,{"id":101,"page_count":1}],[2,{"id":102,"page_count":1}]]`}, nil
-	})
+		return walkItems(pixivWork(101, 1), pixivWork(102, 1))(ctx, c, in, yield)
+	}
 
 	hist := createBatch(t, s, Request{
 		Concurrency: 1,
@@ -145,7 +140,7 @@ func TestPlanAddressCrossBatchDatasetSourceKeyDedup(t *testing.T) {
 	good(t, s.exec(ctx, `INSERT INTO dataset_crawls(dataset_id,batch_id,state,root_id,created_at,updated_at) VALUES(?,?,'attached',?,1,1)`, dsID, histID, rootID))
 	good(t, s.exec(ctx, `INSERT INTO dataset_roots(id,dataset_id,source_id,directory_id,relative_path,origin,created_at) VALUES(?,?,?,'dir-hist','','crawl',1)`, rootID, dsID, srcID))
 
-	// Create a new batch linked to the same dataset; pixiv:101 should be skipped.
+	// A related work URL on Danbooru is not proof that a Pixiv image is already present.
 	cur := createBatch(t, s, batchRequest("https://www.pixiv.net/users/17/artworks"))
 	curID := str(cur["id"])
 	good(t, s.exec(ctx, `INSERT INTO dataset_crawls(dataset_id,batch_id,state,created_at,updated_at) VALUES(?,?,'pending',1,1)`, dsID, curID))
@@ -153,20 +148,8 @@ func TestPlanAddressCrossBatchDatasetSourceKeyDedup(t *testing.T) {
 
 	rows, err := s.ListTasks(ctx, curID, "", 10, 0)
 	good(t, err)
-	if len(rows) != 1 || rows[0]["url"] != "https://www.pixiv.net/artworks/102" {
-		t.Fatalf("expected only artwork 102 after cross-batch dedup, got %+v", rows)
+	if len(rows) != 2 || rows[0]["url"] != "https://www.pixiv.net/artworks/101" || rows[1]["url"] != "https://www.pixiv.net/artworks/102" {
+		t.Fatalf("work-level evidence suppressed a Pixiv page: %+v", rows)
 	}
 
-	// Removing dataset_root stops skipping pixiv:101 for subsequent batches.
-	good(t, s.exec(ctx, `DELETE FROM dataset_roots WHERE id=?`, rootID))
-	cur2 := createBatch(t, s, batchRequest("https://www.pixiv.net/users/18/artworks"))
-	cur2ID := str(cur2["id"])
-	good(t, s.exec(ctx, `INSERT INTO dataset_crawls(dataset_id,batch_id,state,created_at,updated_at) VALUES(?,?,'pending',1,1)`, dsID, cur2ID))
-	good(t, s.RunOnce(ctx))
-
-	rows2, err := s.ListTasks(ctx, cur2ID, "", 10, 0)
-	good(t, err)
-	if len(rows2) != 2 {
-		t.Fatalf("expected both artworks after root removal, got %+v", rows2)
-	}
 }

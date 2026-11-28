@@ -38,7 +38,7 @@ func containsAny(text string, markers []string) bool {
 // Classify preserves gallery-dl's bitwise exit codes and textual fallbacks.
 func Classify(exitCode *int, output string, cancelled, timedOut bool) Decision {
 	lower := strings.ToLower(output)
-	message := "gallery-dl 任务失败"
+	message := "下载任务失败"
 	if trimmed := strings.TrimSpace(output); trimmed != "" {
 		lines := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '\n' || r == '\r' })
 		message = redaction.Text(lines[len(lines)-1], 1000)

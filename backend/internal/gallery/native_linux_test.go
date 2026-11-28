@@ -6,18 +6,19 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestNativeResolveRoutesAndOrderedBatch(t *testing.T) {
-	r, err := NewNative(Settings{CacheFile: filepath.Join(t.TempDir(), "cache.sqlite"), PythonExecutable: "/missing/python"}, "/missing/executors")
-	if err != nil || !r.NativeChannels() {
+	r, err := NewNative(Settings{CacheFile: filepath.Join(t.TempDir(), "cache.sqlite")})
+	if err != nil {
 		t.Fatalf("new native runner: %v", err)
 	}
 	cases := []struct{ url, site, sub string }{
 		{"https://danbooru.donmai.us/posts/42", "danbooru", "post"},
 		{"https://example.com/image", "unknown", ""},
-		{"x:https://x.com/user/status/42/photo/1", "twitter", "tweet"},
-		{"exhentai:r:https://e-hentai.org/g/42/0123456789/", "exhentai", "gallery"},
+		{"https://x.com/user/status/42/photo/1", "twitter", "tweet"},
+		{"https://e-hentai.org/g/42/0123456789/", "exhentai", "gallery"},
 		{"https://exhentai.org/s/0123456789/42-7", "exhentai", "image"},
 		{"https://www.pixiv.net/en/users/42/artworks/", "pixiv", "artworks"},
 		{"https://pawchive.st/patreon/user/42/post/7", "pawchive", "post"},
@@ -54,42 +55,36 @@ func TestNativeResolveRoutesAndOrderedBatch(t *testing.T) {
 			t.Errorf("%s: single = %+v, batch = %+v, err = %v", tc.url, got, rows[i], err)
 		}
 	}
-	for _, raw := range []string{"twitter:https://example.com/abc", "pixiv:https://x.com/user/status/42", "generic:https://x.com/user/status/42", "https://name@x.com/user/status/42"} {
+	for _, raw := range []string{"twitter:https://example.com/abc", "exhentai:r:https://e-hentai.org/g/42/0123456789/", "ftp://x.com/user/status/42", "https://name@x.com/user/status/42"} {
 		if _, err := r.Resolve(ctx, raw); !errors.Is(err, ErrUnsupportedNativeURL) {
 			t.Errorf("%s was not rejected: %v", raw, err)
 		}
 	}
-	if _, err := r.ResolveBatch(ctx, []string{urls[0], "pixiv:https://x.com/user/status/42"}); !errors.Is(err, ErrUnsupportedNativeURL) {
-		t.Fatalf("mismatched batch: %v", err)
+	if _, err := r.ResolveBatch(ctx, []string{urls[0], "ftp://x.com/user/status/42"}); !errors.Is(err, ErrUnsupportedNativeURL) {
+		t.Fatalf("invalid batch: %v", err)
 	}
 }
 
-func TestNativeNeverFallsBackAndKeepsLegacyBatchOrder(t *testing.T) {
-	legacy, req := newTestRunner(t)
-	r, err := NewNative(legacy.settings, legacy.executorsRoot)
+func TestNativeRunRejectsUnsupportedURL(t *testing.T) {
+	root := t.TempDir()
+	r, err := NewNative(Settings{CacheFile: filepath.Join(root, "cache")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	urls := []string{"https://example.com/one", "https://x.com/user/status/42", "https://example.com/two", "https://x.com/search"}
-	rows, err := r.ResolveBatch(ctx, urls)
-	if err != nil || len(rows) != 4 || rows[0].Site != urls[0] || rows[1].Subcategory != "tweet" || rows[2].Site != urls[2] || rows[3].Site != "twitter" || rows[3].Supported {
-		t.Fatalf("mixed batch: %+v, %v", rows, err)
-	}
-	req.OnStarted = func(int, string) error { t.Error("started a legacy worker"); return nil }
-	for _, site := range []string{"", "generic", "unknown", "pixiv"} {
-		req.URL, req.Site = urls[1], site
-		got, err := r.Run(ctx, RunRequest{Request: req})
-		if !errors.Is(err, ErrUnsupportedNativeURL) || got.PID != 0 {
-			t.Errorf("site %q: %+v, %v", site, got, err)
+	for _, tc := range []struct{ site, url string }{
+		{"", "https://x.com/user/status/42"},
+		{"generic", "https://example.com/file"},
+		{"twitter", "https://example.com/file"},
+		{"pixiv", "https://x.com/user/status/42"},
+		{"twitter", "https://x.com/search"},
+	} {
+		res, err := r.Run(t.Context(), RunRequest{Request: Request{ID: "unsupported", Site: tc.site, URL: tc.url, OutputDir: root}, ValidateURL: func(context.Context, string) error {
+			t.Fatal("unsupported URL reached network validation")
+			return nil
+		}})
+		if !errors.Is(err, ErrUnsupportedNativeURL) || res.PID != 0 {
+			t.Errorf("%+v: %+v, %v", tc, res, err)
 		}
-	}
-	req.URL, req.Site = urls[3], "twitter"
-	if _, err := r.Run(ctx, RunRequest{Request: req}); !errors.Is(err, ErrUnsupportedNativeURL) {
-		t.Fatalf("unsupported native route fell back: %v", err)
-	}
-	if _, err := r.Capture(ctx, CaptureRequest{Request: req}); !errors.Is(err, ErrUnsupportedNativeURL) {
-		t.Fatalf("native route reached legacy capture: %v", err)
 	}
 }
 
@@ -99,7 +94,7 @@ func TestNativeOutputDirectoryBoundary(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewNative(Settings{CacheFile: filepath.Join(base, "cache"), OutputRoots: []string{root}}, "")
+	r, err := NewNative(Settings{CacheFile: filepath.Join(base, "cache"), OutputRoots: []string{root}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +102,45 @@ func TestNativeOutputDirectoryBoundary(t *testing.T) {
 		res, err := r.Run(context.Background(), RunRequest{Request: Request{ID: "native", Site: "twitter", URL: "https://x.com/user/status/42", OutputDir: path}})
 		if !errors.Is(err, ErrNativeConfiguration) || res.PID != 0 {
 			t.Errorf("output %q = %+v %v", path, res, err)
+		}
+	}
+}
+
+func TestCancelAndStopAllDrainNativeDownloads(t *testing.T) {
+	root := t.TempDir()
+	r, err := NewNative(Settings{CacheFile: filepath.Join(root, "cache")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stopAll := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		started, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			_, err := r.Run(ctx, RunRequest{
+				Request: Request{ID: "active", Site: "twitter", URL: "https://pbs.twimg.com/media/fixture?format=jpg", OutputDir: root, HTTPTimeout: time.Second},
+				ValidateURL: func(ctx context.Context, _ string) error {
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			})
+			done <- err
+		}()
+		select {
+		case <-started:
+		case <-ctx.Done():
+			cancel()
+			t.Fatal("native download never reached validation")
+		}
+		if stopAll {
+			r.StopAll()
+		} else if !r.Cancel("active") {
+			t.Error("active download was not found")
+		}
+		err := <-done
+		cancel()
+		if !errors.Is(err, context.Canceled) || r.ActiveCount() != 0 {
+			t.Fatalf("stopAll=%v: err=%v active=%d", stopAll, err, r.ActiveCount())
 		}
 	}
 }

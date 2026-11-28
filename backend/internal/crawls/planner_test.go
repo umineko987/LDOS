@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"ldos/backend/internal/discovery"
-	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/proxypool"
 )
 
@@ -69,7 +69,7 @@ func TestPlanMediaContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestTwitterMediaBypassesManagedCookies(t *testing.T) {
+func TestTwitterWorkRetainsManagedCookies(t *testing.T) {
 	s, _, _ := fixture(t)
 	root := s.deps.Settings.ProjectDir
 	cookie := filepath.Join(root, "cookies.txt")
@@ -81,12 +81,12 @@ func TestTwitterMediaBypassesManagedCookies(t *testing.T) {
 		credentialCalls.Add(1)
 		return Credentials{Reference: "managed-twitter", CookiesFile: cookie, ConfigFile: config}, nil
 	}
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(_ context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		if r.CookiesFile != cookie || r.ConfigFile != config {
+	s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+		if in.CookiesFile != cookie || in.ConfigFile != config {
 			t.Fatal("discovery lost credentials")
 		}
-		return gallery.CaptureResult{Stdout: `[[2,{"tweet_id":42,"count":1,"author":{"name":"artist"}}],[3,"https://pbs.twimg.com/media/a.jpg",{"tweet_id":42,"num":1}]]`}, nil
-	})
+		return yield(imagePost(42, "https://x.com/artist/status/42", "https://pbs.twimg.com/media/a.jpg"))
+	}
 	r := batchRequest("https://x.com/artist/media")
 	r.Sources[0].Site = "twitter"
 	b := createBatch(t, s, r)
@@ -97,11 +97,11 @@ func TestTwitterMediaBypassesManagedCookies(t *testing.T) {
 		t.Fatal(rows)
 	}
 	task := rows[0]
-	if task["cookies_file"] != nil || task["config_file"] != config || task["credentials_ref"] != "managed-twitter" || credentialCalls.Load() != 1 {
+	if task["cookies_file"] != cookie || task["config_file"] != config || task["credentials_ref"] != "managed-twitter" || credentialCalls.Load() != 2 {
 		t.Fatal(task, credentialCalls.Load())
 	}
 }
-func TestDanbooruSuccessPreDeduplicatesLaterSources(t *testing.T) {
+func TestDanbooruSourceURLDoesNotSuppressPixivPages(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
 	httpCalls := 0
@@ -112,12 +112,7 @@ func TestDanbooruSuccessPreDeduplicatesLaterSources(t *testing.T) {
 		}
 		return discovery.HTTPResult{StatusCode: 200, Payload: []any{map[string]any{"id": 1, "source": "https://www.pixiv.net/artworks/101", "file_url": "https://cdn.donmai.us/a.jpg"}}}, nil
 	}
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(_ context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		if r.Site != "pixiv" {
-			t.Fatal("unexpected gallery fallback", r.Site)
-		}
-		return capturePixiv(101, 2), nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(101, 2))
 	r := batchRequest("https://www.pixiv.net/users/17")
 	r.Sources = append([]Source{{Site: "danbooru", Addresses: []Address{{URL: "https://danbooru.donmai.us/posts?tags=artist"}}}}, r.Sources...)
 	b := createBatch(t, s, r)
@@ -128,11 +123,11 @@ func TestDanbooruSuccessPreDeduplicatesLaterSources(t *testing.T) {
 	good(t, s.RunOnce(ctx))
 	b, err := s.Get(ctx, id)
 	good(t, err)
-	if b["status"] != "succeeded" || integer(b["pre_dedup_skipped_count"]) != 2 || integer(b["task_count"]) != 1 || httpCalls != 1 {
+	if integer(b["pre_dedup_skipped_count"]) != 0 || integer(b["task_count"]) != 3 || httpCalls != 1 {
 		t.Fatal(b, httpCalls)
 	}
 	a := batchAddresses(b)
-	if a[1]["status"] != "succeeded" || integer(a[1]["planned_task_count"]) != 0 {
+	if integer(a[1]["planned_task_count"]) != 2 {
 		t.Fatal(a)
 	}
 }

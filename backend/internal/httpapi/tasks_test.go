@@ -70,7 +70,7 @@ func TestTaskHTTPLifecycle(t *testing.T) {
 		Control: control,
 		Resolve: func(context.Context, string) (tasks.SiteInfo, error) {
 			resolutions.Add(1)
-			return tasks.SiteInfo{Site: "example.org"}, nil
+			return tasks.SiteInfo{Site: "example.org", Supported: true}, nil
 		},
 		Credentials:  func(context.Context, string) (tasks.Credentials, error) { return tasks.Credentials{}, nil },
 		ValidateArgs: func(args []string) ([]string, error) { return args, nil },

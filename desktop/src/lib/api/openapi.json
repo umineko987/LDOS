@@ -13315,19 +13315,9 @@
           "managed_auth_cache": {
             "title": "Managed Auth Cache",
             "type": "boolean"
-          },
-          "python_executable": {
-            "title": "Python Executable",
-            "type": "string"
-          },
-          "repo_path": {
-            "title": "Repo Path",
-            "type": "string"
           }
         },
         "required": [
-          "repo_path",
-          "python_executable",
           "default_http_timeout",
           "default_retries",
           "managed_auth_cache"
@@ -16653,7 +16643,7 @@
     }
   },
   "info": {
-    "description": "Native Go business service; isolated gallery-dl and inference executors.",
+    "description": "Go service for image collection and dataset management, with isolated model inference.",
     "title": "LDOS API",
     "version": "0.1.0"
   },

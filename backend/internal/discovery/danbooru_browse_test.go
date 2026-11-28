@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"ldos/backend/internal/danboorurate"
-	"ldos/backend/internal/gallery"
 )
 
 func danBrowseTestPost(id int) map[string]any {
@@ -97,13 +96,7 @@ func TestDanbooruBrowseSearchPagination(t *testing.T) {
 func TestDanbooruCountSearchWithoutPosts(t *testing.T) {
 	a, _, _ := danTestAdapter()
 	request := danTestRequest()
-	request.CredentialsRef = "fixture-credential"
-	a.Transport.Gallery = danAuthTestCapturer{resolve: func(_ context.Context, got gallery.Request) (http.Header, error) {
-		if got.CredentialsRef != request.CredentialsRef || got.URL != danBaseURL+"/posts?tags=fixture" {
-			t.Fatalf("unexpected auth request: site=%s url=%s", got.Site, got.URL)
-		}
-		return http.Header{"Authorization": {"Basic fixture"}}, nil
-	}}
+	request.ConfigFile = writeDanAuthConfig(t, `{"extractor":{"danbooru":{"tag":{"headers":{"Authorization":"Basic fixture"}}}}}`)
 	calls := 0
 	a.Transport.HTTPRequest = func(ctx context.Context, _ string, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
 		calls++
@@ -340,19 +333,15 @@ func TestDanbooruBrowseAuthenticationAndTimeout(t *testing.T) {
 			a, _, _ := danTestAdapter()
 			request := danTestRequest()
 			request.TimeoutSeconds = 0
-			request.CredentialsRef = "fixture-credential"
-			resolved, calls := 0, 0
+			request.ConfigFile = writeDanAuthConfig(t, `{"headers":{"Authorization":"Basic fixture-secret","Cookie":"session=fixture-cookie"}}`)
+			calls := 0
 			headers := http.Header{"Authorization": {"Basic fixture-secret"}, "Cookie": {"session=fixture-cookie"}}
-			a.Transport.Gallery = danAuthTestCapturer{resolve: func(ctx context.Context, got gallery.Request) (http.Header, error) {
-				resolved++
-				deadline, ok := ctx.Deadline()
-				if !ok || time.Until(deadline) < 59*time.Second || got.CredentialsRef != request.CredentialsRef || got.Site != "danbooru" {
-					t.Fatalf("auth request=%+v deadline=%v", got, deadline)
-				}
-				return headers, nil
-			}}
 			a.Transport.HTTPRequest = func(ctx context.Context, _ string, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {
 				calls++
+				deadline, ok := ctx.Deadline()
+				if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > time.Minute {
+					t.Fatalf("expected bounded browse request, got %v", deadline)
+				}
 				if !reflect.DeepEqual(danbooruRequestHeaders(ctx), headers) || strings.Contains(target+params.Encode(), "fixture-secret") {
 					t.Fatalf("auth context missing or auth leaked into URL: %s", target)
 				}
@@ -372,8 +361,8 @@ func TestDanbooruBrowseAuthenticationAndTimeout(t *testing.T) {
 				opt.Reference = "7"
 			}
 			page, err := a.Browse(context.Background(), request, opt)
-			if err != nil || resolved != 1 || calls < 2 {
-				t.Fatalf("page=%+v error=%v resolved=%d calls=%d", page, err, resolved, calls)
+			if err != nil || calls < 2 {
+				t.Fatalf("page=%+v error=%v calls=%d", page, err, calls)
 			}
 			data, _ := json.Marshal(page)
 			if strings.Contains(string(data), "fixture-secret") || strings.Contains(string(data), "fixture-cookie") {
@@ -525,14 +514,13 @@ func TestDanbooruBrowseProtocolErrors(t *testing.T) {
 
 func TestDanbooruBrowseStopsOnAuthFailure(t *testing.T) {
 	a, _, _ := danTestAdapter()
-	a.Transport.Gallery = danAuthTestCapturer{resolve: func(context.Context, gallery.Request) (http.Header, error) {
-		return nil, errors.New("fixture-secret")
-	}}
+	request := danTestRequest()
+	request.ConfigFile = writeDanAuthConfig(t, `{"username":"fixture-secret"}`)
 	a.Transport.HTTPRequest = func(context.Context, string, string, url.Values, any, string, time.Duration) (HTTPResult, error) {
 		t.Fatal("HTTP after auth failure")
 		return HTTPResult{}, nil
 	}
-	_, err := a.Browse(context.Background(), danTestRequest(), DanbooruBrowseOptions{Kind: "search"})
+	_, err := a.Browse(context.Background(), request, DanbooruBrowseOptions{Kind: "search"})
 	danErrorCode(t, err, "danbooru_auth_unavailable")
 	if strings.Contains(err.Error(), "fixture-secret") {
 		t.Fatal("credential leaked into error")

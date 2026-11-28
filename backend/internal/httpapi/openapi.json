@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LDOS API",
-    "description": "Native Go business service; isolated gallery-dl and inference executors.",
+    "description": "Go service for image collection and dataset management, with isolated model inference.",
     "version": "0.1.0"
   },
   "paths": {
@@ -22291,14 +22291,6 @@
       },
       "PublicGalleryConfig": {
         "properties": {
-          "repo_path": {
-            "type": "string",
-            "title": "Repo Path"
-          },
-          "python_executable": {
-            "type": "string",
-            "title": "Python Executable"
-          },
           "default_http_timeout": {
             "type": "number",
             "title": "Default Http Timeout"
@@ -22314,8 +22306,6 @@
         },
         "type": "object",
         "required": [
-          "repo_path",
-          "python_executable",
           "default_http_timeout",
           "default_retries",
           "managed_auth_cache"

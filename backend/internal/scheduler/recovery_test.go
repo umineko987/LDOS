@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,7 +9,7 @@ import (
 	"ldos/backend/internal/store"
 )
 
-func TestStartupCleansStaleBeforeRecovering(t *testing.T) {
+func TestStartupRecoversIncompleteTask(t *testing.T) {
 	s, db := setup(t, runnerFunc(func(context.Context, string, RunRequest) (RunResult, error) {
 		code := 0
 		return RunResult{ExitCode: &code}, nil
@@ -20,39 +19,13 @@ func TestStartupCleansStaleBeforeRecovering(t *testing.T) {
 	if _, err := db.ClaimTask(ctx, "task"); err != nil {
 		t.Fatal(err)
 	}
-	attempt, err := db.BeginAttempt(ctx, "task")
-	if err != nil {
+	if _, err := db.BeginAttempt(ctx, "task"); err != nil {
 		t.Fatal(err)
-	}
-	if err = db.SetProcess(ctx, "task", attempt["id"].(string), 1234, "test-marker"); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Start(ctx); err == nil {
-		t.Fatal("recovered a task without stale-process cleanup")
-	}
-	row, err := db.GetTask(ctx, "task")
-	if err != nil || row["status"] != "running" {
-		t.Fatal(row, err)
-	}
-	var cleaned atomic.Bool
-	s.deps.TerminateStale = func(_ context.Context, pid int, marker string) error {
-		if pid != 1234 || marker != "test-marker" {
-			return errors.New("wrong process identity")
-		}
-		row, err := db.GetTask(ctx, "task")
-		if err != nil {
-			return err
-		}
-		if row["status"] != "running" {
-			return errors.New("recovered before terminating worker")
-		}
-		cleaned.Store(true)
-		return nil
 	}
 	startScheduler(t, s)
-	waitTask(t, db, "task", succeeded)
-	if !cleaned.Load() {
-		t.Fatal("stale cleanup skipped")
+	row := waitTask(t, db, "task", succeeded)
+	if row["attempt_count"] != int64(2) {
+		t.Fatal(row)
 	}
 }
 

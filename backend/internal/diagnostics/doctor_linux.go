@@ -43,12 +43,6 @@ func (s *Service) Doctor(ctx context.Context) map[string]any {
 	if installProxy {
 		install = component("ok", "检测到安装/下载代理环境变量；它不代表项目抓取代理池已配置", false)
 	}
-	galleryPython := checkOptional(false, "可选 gallery-dl Python 执行器依赖不完整")
-	if executable(settings.Gallery.PythonExecutable) {
-		if probe, err := runProbe(ctx, settings.Gallery.PythonExecutable, galleryProbe); err == nil && probe["ready"] == true {
-			galleryPython = checkOptional(true, "可选 gallery-dl Python 执行器依赖可用")
-		}
-	}
 	modelPermissions := component("disabled", "模型缓存权限检查随去重禁用", false)
 	if settings.Dedup.Enabled {
 		modelPermissions = privateDirectory(settings.Dedup.ModelDir, "模型缓存目录")
@@ -66,8 +60,8 @@ func (s *Service) Doctor(ctx context.Context) map[string]any {
 			output = component("optional_warning", "外部输出目录可被组或其他用户写入；doctor 仅报告，不会修改", false)
 		}
 	}
-	items := Snapshot{"linux": check(runtime.GOOS == "linux", "Linux 主机"), "backend_go": component("ok", "Go 业务后端 "+runtime.Version(), true), "gallery_python": galleryPython,
-		"gallery_native": component("ok", "Go 原生采集通道", true), "gallery_source": checkOptional(present(filepath.Join(settings.Gallery.RepoPath, "gallery_dl", "__init__.py")), "可选 gallery-dl 源码"), "config": check(configOK, "正式配置文件及 0600 权限"), "sqlite": database,
+	items := Snapshot{"linux": check(runtime.GOOS == "linux", "Linux 主机"), "backend_go": component("ok", "Go 业务后端 "+runtime.Version(), true),
+		"gallery_native": component("ok", "使用内置采集引擎", true), "config": check(configOK, "正式配置文件及 0600 权限"), "sqlite": database,
 		"sqlite_file_permissions": privateFiles("SQLite 主文件与 sidecar", settings.DatabasePath, settings.DatabasePath+"-wal", settings.DatabasePath+"-shm"), "runtime_permissions": privateDirectory(settings.RuntimeDir, "runtime 目录"), "credentials_permissions": privateDirectory(filepath.Dir(settings.Gallery.CacheFile), "credentials/managed 目录"), "model_cache_permissions": modelPermissions, "external_output_permissions": output, "install_proxy": install, "project_proxy": ProjectProxy(settings, nil, nil), "mihomo": Core(settings), "chrome": chrome(settings)}
 	for name, item := range s.Models(ctx, true) {
 		items[name] = item

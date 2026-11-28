@@ -69,7 +69,7 @@ func TestDecodeCreateEHDefaults(t *testing.T) {
 		{"GP override", `{"gp_policy":"resized"}`, scheduler.EHOptions{ImageMode: "original", GPPolicy: "resized"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := DecodeCreate([]byte(`{"url":"exhentai:r:https://gallery.example/item","eh_download":` + tc.options + `}`))
+			got, err := DecodeCreate([]byte(`{"url":"https://e-hentai.org/g/123/abcdef1234/","eh_download":` + tc.options + `}`))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -35,7 +35,17 @@ func TestPublicViewsDoNotExposeSecrets(t *testing.T) {
 	s.Proxy.InlineNodes = []string{"ss://NODE_SECRET@host"}
 	s.Proxy.ProbeURL = "https://bob:PROBE_SECRET@example.org/?key=QUERY_SECRET"
 	for _, view := range []string{"legacy", "diagnostics"} {
-		encoded, err := json.Marshal(Config(s, view))
+		config := Config(s, view)
+		gallery := config["gallery"].(map[string]any)
+		if gallery["managed_auth_cache"] != true {
+			t.Fatalf("%s omitted the managed auth cache", view)
+		}
+		for _, key := range []string{"repo_path", "python_executable"} {
+			if _, exists := gallery[key]; exists {
+				t.Fatalf("%s exposed obsolete gallery setting %q", view, key)
+			}
+		}
+		encoded, err := json.Marshal(config)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +80,6 @@ func TestProjectProxyUsesEffectiveSources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := settingsForTest(t)
 			s.Proxy.Enabled = true
-			s.Gallery.PythonExecutable = filepath.Join(t.TempDir(), "missing-python")
 			if tc.static {
 				s.Proxy.SubscriptionURLs = []string{"https://static.example.test/sub", "https://static.example.test/sub", " "}
 				s.Proxy.InlineNodes = []string{"http://127.0.0.1:18080"}
@@ -129,25 +138,25 @@ func TestProjectProxyUsesEffectiveSources(t *testing.T) {
 
 func TestReadinessUsesLiveDependencies(t *testing.T) {
 	s := settingsForTest(t)
-	if err := os.MkdirAll(filepath.Join(s.Gallery.RepoPath, "gallery_dl"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.Gallery.RepoPath, "gallery_dl", "__init__.py"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	service := New(context.Background(), func() config.Settings { return s })
 	defer service.Stop()
 	tasks := map[string]any{"running": true, "dispatch_loop": map[string]any{"state": "running", "running": true, "operational": true}}
 	crawls := map[string]any{"running": true}
-	if value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls); value["ready"] != true {
-		t.Fatal(value)
+	readiness := service.Readiness(context.Background(), true, nil, nil, tasks, crawls)
+	if readiness["ready"] != true {
+		t.Fatal(readiness)
 	}
-	python := s.Gallery.PythonExecutable
-	s.Gallery.PythonExecutable = filepath.Join(t.TempDir(), "missing-python")
-	if value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls); value["ready"] != true || value["components"].(Snapshot)["gallery_python"]["required"] != false {
-		t.Fatal("optional executor affected native readiness", value)
+	for name, snapshot := range map[string]map[string]any{"readiness": readiness, "doctor": service.Doctor(context.Background())} {
+		components := snapshot["components"].(Snapshot)
+		if native := components["gallery_native"]; native["required"] != true || native["status"] != "ok" {
+			t.Fatalf("%s: incorrect native collection status: %v", name, native)
+		}
+		for _, key := range []string{"gallery_python", "gallery_source"} {
+			if _, exists := components[key]; exists {
+				t.Fatalf("%s reported obsolete component %q", name, key)
+			}
+		}
 	}
-	s.Gallery.PythonExecutable = python
 	s.Dedup.Enabled = true
 	s.Dedup.PythonExecutable = filepath.Join(t.TempDir(), "missing-model-python")
 	value := service.Readiness(context.Background(), true, nil, nil, tasks, crawls)

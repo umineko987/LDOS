@@ -10,13 +10,11 @@ import (
 )
 
 type nativeTarget struct {
-	info     SiteInfo
-	url      string
-	resample bool
+	info SiteInfo
+	url  string
 }
 
 var (
-	extractorURL    = regexp.MustCompile(`(?i)^(?:([a-z0-9_-]+):(?:(r):)?)?(https?://.*)$`)
 	danbooruPost    = regexp.MustCompile(`^/(?:posts|post/show)/[0-9]+$`)
 	danbooruPool    = regexp.MustCompile(`^/(?:pools|pool/show)/[0-9]+$`)
 	danbooruGroup   = regexp.MustCompile(`^/(?:favorite_groups|favorite_group/show)/[0-9]+$`)
@@ -44,17 +42,11 @@ func nativeCategory(site string) string {
 	return ""
 }
 
-// classifyNativeURL keeps ownership (recognized sites are never passed to the
-// legacy worker) separate from support for an individual route.
-func classifyNativeURL(raw string) (target nativeTarget, owned bool, err error) {
-	match := extractorURL.FindStringSubmatch(strings.TrimSpace(raw))
-	if match == nil {
-		return target, true, ErrUnsupportedNativeURL
-	}
-	prefix, raw := nativeCategory(match[1]), match[3]
+func classifyNativeURL(raw string) (target nativeTarget, err error) {
+	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
-		return target, true, ErrUnsupportedNativeURL
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return target, ErrUnsupportedNativeURL
 	}
 	host := strings.ToLower(u.Hostname())
 	site := nativesites.SiteForURL(raw)
@@ -62,22 +54,19 @@ func classifyNativeURL(raw string) (target nativeTarget, owned bool, err error) 
 		canonical := *u
 		canonical.Host = strings.TrimSuffix(host, ".")
 		if site = nativesites.SiteForURL(canonical.String()); site != "" {
-			return nativeTarget{info: SiteInfo{Site: site, Host: host}}, true, nil
+			return nativeTarget{info: SiteInfo{Site: site, Host: host}}, nil
 		}
 	}
-	if site == "" && prefix == "" {
-		return nativeTarget{info: SiteInfo{Site: "unknown", Host: host}}, false, nil
+	if site == "" {
+		return nativeTarget{info: SiteInfo{Site: "unknown", Host: host}}, nil
 	}
-	if match[1] != "" && prefix != site {
-		return target, true, ErrUnsupportedNativeURL
-	}
-	target = nativeTarget{url: u.String(), info: SiteInfo{Site: site, Host: host}, resample: site == "exhentai" && match[2] != ""}
+	target = nativeTarget{info: SiteInfo{Site: site, Host: host}}
 	if u.Port() != "" || u.RawPath != "" {
-		return target, true, nil
+		return target, nil
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return target, true, nil
+		return target, nil
 	}
 	u.Fragment = ""
 	target.url = u.String()
@@ -86,7 +75,7 @@ func classifyNativeURL(raw string) (target nativeTarget, owned bool, err error) 
 		target.info.Extractor = "native:" + site + ":" + sub
 		target.info.Supported = true
 	}
-	return target, true, nil
+	return target, nil
 }
 
 func nativeSubcategory(site, host, p string, query url.Values) string {

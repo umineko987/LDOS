@@ -2,8 +2,6 @@ package discovery
 
 import (
 	"context"
-	"net/url"
-	"strings"
 
 	"ldos/backend/internal/discoverydata"
 	"ldos/backend/internal/scheduler"
@@ -36,11 +34,6 @@ func (s *Service) Search(ctx context.Context, request Request) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		request.RangeKind = spec.SearchRange
-		if spec.Site == "pawchive" {
-			limit := request.Limit * 10
-			request.RangeLimit = &limit
-		}
 		return s.Gallery.Discover(ctx, request)
 	}
 }
@@ -55,22 +48,6 @@ func (s *Service) Discover(ctx context.Context, request Request) (map[string]any
 		return s.Danbooru.Discover(ctx, request)
 	case "exhentai":
 		return s.Exhentai.Discover(ctx, request)
-	case "pawchive":
-		if request.RangeKind == "" {
-			request.RangeKind = "post"
-			parsed, err := url.Parse(request.URL)
-			if err != nil {
-				return nil, err
-			}
-			if strings.HasPrefix(parsed.Path, "/artists") {
-				request.RangeKind = "child"
-			}
-		}
-		limit := request.Limit
-		if request.RangeKind == "child" {
-			limit *= 10
-		}
-		request.RangeLimit = &limit
 	}
 	return s.Gallery.Discover(ctx, request)
 }

@@ -16,21 +16,14 @@ import (
 	"ldos/backend/internal/tasks"
 )
 
-func newDiscoveryRuntime(settings config.Settings, runner *gallery.Runner, pool *proxypool.Pool, vault *credentials.Store) (*discovery.Service, discovery.Validator, error) {
+func newDiscoveryRuntime(settings config.Settings, pool *proxypool.Pool, vault *credentials.Store) (*discovery.Service, discovery.Validator) {
 	validator := network.URLValidator{AllowPrivate: settings.Server.AllowPrivateTargets}
-	transport, err := discovery.NewTransport(runner, pool, validator, settings.RuntimeDir, vault.Invalidate)
-	if err != nil {
-		return nil, nil, err
-	}
-	transport.Native = discovery.NewNativeReader(settings.Gallery.CacheFile)
-	return discovery.New(transport), validator, nil
+	transport := discovery.NewTransport(discovery.NewNativeReader(settings.Gallery.CacheFile), pool, validator, settings.RuntimeDir, vault.Invalidate)
+	return discovery.New(transport), validator
 }
 
 func newSearchRuntime(settings config.Settings, db *store.Store, runner *gallery.Runner, pool *proxypool.Pool, vault *credentials.Store, auth *authorization.Service) (*search.Service, error) {
-	discovered, validator, err := newDiscoveryRuntime(settings, runner, pool, vault)
-	if err != nil {
-		return nil, err
-	}
+	discovered, validator := newDiscoveryRuntime(settings, pool, vault)
 	return newSearchWithDiscovery(settings, db, runner, vault, auth, discovered, validator)
 }
 

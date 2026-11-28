@@ -16,6 +16,9 @@ test("诊断页按领域列出 /readyz 组件，并显示运行配置", async ({
   await expect(database).toContainText("SQLite 可读写");
   await expect(database).toContainText("必需");
   await expect(database).toContainText("正常");
+  const gallery = diagnostics.locator('[data-component="gallery_native"]');
+  await expect(gallery).toContainText("站点采集");
+  await expect(gallery).toContainText("使用内置采集引擎");
   await expect(diagnostics.locator('[data-component="project_proxy"]')).toHaveAttribute("data-status", "warning");
   await expect(diagnostics.locator('[data-component="dedup"]')).toContainText("已禁用");
   await expect(diagnostics.getByRole("heading", { name: "服务基础" })).toBeVisible();
@@ -25,6 +28,10 @@ test("诊断页按领域列出 /readyz 组件，并显示运行配置", async ({
   await expect(diagnostics.locator('[data-config="scheduler_capacity"]')).toHaveText("4");
   await expect(diagnostics.locator('[data-config="dedup_device"]')).toHaveText("CUDA");
   await expect(diagnostics.getByTestId("diag-mode")).toHaveText("浏览器");
+
+  await page.getByTestId("locale-switch").getByRole("button", { name: "EN" }).click();
+  await expect(gallery).toContainText("Site collection");
+  await expect(gallery).toContainText("Uses the built-in collection engine");
 });
 
 test("未就绪时 503 的正文照常显示；刷新按钮重新请求", async ({ page }) => {

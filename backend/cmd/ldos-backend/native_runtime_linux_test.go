@@ -32,8 +32,7 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 		"proxy": map[string]any{"enabled": false}, "dedup": map[string]any{"enabled": false},
 		"scheduler": map[string]any{"poll_interval_seconds": .1},
 		"gallery": map[string]any{
-			"repo_path": filepath.Join(root, "missing-gallery"), "cache_file": cache,
-			"python_executable": filepath.Join(root, "missing-python"), "migrate_default_auth": false,
+			"cache_file": cache, "migrate_default_auth": false,
 		},
 		"default_site_policy": map[string]any{"proxy_mode": "direct"},
 	}
@@ -50,7 +49,7 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := func(args ...string) *exec.Cmd {
-		cmd := exec.Command(self, append([]string{"-test.run=^TestBackendProcessHelper$", "--", "--config", path, "--executors-dir", filepath.Join(root, "missing-executors")}, args...)...)
+		cmd := exec.Command(self, append([]string{"-test.run=^TestBackendProcessHelper$", "--", "--config", path}, args...)...)
 		cmd.Env = []string{"LDOS_GO_TEST_HELPER=1", "GDL_BACKEND_PARENT_PIPE=1", "PATH=" + filepath.Join(root, "empty-path")}
 		return cmd
 	}
@@ -109,7 +108,10 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	status, task, err := request("POST", "/api/v1/tasks", `{"url":"x:https://x.com/example/status/42", "extra_args":["--unsupported-native-option=1"]}`)
+	if status, body, err := request("POST", "/api/v1/tasks", `{"url":"https://www.deviantart.com/fixture/art/101"}`); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("unsupported site should be rejected on admission: HTTP %d, %+v, %v", status, body, err)
+	}
+	status, task, err := request("POST", "/api/v1/tasks", `{"url":"https://x.com/example/status/42", "extra_args":["--unsupported-native-option=1"]}`)
 	if err != nil || status != http.StatusAccepted || task["site"] != "twitter" || task["subcategory"] != "tweet" {
 		t.Fatalf("create native task: HTTP %d, %+v, %v", status, task, err)
 	}
@@ -155,7 +157,12 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 			Required bool
 		}
 	}
-	if err := json.Unmarshal(data, &check); err != nil || !check.Ready || check.Components["gallery_native"].Status != "ok" || check.Components["gallery_python"].Required || check.Components["gallery_source"].Required {
+	if err := json.Unmarshal(data, &check); err != nil || !check.Ready || check.Components["gallery_native"].Status != "ok" || !check.Components["gallery_native"].Required {
 		t.Fatalf("native doctor: %s %v", data, err)
+	}
+	for _, removed := range []string{"gallery_python", "gallery_source"} {
+		if _, ok := check.Components[removed]; ok {
+			t.Fatalf("doctor still exposes %s: %s", removed, data)
+		}
 	}
 }

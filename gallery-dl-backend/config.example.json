@@ -29,13 +29,10 @@
     "max_response_bytes": 65536
   },
   "gallery": {
-    "repo_path": "../gallery-dl-codeberg",
     "cache_file": "credentials/managed/gallery-dl-cache.sqlite3",
-    "python_executable": "",
     "migrate_default_auth": true,
     "default_http_timeout": 30,
     "default_retries": 2,
-    "terminate_grace_seconds": 5,
     "max_log_line_chars": 4000
   },
   "auth": {

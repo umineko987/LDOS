@@ -21,8 +21,16 @@ type ArtifactReportError struct{ error }
 
 func (e ArtifactReportError) Unwrap() error { return e.error }
 
-func (r *Runner) runNative(ctx context.Context, req RunRequest, target nativeTarget) (RunResult, error) {
-	result := RunResult{ProcessResult: ProcessResult{ExitCode: -1}, Native: true}
+// Run downloads images for a supported native target. It does not start a subprocess.
+func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	result := RunResult{ProcessResult: ProcessResult{ExitCode: -1}}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	target, err := classifyNativeURL(req.URL)
+	if err != nil {
+		return result, err
+	}
 	site := target.info.Site
 	if !target.info.Supported || nativeCategory(req.Site) != site {
 		return result, ErrUnsupportedNativeURL
@@ -42,16 +50,13 @@ func (r *Runner) runNative(ctx context.Context, req RunRequest, target nativeTar
 	if req.EHDownload != nil {
 		in.EHImageMode, in.EHGPPolicy = req.EHDownload.ImageMode, req.EHDownload.GPPolicy
 	}
-	if target.resample {
-		in.EHImageMode = "resample"
-	}
 	if err := nativesites.Options(&in, args); err != nil {
 		return result, fmt.Errorf("%w: %s", ErrNativeConfiguration, err)
 	}
 	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	active := &activeProcess{cancel: cancel, done: make(chan struct{})}
+	active := &activeRun{cancel: cancel, done: make(chan struct{})}
 	r.mu.Lock()
 	if r.active[req.ID] != nil {
 		r.mu.Unlock()

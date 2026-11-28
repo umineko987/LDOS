@@ -53,26 +53,10 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	if running {
 		return nil
 	}
-	stale, err := s.db.IncompleteProcesses(ctx)
-	if err != nil {
+	if _, err := s.db.RecoverIncomplete(ctx); err != nil {
 		return err
 	}
-	for _, row := range stale {
-		pid := intField(row, "pid")
-		if pid <= 0 {
-			continue
-		}
-		if s.deps.TerminateStale == nil {
-			return errors.New("stale process cleanup is required before recovering tasks")
-		}
-		if err := s.deps.TerminateStale(ctx, pid, stringField(row, "process_marker")); err != nil {
-			return err
-		}
-	}
-	if _, err = s.db.RecoverIncomplete(ctx); err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	loopCtx, cancel := context.WithCancel(ctx)

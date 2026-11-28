@@ -9,7 +9,7 @@ import (
 
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/discoverydata"
-	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/scheduler"
 )
 
@@ -57,8 +57,8 @@ func TestDanbooruActivationFiltersUnavailablePosts(t *testing.T) {
 	}{
 		{"API mixed", false, true},
 		{"API unavailable only", false, false},
-		{"DataJob mixed", true, true},
-		{"DataJob unavailable only", true, false},
+		{"post mixed", true, true},
+		{"post unavailable only", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, db, _ := fixture(t)
@@ -80,17 +80,18 @@ func TestDanbooruActivationFiltersUnavailablePosts(t *testing.T) {
 				}
 				return discovery.HTTPResult{StatusCode: 200, Payload: posts}, nil
 			}
-			s.deps.Discovery.Transport.Gallery = captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
+			s.deps.Discovery.Transport.Native.Walk = func(ctx context.Context, client *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
 				if !tc.gallery {
-					t.Fatal("unexpected gallery fallback")
+					t.Fatal("unexpected post lookup")
 				}
 				calls++
-				stdout := `[[2,{"id":1,"tags_artist":["fixture_artist"]}],[2,{"id":2,"preview_file_url":"https://cdn.donmai.us/preview.jpg"}]]`
+				items := []nativesites.Item{imagePost(1, "https://danbooru.donmai.us/posts/1", ""), imagePost(2, "https://danbooru.donmai.us/posts/2", "")}
+				items[1].PreviewURL = "https://cdn.donmai.us/preview.jpg"
 				if tc.available {
-					stdout = `[[2,{"id":1}],[2,{"id":2,"preview_file_url":"https://cdn.donmai.us/preview.jpg"}],[2,{"id":3,"preview_file_url":"https://cdn.donmai.us/preview.jpg"}],[3,"https://cdn.donmai.us/original.jpg",{"id":3}],[2,{"id":4,"file_url":"https://cdn.donmai.us/deleted.jpg","is_deleted":true}]]`
+					items = append(items, imagePost(3, "https://danbooru.donmai.us/posts/3", "https://cdn.donmai.us/original.jpg"), imagePost(4, "https://danbooru.donmai.us/posts/4", "https://cdn.donmai.us/deleted.jpg"))
 				}
-				return gallery.CaptureResult{Stdout: stdout}, nil
-			})
+				return walkItems(items...)(ctx, client, in, yield)
+			}
 			target := "https://danbooru.donmai.us/posts?tags=fixture_artist"
 			if tc.gallery {
 				target = "https://danbooru.donmai.us/posts/42"

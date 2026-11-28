@@ -130,7 +130,7 @@ func Load(path string, getenv func(string) string) (Settings, error) {
 	s.AllowedOutputRoots = resolveRoots(base, s.AllowedOutputRoots, s.DefaultOutputRoot)
 	s.AllowedConfigRoots = resolveRoots(base, s.AllowedConfigRoots, filepath.Join(base, "credentials"))
 	s.AllowedCookieRoots = resolveRoots(base, s.AllowedCookieRoots, filepath.Join(base, "credentials"))
-	s.executionPaths(base, getenv)
+	s.executionPaths(base)
 	if err := s.normalizeExecution(); err != nil {
 		return Settings{}, err
 	}

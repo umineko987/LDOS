@@ -6492,10 +6492,6 @@ export interface components {
             default_retries: number;
             /** Managed Auth Cache */
             managed_auth_cache: boolean;
-            /** Python Executable */
-            python_executable: string;
-            /** Repo Path */
-            repo_path: string;
         };
         /** PublicProxyConfig */
         PublicProxyConfig: {

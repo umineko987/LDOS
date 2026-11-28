@@ -91,6 +91,7 @@ export const READY: Schemas["ReadinessResponse"] = {
   time: 1_760_000_000,
   components: {
     database: { status: "ok", required: true, summary: "SQLite 可读写" },
+    gallery_native: { status: "ok", required: true, summary: "使用内置采集引擎" },
     scheduler: { status: "ok", required: true, summary: "调度器运行中" },
     project_proxy: { status: "optional_missing", required: false, summary: "未配置代理节点" },
     dedup: { status: "disabled", required: false, summary: "去重模型未启用" },

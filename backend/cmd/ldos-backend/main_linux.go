@@ -33,10 +33,7 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("ldos-backend", flag.ContinueOnError)
 	configPath := flags.String("config", "", "existing JSON configuration path")
-	flags.Bool("allow-incomplete", false, "deprecated compatibility flag; all native services are enabled")
-	flags.Bool("enable-tasks", true, "deprecated compatibility flag; native task execution is always enabled")
-	executorsDir := flags.String("executors-dir", "", "optional isolated legacy gallery executor directory")
-	doctor := flags.Bool("doctor", false, "check native backend, model, and optional legacy dependencies")
+	doctor := flags.Bool("doctor", false, "check backend and model dependencies")
 	jsonOutput := flags.Bool("json", false, "print doctor output as JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -50,10 +47,6 @@ func run(args []string) error {
 	}
 	if *doctor {
 		return runDoctor(settings, *jsonOutput)
-	}
-	executors, err := resolveExecutors(settings, *executorsDir)
-	if err != nil {
-		log.Printf("optional legacy executor unavailable: %v", err)
 	}
 	syscall.Umask(0077)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -102,7 +95,7 @@ func run(args []string) error {
 			log.Printf("native authorization shutdown: %v", err)
 		}
 	}()
-	task, err := newTaskRuntime(settings, db, executors, schedulerPool{pool: proxy.pool})
+	task, err := newTaskRuntime(settings, db, schedulerPool{pool: proxy.pool})
 	if err != nil {
 		return fmt.Errorf("initialize native tasks: %w", err)
 	}

@@ -8,19 +8,7 @@ import (
 	"ldos/backend/internal/network"
 )
 
-var urlPattern = regexp.MustCompile(`(?i)^(?:[a-z0-9_-]+:(?:r:)?)?https?://`)
-
-func plainURL(value string) string {
-	lower := strings.ToLower(value)
-	i, j := strings.Index(lower, "http://"), strings.Index(lower, "https://")
-	if i < 0 || (j >= 0 && j < i) {
-		i = j
-	}
-	if i >= 0 {
-		return value[i:]
-	}
-	return value
-}
+var urlPattern = regexp.MustCompile(`(?i)^https?://`)
 
 type LookupIP func(context.Context, string) ([]string, error)
 
@@ -37,6 +25,6 @@ func ValidateTarget(ctx context.Context, value string, allowPrivate, strict bool
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := network.ValidateSyntax(plainURL(strings.TrimSpace(value)), allowPrivate)
+	_, err := network.ValidateSyntax(strings.TrimSpace(value), allowPrivate)
 	return err
 }

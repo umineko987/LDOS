@@ -21,7 +21,7 @@ import (
 	"ldos/backend/internal/activity"
 	"ldos/backend/internal/config"
 	"ldos/backend/internal/discovery"
-	"ldos/backend/internal/gallery"
+	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/network"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
@@ -29,10 +29,15 @@ import (
 	"ldos/backend/internal/tasks"
 )
 
-type captureFunc func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error)
-
-func (f captureFunc) Capture(ctx context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
-	return f(ctx, r)
+func walkItems(items ...nativesites.Item) func(context.Context, *nativesites.Client, nativesites.Input, func(nativesites.Item) error) error {
+	return func(_ context.Context, _ *nativesites.Client, _ nativesites.Input, yield func(nativesites.Item) error) error {
+		for _, item := range items {
+			if err := yield(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -123,10 +128,9 @@ func fixture(t *testing.T) (*Service, *store.Store, *control) {
 	}
 	taskService, err := tasks.New(db, tasks.Dependencies{Resolve: resolve, Credentials: func(context.Context, string) (tasks.Credentials, error) { return tasks.Credentials{}, nil }, ValidateArgs: validateArgs, Control: c}, tasks.Config{RuntimeDir: runtime, ProjectDir: root, OutputRoot: output, AllowedOutputRoots: cfg.AllowedOutputRoots, AllowedConfigRoots: cfg.AllowedConfigRoots, AllowedCookieRoots: cfg.AllowedCookieRoots, DefaultPolicy: cfg.DefaultSitePolicy})
 	good(t, err)
-	transport, err := discovery.NewTransport(captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return capturePixiv(101, 2), nil
-	}), &localPool{}, validator{}, runtime, nil)
-	good(t, err)
+	reader := discovery.NewNativeReader("")
+	reader.Walk = walkItems(pixivWork(101, 2))
+	transport := discovery.NewTransport(reader, &localPool{}, validator{}, runtime, nil)
 	s, err := New(context.Background(), Dependencies{Store: db, Settings: cfg, Jobs: activity.NewRegistry(activity.NewBus(20)), Discovery: discovery.New(transport), Tasks: taskService, PolicyFor: func(context.Context, string) (scheduler.Policy, error) {
 		p := scheduler.DefaultPolicy()
 		p.ProxyMode = "direct"
@@ -148,8 +152,16 @@ func fixture(t *testing.T) (*Service, *store.Store, *control) {
 	t.Cleanup(func() { good(t, s.Stop()) })
 	return s, db, c
 }
-func capturePixiv(id, count int) gallery.CaptureResult {
-	return gallery.CaptureResult{ProcessResult: gallery.ProcessResult{ExitCode: 0}, Stdout: fmt.Sprintf(`[[2,{"id":%d,"page_count":%d,"user":{"id":17,"name":"artist"}}]]`, id, count)}
+func pixivWork(id, pages int) nativesites.Item {
+	return nativesites.Item{ID: fmt.Sprint(id), Kind: "work", URL: fmt.Sprintf("https://www.pixiv.net/artworks/%d", id), MediaCount: pages}
+}
+
+func imagePost(id int, target, media string) nativesites.Item {
+	item := nativesites.Item{ID: fmt.Sprint(id), Kind: "work", URL: target, MediaCount: 1}
+	if media != "" {
+		item.Media = []nativesites.Media{{URL: media, Extension: filepath.Ext(media), Page: 1}}
+	}
+	return item
 }
 func batchRequest(addresses ...string) Request {
 	r := Request{Concurrency: 20, MaxTasks: 10000}
@@ -358,9 +370,7 @@ func TestRetryRerunKeepsLinksAndOrdersRetries(t *testing.T) {
 func TestReorderedCandidatesKeepSequenceLinks(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return gallery.CaptureResult{Stdout: `[[2,{"id":101}],[2,{"id":102}]]`}, nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(101, 1), pixivWork(102, 1))
 	b := createBatch(t, s, batchRequest("https://www.pixiv.net/users/17"))
 	id := str(b["id"])
 	good(t, s.RunOnce(ctx))
@@ -368,9 +378,7 @@ func TestReorderedCandidatesKeepSequenceLinks(t *testing.T) {
 	good(t, err)
 	markTasks(t, s, id, "succeeded")
 	good(t, s.RunOnce(ctx))
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return gallery.CaptureResult{Stdout: `[[2,{"id":103}],[2,{"id":102}],[2,{"id":101}]]`}, nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(103, 1), pixivWork(102, 1), pixivWork(101, 1))
 	_, err = s.Rerun(ctx, id, 1, false)
 	good(t, err)
 	good(t, s.RunOnce(ctx))
@@ -410,11 +418,11 @@ func TestCancelRacingPlanningCannotAppendTasks(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
+	s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, _ nativesites.Input, yield func(nativesites.Item) error) error {
 		close(entered)
 		<-release
-		return capturePixiv(101, 2), nil
-	})
+		return yield(pixivWork(101, 2))
+	}
 	b := createBatch(t, s, batchRequest("https://www.pixiv.net/users/17"))
 	id := str(b["id"])
 	done := make(chan error, 1)
@@ -436,9 +444,7 @@ func TestCancelRacingPlanningCannotAppendTasks(t *testing.T) {
 func TestPartialPlanningFailureDrainsThenRetryFillsGap(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(context.Context, gallery.CaptureRequest) (gallery.CaptureResult, error) {
-		return capturePixiv(101, 52), nil
-	})
+	s.deps.Discovery.Transport.Native.Walk = walkItems(pixivWork(101, 52))
 	resolve := s.deps.ResolveBatch
 	var calls atomic.Int64
 	s.deps.ResolveBatch = func(ctx context.Context, urls []string) ([]tasks.SiteInfo, error) {
@@ -644,18 +650,18 @@ func TestSupervisorIndependentSitesAndLifecycle(t *testing.T) {
 	s, _, _ := fixture(t)
 	blocked, release := make(chan struct{}), make(chan struct{})
 	var blockOnce sync.Once
-	s.deps.Discovery.Transport.Gallery = captureFunc(func(ctx context.Context, r gallery.CaptureRequest) (gallery.CaptureResult, error) {
+	s.deps.Discovery.Transport.Native.Walk = func(ctx context.Context, _ *nativesites.Client, r nativesites.Input, yield func(nativesites.Item) error) error {
 		if r.Site == "pixiv" {
 			blockOnce.Do(func() { close(blocked) })
 			select {
 			case <-ctx.Done():
-				return gallery.CaptureResult{}, ctx.Err()
+				return ctx.Err()
 			case <-release:
 			}
-			return capturePixiv(1, 1), nil
+			return yield(pixivWork(1, 1))
 		}
-		return gallery.CaptureResult{Stdout: `[[2,{"tweet_id":42,"author":{"name":"artist"},"count":1}]]`}, nil
-	})
+		return yield(imagePost(42, "https://x.com/artist/status/42", "https://pbs.twimg.com/media/42.jpg"))
+	}
 	createBatch(t, s, batchRequest("https://www.pixiv.net/users/17"))
 	r := batchRequest("https://x.com/artist/media")
 	r.Sources[0].Site = "twitter"
@@ -739,7 +745,7 @@ func TestPrepareChunkResolvesOnlyNewTasksInOrder(t *testing.T) {
 		if !reflect.DeepEqual(urls, []string{units[0].URL, units[2].URL}) {
 			t.Fatalf("unexpected URLs: %v", urls)
 		}
-		return []tasks.SiteInfo{{Site: "pixiv", Extractor: "first"}, {Site: "pixiv", Extractor: "last"}}, nil
+		return []tasks.SiteInfo{{Site: "pixiv", Supported: true, Extractor: "first"}, {Site: "pixiv", Supported: true, Extractor: "last"}}, nil
 	}
 	rows, err := s.prepareChunk(ctx, batch, address, policy, chunk, 0)
 	good(t, err)

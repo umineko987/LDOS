@@ -120,7 +120,7 @@ func (r *Create) validate() error {
 	}
 	r.URL = strings.TrimSpace(r.URL)
 	if !urlPattern.MatchString(r.URL) {
-		return invalid("url 必须是 HTTP(S) 图站地址或 gallery-dl 提取器前缀地址")
+		return invalid("url 必须是 HTTP(S) 图站地址")
 	}
 	if r.Site != nil {
 		site := strings.ToLower(strings.TrimSpace(*r.Site))
@@ -218,16 +218,12 @@ func (s *Service) PrepareEnqueue(ctx context.Context, body Create, idempotencyKe
 
 func (plan *EnqueuePlan) EnqueueResolved(ctx context.Context, info SiteInfo) (map[string]any, bool, error) {
 	s, body, key := plan.service, plan.body, plan.key
-	site := info.Site
-	if body.Site != nil {
-		site = canonicalSite(*body.Site)
-		if info.Supported {
-			explicit, known := aliases[site]
-			resolved, resolvedKnown := aliases[info.Site]
-			if known && resolvedKnown && explicit != resolved {
-				return nil, false, invalid("site 与 URL 提取器站点不一致")
-			}
-		}
+	if !info.Supported {
+		return nil, false, invalid("不支持该站点或链接类型")
+	}
+	site := canonicalSite(info.Site)
+	if body.Site != nil && canonicalSite(*body.Site) != site {
+		return nil, false, invalid("site 与链接所属站点不一致")
 	}
 	raw := s.config.DefaultPolicy
 	stored, err := s.db.GetSitePolicy(ctx, site)

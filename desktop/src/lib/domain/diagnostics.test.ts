@@ -17,13 +17,14 @@ describe("diagnostics domain", () => {
       component("torch"),
       component("zeta_new"),
       component("database"),
+      component("gallery_native"),
       component("alpha_new"),
       component("process"),
       component("mihomo"),
       component("scheduler"),
     ]);
     expect(groups.map((group) => [group.domain, group.components.map((item) => item.id)])).toEqual([
-      ["service", ["process", "database"]],
+      ["service", ["process", "database", "gallery_native"]],
       ["network", ["mihomo"]],
       ["tasks", ["scheduler"]],
       ["dedup", ["torch"]],

@@ -34,9 +34,6 @@ func (s *Scheduler) execute(ctx, lifecycle context.Context, id string) error {
 	}
 	logLine := func(stream, line string) error {
 		s.logs.push(id, attemptID, stream, line)
-		if stream == "stdout" {
-			return observeArtifact(line)
-		}
 		return nil
 	}
 	result := attemptResult{decision: Decision{"backend_configuration", false, false, "任务策略无效"}}
@@ -204,7 +201,6 @@ func (s *Scheduler) runAttempt(ctx context.Context, id, attemptID string, task m
 	if result.lease != nil {
 		request.ProxyURL = result.lease.Endpoint
 	}
-	request.OnStarted = func(pid int, marker string) error { return s.db.SetProcess(ctx, id, attemptID, pid, marker) }
 	out, err := s.deps.Runner.Run(ctx, id, request)
 	result.code = out.ExitCode
 	result.tail = out.OutputTail

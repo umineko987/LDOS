@@ -131,7 +131,7 @@ func DecodeRequest(data []byte) (Request, error) {
 
 var siteRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
 var credentialRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-var taskURLRE = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:)*https?://`)
+var taskURLRE = regexp.MustCompile(`^https?://`)
 
 func bounded(p *string, n int) bool { return p == nil || utf8.RuneCountInString(*p) <= n }
 func (o *Options) validate() error {
@@ -203,7 +203,7 @@ func (r *Request) validate() error {
 			n := utf8.RuneCountInString(a.URL)
 			a.URL = strings.TrimSpace(a.URL)
 			if n < 4 || n > 8192 || !taskURLRE.MatchString(a.URL) {
-				return invalid("url 必须是 HTTP(S) 图站地址或 gallery-dl 提取器前缀地址")
+				return invalid("url 必须是 HTTP(S) 图站地址")
 			}
 			if !bounded(a.ID, 500) || !bounded(a.Label, 500) || !bounded(a.AddressType, 100) || len(a.ExtraArgs) > 128 {
 				return invalid("地址字段超出上限")
@@ -408,10 +408,11 @@ func (s *Service) Create(ctx context.Context, body Request, idempotencyKey *stri
 			return nil, false, err
 		}
 		for i, info := range infos {
-			if info.Supported {
-				if spec, e := discoverydata.SearchSite(info.Site); e == nil && spec.Site != group[i]["site"] {
-					return nil, false, invalid("site 与 URL 提取器站点不一致")
-				}
+			if !info.Supported {
+				return nil, false, invalid("不支持该站点或链接类型")
+			}
+			if info.Site != group[i]["site"] {
+				return nil, false, invalid("site 与链接所属站点不一致")
 			}
 		}
 	}

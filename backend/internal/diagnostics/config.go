@@ -45,7 +45,7 @@ func Config(settings config.Settings, view string) map[string]any {
 			"gallery": map[string]any{"managed_auth_cache": true}, "proxy": fields(settings.Proxy, "enabled", "auto_start", "transport_core_enabled"),
 			"scheduler": fields(settings.Scheduler, "max_concurrent_tasks"), "dedup": map[string]any{"enabled": settings.Dedup.Enabled, "configured_device": settings.Dedup.Device, "sscd_enabled": !settings.Dedup.NoSSCD, "dino_enabled": !settings.Dedup.NoDINO}}
 	}
-	gallery := fields(settings.Gallery, "repo_path", "python_executable", "default_http_timeout", "default_retries")
+	gallery := fields(settings.Gallery, "default_http_timeout", "default_retries")
 	gallery["managed_auth_cache"] = true
 	auth := map[string]any{"managed_browser": true, "chrome_configured": settings.Auth.ChromeExecutable != "", "browser_login_timeout_seconds": settings.Auth.BrowserLoginTimeoutSeconds, "browser_poll_interval_seconds": settings.Auth.BrowserPollIntervalSeconds, "authorization_proxy": publicURL(settings.Auth.AuthorizationProxy)}
 	proxy := fields(settings.Proxy, "enabled", "auto_start", "engine", "node_file", "allowed_node_roots", "allow_socks", "probe_url", "probe_timeout_seconds", "probe_cache_ttl_seconds", "transport_core_enabled", "transport_core_binary", "transport_core_sha256", "transport_core_base_port")

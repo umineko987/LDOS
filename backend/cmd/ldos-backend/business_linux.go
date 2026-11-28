@@ -94,10 +94,7 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 		}
 	}()
 	initial := settings.snapshot()
-	b.discovery, _, err = newDiscoveryRuntime(initial, task.runner, pool, vault)
-	if err != nil {
-		return nil, err
-	}
+	b.discovery, _ = newDiscoveryRuntime(initial, pool, vault)
 	b.gallery, err = gallerycatalog.New(ctx, gallerycatalog.Dependencies{Store: db, Settings: initial, Jobs: jobs})
 	if err != nil {
 		return nil, err

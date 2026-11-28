@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"ldos/backend/internal/discoverydata"
 	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/proxytransport"
 	"ldos/backend/internal/redaction"
@@ -24,7 +25,12 @@ func NewNativeReader(cacheFile string) *NativeReader {
 	return &NativeReader{cacheFile, nativesites.Walk}
 }
 
-func (a *GalleryAdapter) discoverNative(ctx context.Context, r Request) (map[string]any, error) {
+func (a *GalleryAdapter) Discover(ctx context.Context, r Request) (map[string]any, error) {
+	spec, err := discoverydata.SearchSite(r.Site)
+	if err != nil || nativesites.SiteForURL(r.URL) != spec.Site {
+		return nil, &Error{Code: "unsupported_url", Message: "不支持该站点或发现地址"}
+	}
+	r.Site = spec.Site
 	n := a.Transport.Native
 	in := nativesites.Input{Site: r.Site, URL: r.URL, Limit: r.Limit, Mode: "browse", CacheFile: n.CacheFile, ConfigFile: r.ConfigFile, CookiesFile: r.CookiesFile, CredentialsRef: r.CredentialsRef}
 	if r.Keyword != nil {

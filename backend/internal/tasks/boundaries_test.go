@@ -121,10 +121,10 @@ func TestValidateTargetDoesNotResolveDNS(t *testing.T) {
 			t.Fatal("admission must not resolve or inspect DNS answers")
 			return []string{"127.0.0.1"}, errors.New("DNS unavailable")
 		}
-		if err := ValidateTarget(context.Background(), "twitter:r:https://unresolvable.example.invalid/item", false, strict, lookup); err != nil {
+		if err := ValidateTarget(context.Background(), "https://unresolvable.example.invalid/item", false, strict, lookup); err != nil {
 			t.Fatal("legacy strict setting restored DNS checks", strict, err)
 		}
-		for _, target := range []string{"https://", "ftp://example.test/image", "https://example.test:99999/"} {
+		for _, target := range []string{"https://", "twitter:r:https://example.test/item", "ftp://example.test/image", "https://example.test:99999/"} {
 			if err := ValidateTarget(context.Background(), target, false, strict, lookup); err == nil {
 				t.Fatal("invalid URL admitted", target)
 			}

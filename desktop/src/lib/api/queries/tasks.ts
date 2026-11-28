@@ -1,4 +1,4 @@
-// 下载任务（gallery-dl 子进程）：任务列表、单个任务的日志尾部和事件时间线。
+// 下载任务：任务列表、单个任务的日志尾部和事件时间线。
 // 日志在后端写入时已脱敏（redact_text），这里只去掉控制字符并限制条数。
 
 import { queryOptions } from "@tanstack/svelte-query";

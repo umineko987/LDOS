@@ -12,21 +12,18 @@ import (
 	"ldos/backend/internal/proxytransport"
 )
 
-// GalleryRunner adapts native in-process downloads and optional legacy workers.
+// GalleryRunner adapts native in-process downloads to scheduler outcomes.
 type GalleryRunner struct {
 	Runner      *gallery.Runner
 	ValidateURL func(context.Context, string, string) error
 }
 
 func (g GalleryRunner) Run(ctx context.Context, id string, r RunRequest) (RunResult, error) {
-	if _, err := g.Runner.ValidateArgs(r.ExtraArgs); err != nil {
-		return RunResult{}, ConfigurationError{err}
-	}
 	request := gallery.Request{
 		ID: id, URL: r.URL, OutputDir: r.OutputDir, Site: r.Site,
 		CookiesFile: r.CookiesFile, ConfigFile: r.ConfigFile, CredentialsRef: r.CredentialsRef, ProxyURL: r.ProxyURL,
-		HTTPTimeout: seconds(r.Policy.HTTPTimeout), TaskTimeout: seconds(r.Policy.TaskTimeout), GalleryRetries: r.Policy.GalleryRetries,
-		ExtraArgs: r.ExtraArgs, OnStarted: r.OnStarted,
+		HTTPTimeout: seconds(r.Policy.HTTPTimeout), TaskTimeout: seconds(r.Policy.TaskTimeout),
+		ExtraArgs: r.ExtraArgs,
 	}
 	if r.Policy.EHDownload != nil {
 		request.EHDownload = &gallery.EHDownloadOptions{ImageMode: r.Policy.EHDownload.ImageMode, GPPolicy: r.Policy.EHDownload.GPPolicy}
@@ -37,9 +34,6 @@ func (g GalleryRunner) Run(ctx context.Context, id string, r RunRequest) (RunRes
 	}
 	out, err := g.Runner.Run(ctx, requestOptions)
 	result := RunResult{OutputTail: out.OutputTail, TimedOut: out.TimedOut}
-	if out.PID > 0 {
-		result.ExitCode = &out.ExitCode
-	}
 	if errors.Is(err, gallery.ErrNativeConfiguration) {
 		return result, ConfigurationError{err}
 	}
@@ -47,12 +41,9 @@ func (g GalleryRunner) Run(ctx context.Context, id string, r RunRequest) (RunRes
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.As(err, &report) {
 		return result, err
 	}
-	if out.Native || errors.Is(err, gallery.ErrUnsupportedNativeURL) {
-		decision := classifyNativeDownload(err, out.OutputTail, out.TimedOut, r.ProxyURL != "")
-		result.Decision = &decision
-		return result, nil
-	}
-	return result, err
+	decision := classifyNativeDownload(err, out.OutputTail, out.TimedOut, r.ProxyURL != "")
+	result.Decision = &decision
+	return result, nil
 }
 
 func classifyNativeDownload(err error, tail string, timedOut, hasProxy bool) Decision {
@@ -85,10 +76,3 @@ func classifyNativeDownload(err error, tail string, timedOut, hasProxy bool) Dec
 }
 
 func seconds(value float64) time.Duration { return time.Duration(value * float64(time.Second)) }
-
-func StaleProcessTerminator(grace time.Duration) func(context.Context, int, string) error {
-	return func(ctx context.Context, pid int, marker string) error {
-		_, err := gallery.TerminateStaleProcess(ctx, pid, marker, grace)
-		return err
-	}
-}

@@ -26,15 +26,7 @@ func nativeBusinessFixture(t *testing.T, reviewEnabled bool) (*businessRuntime, 
 	root := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	self, err := os.Executable()
-	nativeOK(t, err)
-	executors := filepath.Join(root, "executors")
-	repo := filepath.Join(root, "gallery")
-	for _, p := range []string{filepath.Join(executors, "ldos_gallery/worker_entry.py"), filepath.Join(repo, "gallery_dl/__init__.py")} {
-		nativeOK(t, os.MkdirAll(filepath.Dir(p), 0700))
-		nativeOK(t, os.WriteFile(p, nil, 0600))
-	}
-	raw, err := json.Marshal(map[string]any{"runtime_dir": filepath.Join(root, "runtime"), "database_path": filepath.Join(root, "runtime/db.sqlite3"), "workspace_dir": filepath.Join(root, "workspace"), "default_output_root": filepath.Join(root, "downloads"), "allowed_output_roots": []string{root}, "allowed_cookie_roots": []string{filepath.Join(root, "cookies")}, "allowed_config_roots": []string{root}, "proxy": map[string]any{"enabled": false}, "server": map[string]any{"allow_private_targets": true}, "dedup": map[string]any{"enabled": reviewEnabled}, "gallery": map[string]any{"repo_path": repo, "python_executable": self, "cache_file": filepath.Join(root, "cache.sqlite3"), "migrate_default_auth": false}, "default_site_policy": map[string]any{"proxy_mode": "direct"}})
+	raw, err := json.Marshal(map[string]any{"runtime_dir": filepath.Join(root, "runtime"), "database_path": filepath.Join(root, "runtime/db.sqlite3"), "workspace_dir": filepath.Join(root, "workspace"), "default_output_root": filepath.Join(root, "downloads"), "allowed_output_roots": []string{root}, "allowed_cookie_roots": []string{filepath.Join(root, "cookies")}, "allowed_config_roots": []string{root}, "proxy": map[string]any{"enabled": false}, "server": map[string]any{"allow_private_targets": true}, "dedup": map[string]any{"enabled": reviewEnabled}, "gallery": map[string]any{"cache_file": filepath.Join(root, "cache.sqlite3"), "migrate_default_auth": false}, "default_site_policy": map[string]any{"proxy_mode": "direct"}})
 	nativeOK(t, err)
 	p := filepath.Join(root, "config.json")
 	nativeOK(t, os.WriteFile(p, raw, 0600))
@@ -51,7 +43,7 @@ func nativeBusinessFixture(t *testing.T, reviewEnabled bool) (*businessRuntime, 
 	t.Cleanup(func() { nativeOK(t, proxy.stop()) })
 	vault, err := credentials.New(filepath.Join(settings.AllowedCookieRoots[0], "managed"))
 	nativeOK(t, err)
-	task, err := newTaskRuntime(settings, db, executors, schedulerPool{pool: proxy.pool})
+	task, err := newTaskRuntime(settings, db, schedulerPool{pool: proxy.pool})
 	nativeOK(t, err)
 	t.Cleanup(func() { nativeOK(t, task.stop()) })
 	b, err := newBusinessRuntime(ctx, &liveSettings{value: settings}, db, jobs, bus, task, proxy.pool, vault, businessOptions{ReviewRunner: func(ctx context.Context, input reviews.WorkerInput) (reviews.Manifest, string, error) {

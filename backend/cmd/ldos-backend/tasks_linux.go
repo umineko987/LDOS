@@ -21,14 +21,12 @@ type taskRuntime struct {
 	grace     time.Duration
 }
 
-func newTaskRuntime(settings config.Settings, db *store.Store, executorsDir string, proxy scheduler.ProxyPool) (*taskRuntime, error) {
-	grace := time.Duration(settings.Gallery.TerminateGraceSeconds * float64(time.Second))
+func newTaskRuntime(settings config.Settings, db *store.Store, proxy scheduler.ProxyPool) (*taskRuntime, error) {
 	runner, err := gallery.NewNative(gallery.Settings{
-		RepoPath: settings.Gallery.RepoPath, CacheFile: settings.Gallery.CacheFile,
-		PythonExecutable: settings.Gallery.PythonExecutable, TerminateGrace: grace,
+		CacheFile:       settings.Gallery.CacheFile,
 		MaxLogLineChars: settings.Gallery.MaxLogLineChars, ForbiddenArgs: settings.Gallery.ForbiddenArgs,
 		OutputRoots: settings.AllowedOutputRoots,
-	}, executorsDir)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +46,6 @@ func newTaskRuntime(settings config.Settings, db *store.Store, executorsDir stri
 			return err
 		}}, Proxy: proxy,
 		ValidateCredentials: vault.Available, InvalidateCredentials: vault.Invalidate,
-		TerminateStale: scheduler.StaleProcessTerminator(grace),
 	}, settings.Scheduler.RuntimeSettings())
 	if err != nil {
 		return nil, err
@@ -78,8 +75,7 @@ func (t *taskRuntime) stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), t.grace)
 	defer cancel()
 	err := t.scheduler.Stop(ctx)
-	// Resolve requests are not scheduler tasks. StopAll also drains them before
-	// storage closes; a timed-out scheduler gets a second chance after child exit.
+	// Drain in-flight downloads before closing storage, even after a scheduler timeout.
 	t.runner.StopAll()
 	if err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), t.grace)

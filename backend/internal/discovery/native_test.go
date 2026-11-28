@@ -20,3 +20,16 @@ func TestNativeMediaProjectionPreservesSourcePositions(t *testing.T) {
 		t.Fatal(ordinary)
 	}
 }
+
+func TestNativeDiscoveryRejectsOtherSitesBeforeTransport(t *testing.T) {
+	pool := &transportPool{}
+	validator := &transportValidator{}
+	svc := New(nativeTransport(t, pool, validator))
+	for _, site := range []string{"pixiv", "danbooru"} {
+		_, err := svc.Discover(t.Context(), Request{Site: site, URL: "https://example.invalid/posts?tags=fixture", ProxyMode: "required"})
+		danErrorCode(t, err, "unsupported_url")
+	}
+	if len(pool.requests) != 0 || validator.direct != 0 || len(validator.proxy) != 0 {
+		t.Fatal("unsupported address entered transport")
+	}
+}
