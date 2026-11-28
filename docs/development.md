@@ -12,15 +12,15 @@ Debian/Ubuntu 安装桌面依赖：
 sudo apt-get install libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
-获取源码并准备 Go 后端、Python 执行器和 CPU 模型环境：
+获取源码并准备 Go 后端和 CPU 模型环境：
 
 ```sh
-git clone --recurse-submodules https://github.com/KKKneko/LDOS.git
+git clone --branch dev https://github.com/umineko987/LDOS.git
 cd LDOS
 ./scripts/setup-linux.sh --device cpu
 ```
 
-安装器复用[发行锁](../desktop/release/runtime-lock.json)，下载并校验 CPython 3.13.15 到 `.local/runtimes/`，分别为采集和模型创建隔离 venv。默认安装 CPU 锁；`--device cuda` 选择 CUDA 12.8 锁（需兼容的 NVIDIA 驱动），`--tagger-torch` 可选装 CPU 版 Canary/PixAI 依赖。模型权重按需安装，`--with-models` 可预取 SSCD/DINOv2。高级用户可用 `--python PATH` 指定 3.11–3.14。
+安装器复用[发行锁](../desktop/release/runtime-lock.json)，下载并校验 CPython 3.13.15 到 `.local/runtimes/`，为模型创建隔离环境 `.venv`。默认安装 CPU 锁；`--device cuda` 选择 CUDA 12.8 锁（需兼容的 NVIDIA 驱动），`--tagger-torch` 可选装 CPU 版 Canary/PixAI 依赖。模型权重按需安装，`--with-models` 可预取 SSCD/DINOv2。高级用户可用 `--python PATH` 指定 3.11–3.14。
 
 Linux x86_64 的 Mihomo 版本也取自发行锁。
 
@@ -44,7 +44,8 @@ npm run build
 npm run desktop:start
 ```
 
-构建输出为 `backend/build/ldos-backend` 和 `desktop/build/linux-amd64/ldos`。源码运行模式仍需要源码目录、gallery-dl 子模块、Python 执行器环境和配置；仅移动桌面二进制不会携带这些资源。
+构建输出为 `backend/build/ldos-backend` 和 `desktop/build/linux-amd64/ldos`。源码运行模式仍需要项目目录和配置；模型功能另需 Python 环境。只移动桌面二进制不会带上这些资源。
+
 
 独立发行归档使用 `python3 scripts/desktop_release.py build` 从干净工作区组装。mygo 独立发行包和 AppImage 尚未完成发布验收。CI、桌面构建和发行目标仅维护 Linux x86_64。
 
@@ -56,10 +57,9 @@ npm run desktop:start
 (cd backend && go test -race -timeout 5m ./... && go vet ./...)
 (cd desktop && npm test && npm run check)
 .venv/bin/python -m unittest discover -s tests -v
-PYTHONPATH=backend/executors gallery-dl-backend/.venv/bin/python -m unittest discover -s backend/executors/tests -v
 python3 scripts/export_openapi.py --check
 ```
 
-Python 测试另需向两个 venv 安装 `gallery-dl-backend/requirements-test.txt`。回归覆盖代理启动与回退、搜索超时及取消、队列状态刷新、去重后的图片和 caption 读取；真实 gallery 认证测试使用子模块与执行器 venv。GUI、实际站点权限及真实模型效果需单独验收。
+Python 测试需在 `.venv` 安装 `gallery-dl-backend/requirements-test.txt`。回归覆盖代理启动、搜索超时及取消、队列刷新，以及去重后的图片和标注读取。真实站点授权及模型效果需单独验证。
 
 后端模块与运行边界见 [Go 后端 README](../backend/README.md)，桌面浏览器测试入口见 [E2E README](../desktop/e2e/README.md)。

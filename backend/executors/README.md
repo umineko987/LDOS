@@ -6,11 +6,7 @@ imports no `gdl_backend`, tasks, HTTP, auth, database or scheduling implementati
 It uses the standard library and the vendored gallery_dl package; the interpreter
 must already provide gallery-dl's own dependencies (including requests).
 
-Pass this directory to `gallery.New(settings, executorsRoot)`. `RepoPath` is the
-vendor checkout containing `gallery_dl/__init__.py`. The Go runner sets the import
-path to these two directories, drops inherited PYTHONPATH, disables user-site
-imports/bytecode writes, and supervises every process group. No old module fallback
-is available. The application/default-backend switch is a separate integration.
+The Go backend uses this executor only for legacy manual targets outside its five native sites. To enable it in a source checkout, run `./scripts/setup-linux.sh --device cpu --with-executor-deps` from the repository root. The runner imports only this directory and the gallery-dl checkout, drops inherited PYTHONPATH, disables user-site imports and bytecode writes, and supervises each process group.
 
 ## Protocol
 
@@ -43,12 +39,11 @@ behavior. Hooks remain runtime-only; the vendored checkout is unchanged.
 
 ## Nonvisual offline tests
 
-From the repository root, with an existing interpreter containing gallery-dl's
-dependencies (the example uses the project `.venv`; do not install anything):
+After installing the optional executor dependencies, run the offline suite from the repository root using the executor's interpreter:
 
 ```sh
 root="$PWD"
-python="$root/.venv/bin/python"
+python="$root/gallery-dl-backend/.venv/bin/python"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
