@@ -254,8 +254,10 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			return e
 		}
 		previous := map[string]Row{}
+		occupiedIDs := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			previous[str(r, "relative_path")] = r
+			occupiedIDs[str(r, "id")] = true
 		}
 		rejected := map[string]bool{}
 		original := map[string]bool{}
@@ -345,6 +347,9 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 				if num(prior, "txt_size_bytes") != num(a, "txt_size_bytes") || num(prior, "txt_modified_ns") != num(a, "txt_modified_ns") || str(prior, "txt_state") != str(a, "txt_state") {
 					tv++
 				}
+			} else if occupiedIDs[aid] {
+				// The path-derived ID still belongs to an asset moved away from rel.
+				aid = id()
 			}
 			if original[rel] && !rejected[rel] && (prior == nil || str(prior, "lifecycle_state") == "missing") {
 				visibility = "candidate"
@@ -355,7 +360,7 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			if rejected[rel] {
 				visibility = "excluded"
 			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO gallery_assets(id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,file_version,content_sha256,content_version,format,width,height,read_state,error_code,txt_relative_path,txt_size_bytes,txt_modified_ns,txt_sha256,txt_version,txt_state,dedup_visibility,lifecycle_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?) ON CONFLICT(id) DO UPDATE SET directory_id=excluded.directory_id,name=excluded.name,extension=excluded.extension,sort_key=excluded.sort_key,size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,file_version=excluded.file_version,content_sha256=excluded.content_sha256,content_version=excluded.content_version,format=excluded.format,width=excluded.width,height=excluded.height,read_state=excluded.read_state,error_code=excluded.error_code,txt_relative_path=excluded.txt_relative_path,txt_size_bytes=excluded.txt_size_bytes,txt_modified_ns=excluded.txt_modified_ns,txt_sha256=excluded.txt_sha256,txt_version=excluded.txt_version,txt_state=excluded.txt_state,dedup_visibility=excluded.dedup_visibility,lifecycle_state='active',updated_at=excluded.updated_at`, aid, sid, DirectoryID(sid, parentRelative(rel)), rel, a["name"], a["extension"], NaturalSortKey(str(a, "name")), a["size_bytes"], a["modified_ns"], fv, hash, cv, a["format"], a["width"], a["height"], a["read_state"], a["error_code"], a["txt_relative_path"], a["txt_size_bytes"], a["txt_modified_ns"], a["txt_sha256"], tv, a["txt_state"], visibility, at, at)
+			_, e = tx.ExecContext(ctx, `INSERT INTO gallery_assets(id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,file_version,content_sha256,content_version,format,width,height,read_state,error_code,txt_relative_path,txt_size_bytes,txt_modified_ns,txt_sha256,txt_version,txt_state,dedup_visibility,lifecycle_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET directory_id=excluded.directory_id,name=excluded.name,extension=excluded.extension,sort_key=excluded.sort_key,size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,file_version=excluded.file_version,content_sha256=excluded.content_sha256,content_version=excluded.content_version,format=excluded.format,width=excluded.width,height=excluded.height,read_state=excluded.read_state,error_code=excluded.error_code,txt_relative_path=excluded.txt_relative_path,txt_size_bytes=excluded.txt_size_bytes,txt_modified_ns=excluded.txt_modified_ns,txt_sha256=excluded.txt_sha256,txt_version=excluded.txt_version,txt_state=excluded.txt_state,dedup_visibility=excluded.dedup_visibility,lifecycle_state='active',updated_at=excluded.updated_at`, aid, sid, DirectoryID(sid, parentRelative(rel)), rel, a["name"], a["extension"], NaturalSortKey(str(a, "name")), a["size_bytes"], a["modified_ns"], fv, hash, cv, a["format"], a["width"], a["height"], a["read_state"], a["error_code"], a["txt_relative_path"], a["txt_size_bytes"], a["txt_modified_ns"], a["txt_sha256"], tv, a["txt_state"], visibility, at, at)
 			if e != nil {
 				return e
 			}
