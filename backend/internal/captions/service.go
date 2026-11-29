@@ -205,8 +205,18 @@ func (s *Service) write(ctx context.Context, q string, args ...any) error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, q, args...)
-		return e
+		r, e := tx.ExecContext(ctx, q, args...)
+		if e != nil {
+			return e
+		}
+		n, e := r.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n == 0 {
+			return batchNotFound()
+		}
+		return nil
 	})
 }
 func (s *Service) publish(owner captionOwner, batch, reason string, n int) {

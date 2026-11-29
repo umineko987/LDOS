@@ -25,6 +25,29 @@ func (s *Service) batch(ctx context.Context, id string) (Row, error) {
 	r, e := s.deps.Store.QueryRow(ctx, "SELECT "+batchColumns+" FROM caption_batches b WHERE b.id=?", id)
 	return projectBatch(r), e
 }
+func batchNotFound() error {
+	return Fail(404, "caption_batch_not_found", "caption 批次不存在")
+}
+
+// Keep the check, the sidecar write and its journal update together without
+// holding a SQLite write transaction across the filesystem operation.
+func (s *Service) withJournalItem(ctx context.Context, owner captionOwner, batch, asset, state string, fn func() error) error {
+	write := func() error {
+		item, e := s.deps.Store.QueryRow(ctx, `SELECT 1 FROM caption_batch_items i JOIN caption_batches b ON b.id=i.batch_id
+			WHERE b.`+owner.field()+`=? AND i.batch_id=? AND i.asset_id=? AND i.write_state=? AND i.undo_state IS NULL`, owner.id, batch, asset, state)
+		if e != nil {
+			return e
+		}
+		if item == nil {
+			return batchNotFound()
+		}
+		return fn()
+	}
+	if owner.source { // The caller already holds the catalog source lock.
+		return write()
+	}
+	return s.deps.Store.WithDatasetDeletionLock(ctx, owner.id, write)
+}
 func (s *Service) markWritten(ctx context.Context, batch, asset, version string) error {
 	return s.write(ctx, "UPDATE caption_batch_items SET write_state='written',after_version=? WHERE batch_id=? AND asset_id=? AND write_state='planned'", version, batch, asset)
 }
@@ -150,7 +173,7 @@ func (s *Service) Undo(ctx context.Context, id string) (Row, error) {
 		return nil, e
 	}
 	if b == nil {
-		return nil, Fail(404, "caption_batch_not_found", "caption 批次不存在")
+		return nil, batchNotFound()
 	}
 	owner := ownerOfBatch(b)
 	return withCaptionOwner(ctx, s, owner, func(ctx context.Context) (Row, error) {
@@ -164,7 +187,7 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 		return nil, e
 	}
 	if b == nil {
-		return nil, Fail(404, "caption_batch_not_found", "caption 批次不存在")
+		return nil, batchNotFound()
 	}
 	if b["undone_at"] != nil {
 		return nil, Fail(409, "caption_batch_already_undone", "这个批次已经撤销过了")
@@ -231,8 +254,15 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 			v := Text(r["before_text"])
 			before = &v
 		}
-		_, err := s.deps.WriteAnnotation(ctx, aid, before, AnnotationWrite{TXTVersion: a.TXTVersion, DiskVersion: a.DiskVersion, BOM: Number(r["before_bom"]) != 0})
-		if err != nil {
+		e = s.withJournalItem(ctx, owner, id, aid, "written", func() error {
+			_, err := s.deps.WriteAnnotation(ctx, aid, before, AnnotationWrite{TXTVersion: a.TXTVersion, DiskVersion: a.DiskVersion, BOM: Number(r["before_bom"]) != 0})
+			if err == nil {
+				if err = s.write(ctx, "UPDATE caption_batch_items SET undo_state='restored' WHERE batch_id=? AND asset_id=? AND undo_state IS NULL", id, aid); err != nil {
+					return err
+				}
+				restored++
+				return nil
+			}
 			category, reason := failureReason(err)
 			report := Row{"asset_id": aid, "reason": reason}
 			if category == "conflicts" {
@@ -240,11 +270,11 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 			} else {
 				failed = append(failed, report)
 			}
-		} else {
-			if e = s.write(ctx, "UPDATE caption_batch_items SET undo_state='restored' WHERE batch_id=? AND asset_id=?", id, aid); e != nil {
-				return nil, e
-			}
-			restored++
+			return nil
+		})
+		if e != nil {
+			s.finishJob(job, true)
+			return nil, e
 		}
 		s.progress(job, pos+1, len(items))
 	}
@@ -256,8 +286,11 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 		e = s.write(ctx, "UPDATE caption_batches SET undo_stats_json=? WHERE id=? AND undone_at IS NULL", encode(stats), id)
 	}
 	s.finishJob(job, !undone || e != nil)
+	if e != nil {
+		return nil, e
+	}
 	if restored > 0 {
 		s.publish(owner, id, "undo", restored)
 	}
-	return owner.project(Row{"batch_id": id, "undone": undone, "stats": stats, "conflicts": capReports(conflicts), "failed": capReports(failed)}), e
+	return owner.project(Row{"batch_id": id, "undone": undone, "stats": stats, "conflicts": capReports(conflicts), "failed": capReports(failed)}), nil
 }

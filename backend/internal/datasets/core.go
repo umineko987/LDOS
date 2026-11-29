@@ -126,16 +126,21 @@ func (s *Service) Update(ctx context.Context, id string, changes Record) (Record
 	return s.Get(ctx, id)
 }
 func (s *Service) Delete(ctx context.Context, id string) error {
-	e := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		r, e := tx.ExecContext(ctx, "DELETE FROM datasets WHERE id=?", id)
-		if e != nil {
-			return e
-		}
-		n, _ := r.RowsAffected()
-		if n == 0 {
-			return failure(404, "dataset_not_found", "数据集不存在")
-		}
-		return nil
+	e := s.deps.Store.WithDatasetDeletionLock(ctx, id, func() error {
+		return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+			r, e := tx.ExecContext(ctx, "DELETE FROM datasets WHERE id=?", id)
+			if e != nil {
+				return e
+			}
+			n, e := r.RowsAffected()
+			if e != nil {
+				return e
+			}
+			if n == 0 {
+				return failure(404, "dataset_not_found", "数据集不存在")
+			}
+			return nil
+		})
 	})
 	if e == nil {
 		s.PublishUpdated(id, "deleted")

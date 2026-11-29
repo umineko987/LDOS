@@ -158,28 +158,33 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			s.finishJob(job, true)
 			return nil, e
 		}
-		text := Format(v.after)
-		saved, err := s.deps.WriteAnnotation(ctx, v.id, &text, AnnotationWrite{TXTVersion: v.entry.TXTVersion, DiskVersion: v.entry.DiskVersion})
-		if err != nil {
+		e = s.withJournalItem(ctx, owner, batch, v.id, "planned", func() error {
+			text := Format(v.after)
+			saved, err := s.deps.WriteAnnotation(ctx, v.id, &text, AnnotationWrite{TXTVersion: v.entry.TXTVersion, DiskVersion: v.entry.DiskVersion})
+			if err == nil {
+				if err = s.markWritten(ctx, batch, v.id, saved.DiskVersion); err != nil {
+					return err
+				}
+				stats["written"]++
+				return nil
+			}
 			category, reason := failureReason(err)
 			r := Row{"asset_id": v.id, "reason": reason}
 			if category == "conflicts" {
 				// A definitive CAS rejection is not an interrupted write. Clear the
 				// intent even if the request was cancelled after receiving the rejection.
-				if e = s.discardPlanned(context.WithoutCancel(ctx), batch, v.id); e != nil {
-					s.finishJob(job, true)
-					return nil, e
+				if err = s.discardPlanned(context.WithoutCancel(ctx), batch, v.id); err != nil {
+					return err
 				}
 				conflicts = append(conflicts, r)
 			} else {
 				failed = append(failed, r)
 			}
-		} else {
-			if e = s.markWritten(ctx, batch, v.id, saved.DiskVersion); e != nil {
-				s.finishJob(job, true)
-				return nil, e
-			}
-			stats["written"]++
+			return nil
+		})
+		if e != nil {
+			s.finishJob(job, true)
+			return nil, e
 		}
 		done++
 		s.progress(job, done, writes)
@@ -194,6 +199,7 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 	stats["failed"] = len(failed)
 	pending, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id FROM caption_batch_items WHERE batch_id=? AND write_state='planned'", batch)
 	if e != nil {
+		s.finishJob(job, true)
 		return nil, e
 	}
 	if stats["written"] > 0 || len(pending) > 0 {
@@ -202,17 +208,20 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			state = "writing"
 		}
 		e = s.write(ctx, "UPDATE caption_batches SET stats_json=?,state=? WHERE id=?", encode(stats), state, batch)
-		if stats["written"] > 0 {
-			result["batch_id"] = batch
-			s.publish(owner, batch, kind, stats["written"])
-		}
 	} else {
 		e = s.write(ctx, "DELETE FROM caption_batches WHERE id=?", batch)
 	}
+	if e == nil && stats["written"] > 0 {
+		result["batch_id"] = batch
+		s.publish(owner, batch, kind, stats["written"])
+	}
 	s.finishJob(job, len(failed) > 0 || e != nil)
+	if e != nil {
+		return nil, e
+	}
 	result["conflicts"] = capReports(conflicts)
 	result["failed"] = capReports(failed)
-	return result, e
+	return result, nil
 }
 func (s *Service) RunOps(ctx context.Context, id string, o OpsOptions) (Row, error) {
 	return s.runOps(ctx, captionOwner{id: id}, o)
