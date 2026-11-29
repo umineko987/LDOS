@@ -453,8 +453,8 @@ func (s *Service) ListImages(ctx context.Context, q ImageQuery) (ImagePage, erro
 			where = append(where, "a.directory_id=?")
 			args = append(args, q.DirectoryID)
 		} else if rel := str(d, "relative_path"); rel != "" {
-			where = append(where, `a.relative_path LIKE ? ESCAPE '\'`)
-			args = append(args, escapeLike(rel)+"/%")
+			where = append(where, `instr(a.relative_path, ?)=1`)
+			args = append(args, rel+"/")
 		}
 	}
 	if q.SourceID != "" {
@@ -594,19 +594,19 @@ func refreshCountsTx(ctx context.Context, tx *sql.Tx, sourceID string) error {
 	}
 	for _, d := range dirs {
 		rel := str(d, "relative_path")
-		prefix := "%"
+		prefix := ""
 		if rel != "" {
-			prefix = escapeLike(rel) + "/%"
+			prefix = rel + "/"
 		}
 		direct, e := store.QueryRowTx(ctx, tx, `SELECT (SELECT count(*) FROM gallery_directories WHERE parent_id=? AND lifecycle_state='active') dirs,(SELECT count(*) FROM gallery_assets WHERE directory_id=? AND lifecycle_state='active' AND dedup_visibility!='excluded') assets`, d["id"], d["id"])
 		if e != nil {
 			return e
 		}
-		count, e := store.QueryRowTx(ctx, tx, `SELECT count(*) n FROM gallery_assets WHERE source_id=? AND relative_path LIKE ? ESCAPE '\' AND lifecycle_state='active' AND dedup_visibility!='excluded'`, sourceID, prefix)
+		count, e := store.QueryRowTx(ctx, tx, `SELECT count(*) n FROM gallery_assets WHERE source_id=? AND instr(relative_path, ?)=1 AND lifecycle_state='active' AND dedup_visibility!='excluded'`, sourceID, prefix)
 		if e != nil {
 			return e
 		}
-		covers, e := store.QueryRowsTx(ctx, tx, `SELECT id FROM gallery_assets WHERE source_id=? AND relative_path LIKE ? ESCAPE '\' AND lifecycle_state='active' AND dedup_visibility!='excluded' ORDER BY sort_key,name,id LIMIT 9`, sourceID, prefix)
+		covers, e := store.QueryRowsTx(ctx, tx, `SELECT id FROM gallery_assets WHERE source_id=? AND instr(relative_path, ?)=1 AND lifecycle_state='active' AND dedup_visibility!='excluded' ORDER BY sort_key,name,id LIMIT 9`, sourceID, prefix)
 		if e != nil {
 			return e
 		}

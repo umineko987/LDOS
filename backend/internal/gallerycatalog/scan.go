@@ -305,14 +305,7 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			return e
 		}
 		for _, rel := range dirs {
-			var parent any
-			name := str(current, "display_name")
-			if rel != "" {
-				parent = DirectoryID(sid, parentRelative(rel))
-				name = path.Base(rel)
-			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO gallery_directories(id,source_id,parent_id,relative_path,name,sort_key,indexed_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,sort_key=excluded.sort_key,indexed_version=excluded.indexed_version,lifecycle_state='active',updated_at=excluded.updated_at`, DirectoryID(sid, rel), sid, parent, rel, name, NaturalSortKey(name), indexed, at, at)
-			if e != nil {
+			if e = upsertDirectoryTx(ctx, tx, sid, rel, str(current, "display_name"), indexed, at); e != nil {
 				return e
 			}
 		}
@@ -384,6 +377,17 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 		stats["annotation_changed"] = annotationChanged
 		return refreshCountsTx(ctx, tx, sid)
 	})
+}
+
+func upsertDirectoryTx(ctx context.Context, tx *sql.Tx, sid, rel, rootName string, indexed int64, at float64) error {
+	var parent any
+	name := rootName
+	if rel != "" {
+		parent = DirectoryID(sid, parentRelative(rel))
+		name = path.Base(rel)
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO gallery_directories(id,source_id,parent_id,relative_path,name,sort_key,indexed_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,sort_key=excluded.sort_key,indexed_version=excluded.indexed_version,lifecycle_state='active',updated_at=excluded.updated_at`, DirectoryID(sid, rel), sid, parent, rel, name, NaturalSortKey(name), indexed, at, at)
+	return e
 }
 
 type scanOperation struct {
