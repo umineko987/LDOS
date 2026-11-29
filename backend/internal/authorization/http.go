@@ -33,12 +33,14 @@ func fail(w http.ResponseWriter, err error, vault bool) {
 		}
 	}
 	if vault {
-		switch status {
-		case 404:
+		switch {
+		case code == "authorization_legacy_proxy_unselected":
+			message = legacyProxyUnselectedMessage
+		case status == 404:
 			message = "授权目标或会话不存在"
-		case 422:
+		case status == 422:
 			message = "授权请求不符合安全约束"
-		case 413:
+		case status == 413:
 			message = "授权请求体过大"
 		default:
 			message = "授权状态冲突或操作暂时不可用"

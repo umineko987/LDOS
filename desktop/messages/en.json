@@ -1055,6 +1055,7 @@
   "network_input_too_many": "At most 512 nodes at a time",
   "network_legacy": "Legacy API · read-only",
   "network_load_failed": "Could not load: {reason}",
+  "network_login_proxy_legacy_unselected": "The legacy sign-in proxy was not carried over. Choose and save a proxy mode shared by sign-in and model downloads first.",
   "network_login_proxy_restart": "The shared auth browser is using the previous proxy; restart it to apply.",
   "network_login_proxy_save": "Save proxy",
   "network_login_proxy_saved": "Login proxy saved",

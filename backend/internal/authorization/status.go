@@ -129,6 +129,28 @@ func maskedProxy(raw string) any {
 	}
 	return u.Scheme + "://" + userinfo + net.JoinHostPort(u.Hostname(), u.Port())
 }
+func (s *Service) legacyProxyNotSelected(ctx context.Context, selection downloads.Environment) bool {
+	if !selection.ProxySelectionMissing {
+		return false
+	}
+	_, metadata, err := s.vault.Snapshot(ctx, "_authorization_proxy")
+	if err != nil {
+		return false // Cannot establish whether the legacy config was overridden.
+	}
+	if raw, exists := metadata["url"]; exists {
+		if raw == nil {
+			return false // The legacy runtime selection explicitly chose direct access.
+		}
+		if value, ok := raw.(string); ok {
+			if proxy, err := config.NormalizeAuthorizationProxy(value); err == nil {
+				return proxy != ""
+			}
+		}
+	}
+	proxy, err := config.NormalizeAuthorizationProxy(s.settings.AuthorizationProxy)
+	return err == nil && proxy != ""
+}
+
 func (s *Service) ProxyStatus(ctx context.Context) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -163,7 +185,11 @@ func (s *Service) ProxyStatus(ctx context.Context) (map[string]any, error) {
 	if parsed, err := url.Parse(effective); err == nil {
 		credentials = parsed.User != nil
 	}
-	return map[string]any{"proxy_url": maskedProxy(effective), "source": source, "config_proxy_url": nil, "credentials_redacted": credentials, "browser_running": running, "browser_proxy_url": browserURL, "restart_pending": running && browserProxy != effective, "updated_at": nil}, nil
+	status := map[string]any{"proxy_url": maskedProxy(effective), "source": source, "config_proxy_url": nil, "credentials_redacted": credentials, "browser_running": running, "browser_proxy_url": browserURL, "restart_pending": running && browserProxy != effective, "updated_at": nil}
+	if s.legacyProxyNotSelected(ctx, selection) {
+		status["legacy_selection_required"] = true
+	}
+	return status, nil
 }
 
 // Keep the legacy endpoint as an alias for the shared login/model proxy setting.

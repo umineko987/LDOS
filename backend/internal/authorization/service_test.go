@@ -452,6 +452,67 @@ func TestPixivSuccessCommitsAndDisposesSession(t *testing.T) {
 	}
 }
 
+func TestLegacyProxyNoticeRequiresKnownMissingSharedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, legacyConfig, sharedFile string
+		metadata                       map[string]any
+		warn                           bool
+	}{
+		{name: "no-legacy-value"},
+		{name: "legacy-config", legacyConfig: "socks5://legacy.example:1080", warn: true},
+		{name: "legacy-metadata", sharedFile: `{"hf_mirror":null}`, metadata: map[string]any{"url": "http://fixture:private-fixture@legacy.example:8080"}, warn: true},
+		{name: "legacy-metadata-direct", legacyConfig: "socks5://legacy.example:1080", metadata: map[string]any{"url": ""}},
+		{name: "legacy-metadata-null", legacyConfig: "socks5://legacy.example:1080", metadata: map[string]any{"url": nil}},
+		{name: "shared-explicit-direct", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{"proxy_mode":"none"}`},
+		{name: "shared-unknown", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{"proxy_mode":"unknown"}`},
+		{name: "shared-corrupt", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			browser := &fakeBrowser{}
+			s, _ := fixture(t, browser)
+			s.settings.AuthorizationProxy = tc.legacyConfig
+			runtime := t.TempDir()
+			s.downloads = downloads.New(runtime)
+			if tc.sharedFile != "" {
+				if err := os.WriteFile(filepath.Join(runtime, downloads.SettingsFilename), []byte(tc.sharedFile), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.metadata != nil {
+				if err := s.vault.SetMetadata(ctx, "_authorization_proxy", tc.metadata); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, err := s.ProxyStatus(ctx)
+			projected := vaultProxy(status)
+			if err != nil || (projected["legacy_selection_required"] == true) != tc.warn || projected["source"] != "none" || projected["proxy_url"] != nil {
+				t.Fatal(projected, err)
+			}
+			modelProxy, err := s.downloads.Resolve(ctx, "model-test", downloads.Overrides{})
+			if err != nil || modelProxy.ProxySource != "none" || modelProxy.Proxy != nil {
+				t.Fatal("model proxy changed", modelProxy, err)
+			}
+			if !tc.warn {
+				if proxy, err := s.resolveLoginProxy(ctx, "fixture"); err != nil || proxy.Proxy != nil {
+					t.Fatal(proxy, err)
+				}
+				return
+			}
+			for _, route := range []string{"/api/v1/auth/twitter/login/start?view=vault", "/api/v1/auth/pixiv/oauth/manual?view=vault"} {
+				w := httptest.NewRecorder()
+				s.Handler().ServeHTTP(w, httptest.NewRequest("POST", route, nil))
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "authorization_legacy_proxy_unselected") || strings.Contains(w.Body.String(), "legacy.example") || strings.Contains(w.Body.String(), "private-fixture") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+			}
+			if s.activeID != "" || browser.ProfilePresent() {
+				t.Fatal("started login without a shared selection")
+			}
+		})
+	}
+}
+
 func TestLoginAndModelDownloadsShareProxySettings(t *testing.T) {
 	ctx := context.Background()
 	browser := &fakeBrowser{cookies: func(_ context.Context, site string) ([]authbrowser.Cookie, error) { return cookiesFor(site), nil }}

@@ -334,6 +334,7 @@ export interface AuthorizationProxyView {
   readonly proxyUrl: string | null;
   readonly browserRunning: boolean;
   readonly restartPending: boolean;
+  readonly legacySelectionRequired: boolean;
 }
 
 export interface AccountsView {
@@ -402,6 +403,7 @@ export function accountsView(value: VaultStatuses | LegacyAuthStatuses): Account
         proxyUrl: value.authorization_proxy.proxy_url ?? null,
         browserRunning: value.authorization_proxy.browser_running,
         restartPending: value.authorization_proxy.restart_pending,
+        legacySelectionRequired: value.authorization_proxy.legacy_selection_required === true,
       },
     };
   }
@@ -414,6 +416,7 @@ export function accountsView(value: VaultStatuses | LegacyAuthStatuses): Account
       proxyUrl: text(authProxy?.proxy_url),
       browserRunning: flag(authProxy?.browser_running),
       restartPending: flag(authProxy?.restart_pending),
+      legacySelectionRequired: false,
     },
   };
 }

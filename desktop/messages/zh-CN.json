@@ -1055,6 +1055,7 @@
   "network_input_too_many": "一次最多添加 512 个节点",
   "network_legacy": "旧版接口 · 只读",
   "network_load_failed": "读取失败：{reason}",
+  "network_login_proxy_legacy_unselected": "旧版登录代理未沿用。请先在登录与模型下载共用的代理设置中选择并保存模式。",
   "network_login_proxy_restart": "共享授权浏览器正在使用旧代理，重启浏览器后生效。",
   "network_login_proxy_save": "保存代理",
   "network_login_proxy_saved": "登录代理已保存",

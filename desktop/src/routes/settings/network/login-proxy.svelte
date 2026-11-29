@@ -51,7 +51,11 @@
   ]);
 
   const error = $derived(base ? validateProxySelection(draft, base.custom_proxy) : null);
-  const changes = $derived(base ? proxySelectionChanges(base, draft) : null);
+  const changes = $derived(
+    base
+      ? proxySelectionChanges(base, draft) ?? (authorizationProxy.legacySelectionRequired ? { proxy_mode: draft.proxyMode } : null)
+      : null,
+  );
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -74,6 +78,9 @@
     <span class="text-2xs text-fg3">{m.network_accounts_proxy_hint()}</span>
   </div>
 
+  {#if authorizationProxy.legacySelectionRequired}
+    <p class="mt-2 text-xs text-warn" role="status">{m.network_login_proxy_legacy_unselected()}</p>
+  {/if}
   {#if settings.error}
     <p class="mt-2 text-xs text-danger" role="alert">{m.downloads_load_failed({ reason: apiErrorMessage(settings.error) })}</p>
   {:else if base}

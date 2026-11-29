@@ -135,6 +135,22 @@ func New(parent context.Context, settings config.Auth, configPath string, vault 
 	}
 }
 
+func (s *Service) resolveLoginProxy(ctx context.Context, id string) (downloads.Environment, error) {
+	proxy, err := s.downloads.Resolve(ctx, "authorization:"+id, downloads.Overrides{Token: downloads.Null(), HFMirror: downloads.Null()})
+	if errors.Is(err, downloads.ErrProxyUnavailable) {
+		return downloads.Environment{}, problem("authorization_proxy_unavailable", "登录与模型下载共用的代理池不可用，请先启动代理池或修改代理设置")
+	}
+	if err != nil {
+		return downloads.Environment{}, problem("authorization_proxy_unavailable", "无法读取登录与模型下载的代理设置")
+	}
+	if s.legacyProxyNotSelected(ctx, proxy) {
+		return downloads.Environment{}, problem("authorization_legacy_proxy_unselected", legacyProxyUnselectedMessage)
+	}
+	return proxy, nil
+}
+
+const legacyProxyUnselectedMessage = "旧版登录代理未沿用。请先在登录与模型下载共用的代理设置中选择并保存模式。"
+
 func (s *Service) Start(ctx context.Context, input string) (map[string]any, error) {
 	site, err := normalize(input)
 	if err != nil {
@@ -163,7 +179,7 @@ func (s *Service) Start(ctx context.Context, input string) (map[string]any, erro
 		}
 	}
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")
-	proxy, err := s.downloads.Resolve(ctx, "authorization:"+id, downloads.Overrides{Token: downloads.Null(), HFMirror: downloads.Null()})
+	proxy, err := s.resolveLoginProxy(ctx, id)
 	if err != nil {
 		if errors.Is(err, downloads.ErrProxyUnavailable) {
 			return nil, problem("authorization_proxy_unavailable", "登录与模型下载共用的代理池不可用，请先启动代理池或修改代理设置")
@@ -226,7 +242,7 @@ func (s *Service) StartPixivManual(ctx context.Context) (map[string]any, error) 
 		return nil, problem("pixiv_oauth_start_failed", "启动 Pixiv 登录授权失败")
 	}
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")
-	proxy, err := s.downloads.Resolve(ctx, "authorization:"+id, downloads.Overrides{Token: downloads.Null(), HFMirror: downloads.Null()})
+	proxy, err := s.resolveLoginProxy(ctx, id)
 	if err != nil {
 		if errors.Is(err, downloads.ErrProxyUnavailable) {
 			return nil, problem("authorization_proxy_unavailable", "登录与模型下载共用的代理池不可用，请先启动代理池或修改代理设置")

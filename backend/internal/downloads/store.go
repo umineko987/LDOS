@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,9 +58,10 @@ type View struct {
 }
 
 type settings struct {
-	HFMirror    *string `json:"hf_mirror"`
-	ProxyMode   string  `json:"proxy_mode"`
-	CustomProxy *string `json:"custom_proxy"`
+	HFMirror              *string `json:"hf_mirror"`
+	ProxyMode             string  `json:"proxy_mode"`
+	CustomProxy           *string `json:"custom_proxy"`
+	ProxySelectionMissing bool    `json:"-"`
 }
 
 // Pool leases an endpoint until Release. An empty endpoint means no node is available.
@@ -88,12 +90,15 @@ func (s *Store) loadLocked() (settings, error) {
 		if errors.Is(err, errUnsafePath) {
 			return current, err
 		}
+		current.ProxySelectionMissing = errors.Is(err, os.ErrNotExist)
 		return current, nil // Missing/unreadable/corrupt settings use defaults.
 	}
 	var raw map[string]json.RawMessage
-	if !utf8.Valid(data) || json.Unmarshal(data, &raw) != nil {
+	if !utf8.Valid(data) || json.Unmarshal(data, &raw) != nil || raw == nil {
 		return current, nil
 	}
+	_, hasProxyMode := raw["proxy_mode"]
+	current.ProxySelectionMissing = !hasProxyMode
 	var value string
 	if json.Unmarshal(raw["hf_mirror"], &value) == nil {
 		current.HFMirror, _ = normalizeMirror(&value)
@@ -309,11 +314,12 @@ type Overrides struct {
 }
 
 type Environment struct {
-	HFEndpoint  *string `json:"hf_endpoint"`
-	Proxy       *string `json:"-"`
-	Token       *string `json:"-"`
-	ProxySource string  `json:"proxy_source"`
-	LeaseOwner  *string `json:"-"`
+	HFEndpoint            *string `json:"hf_endpoint"`
+	Proxy                 *string `json:"-"`
+	Token                 *string `json:"-"`
+	ProxySource           string  `json:"proxy_source"`
+	LeaseOwner            *string `json:"-"`
+	ProxySelectionMissing bool    `json:"-"` // Known absent, not merely using fallback defaults.
 }
 
 // Formatting an environment must never disclose credentials or the HF token.
@@ -330,7 +336,7 @@ func (s *Store) ProxySettings() (Environment, error) {
 	if err != nil {
 		return Environment{}, err
 	}
-	env := Environment{ProxySource: current.ProxyMode}
+	env := Environment{ProxySource: current.ProxyMode, ProxySelectionMissing: current.ProxySelectionMissing}
 	if current.ProxyMode == "custom" {
 		env.Proxy = current.CustomProxy
 	}
@@ -347,7 +353,7 @@ func (s *Store) Resolve(ctx context.Context, owner string, overrides Overrides) 
 	if err != nil {
 		return Environment{}, err
 	}
-	env := Environment{HFEndpoint: current.HFMirror, Token: token, ProxySource: "none"}
+	env := Environment{HFEndpoint: current.HFMirror, Token: token, ProxySource: "none", ProxySelectionMissing: current.ProxySelectionMissing}
 	if overrides.HFMirror.Set {
 		env.HFEndpoint = overrides.HFMirror.Value
 	}

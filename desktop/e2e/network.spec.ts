@@ -314,6 +314,29 @@ test("站点策略：编辑时校验范围，保存和恢复默认", async ({ pa
   expect(writes[1]).toMatchObject({ method: "DELETE", path: "/api/v1/sites/policies/pixiv", view: "policy" });
 });
 
+test("登录代理：旧值未沿用时可以明确保存直连", async ({ page }) => {
+  let selectionRequired = true;
+  const writes: unknown[] = [];
+  await mockNetworkBackend(page, {
+    accounts: () => ({ ...VAULT, authorization_proxy: { ...VAULT.authorization_proxy, legacy_selection_required: selectionRequired } }),
+  });
+  await mockApi(page, "put", "/api/v1/settings/downloads", (request) => {
+    writes.push(request.postDataJSON());
+    selectionRequired = false;
+    return { body: DOWNLOADS };
+  });
+  await page.goto("/#/settings/network");
+  const proxy = page.getByTestId("network-login-proxy");
+  await expect(proxy).toContainText("旧版登录代理未沿用");
+  const save = proxy.getByTestId("network-login-proxy-save");
+  await expect(save).toBeEnabled();
+  expect(writes).toEqual([]);
+  await save.click();
+  await expect(proxy).not.toContainText("旧版登录代理未沿用");
+  await expect(save).toBeDisabled();
+  expect(writes).toEqual([{ clear_hf_token: false, proxy_mode: "none" }]);
+});
+
 test("登录代理：就在网络页切换直连/代理池/自定义代理并直接保存", async ({ page }) => {
   let settings: DownloadSettingsView = { ...DOWNLOADS };
   const writes: unknown[] = [];
