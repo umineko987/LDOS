@@ -21,13 +21,16 @@ func TestRegisterDatasetExportReusesSourceAndPreservesTrash(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "exported copy")
 	picture(t, path, "image.png")
 	committed := exportDirectory(t, path)
-	must(t, s.RegisterDatasetExport(ctx, path, committed))
+	sourceID, directoryID, err := s.RegisterDatasetExport(ctx, path, committed)
+	must(t, err)
 	sources, err := s.ListSources(ctx)
 	must(t, err)
 	if len(sources) != 1 || str(sources[0], "display_name") != filepath.Base(path) || num(sources[0], "asset_count") != 1 {
 		t.Fatal(sources)
 	}
-	sourceID := str(sources[0], "source_id")
+	if sourceID != str(sources[0], "source_id") || directoryID != str(sources[0], "root_directory_id") {
+		t.Fatal(sourceID, directoryID, sources)
+	}
 	assetID := str(imageAt(t, s, sourceID, "image.png"), "asset_id")
 	_, err = s.Trash(ctx, Selection{AssetIDs: []string{assetID}})
 	must(t, err)
@@ -37,7 +40,11 @@ func TestRegisterDatasetExportReusesSourceAndPreservesTrash(t *testing.T) {
 	// Even if a file with the same relative path reappears, it stays hidden.
 	picture(t, path, "image.png")
 	picture(t, path, "new.png")
-	must(t, s.RegisterDatasetExport(ctx, path, committed))
+	reusedSource, reusedDirectory, err := s.RegisterDatasetExport(ctx, path, committed)
+	must(t, err)
+	if reusedSource != sourceID || reusedDirectory != directoryID {
+		t.Fatal(reusedSource, reusedDirectory)
+	}
 	sources, err = s.ListSources(ctx)
 	must(t, err)
 	if len(sources) != 1 || str(sources[0], "source_id") != sourceID {
@@ -82,7 +89,13 @@ func TestRegisterDatasetExportRescansContainingSourceAfterRunningScan(t *testing
 	picture(t, path, "image.png")
 	committed := exportDirectory(t, path)
 	result := make(chan error, 1)
-	go func() { result <- s.RegisterDatasetExport(ctx, path, committed) }()
+	go func() {
+		sid, did, err := s.RegisterDatasetExport(ctx, path, committed)
+		if err == nil && (sid != sourceID || did != DirectoryID(sourceID, "exported")) {
+			t.Errorf("wrong location: %q %q", sid, did)
+		}
+		result <- err
+	}()
 	close(release)
 	select {
 	case err := <-result:
@@ -111,12 +124,15 @@ func TestRegisterDatasetExportRejectsOverlappingOrReplacedRoot(t *testing.T) {
 	original, err := s.ImportSource(ctx, child, "")
 	must(t, err)
 	committed := exportDirectory(t, path)
-	wantError(t, s.RegisterDatasetExport(ctx, path, committed), "source_conflict")
+	_, _, err = s.RegisterDatasetExport(ctx, path, committed)
+	wantError(t, err, "source_conflict")
 	must(t, os.Rename(path, path+"-moved"))
 	picture(t, path, "wrong-image.png")
-	wantError(t, s.RegisterDatasetExport(ctx, path, committed), "unsafe_source_path")
+	_, _, err = s.RegisterDatasetExport(ctx, path, committed)
+	wantError(t, err, "unsafe_source_path")
 	must(t, os.Symlink(path+"-moved", path+"-link"))
-	wantError(t, s.RegisterDatasetExport(ctx, path+"-link", committed), "unsafe_source_path")
+	_, _, err = s.RegisterDatasetExport(ctx, path+"-link", committed)
+	wantError(t, err, "unsafe_source_path")
 	sources, err := s.ListSources(ctx)
 	must(t, err)
 	if len(sources) != 1 || sources[0]["source_id"] != original["source_id"] {
@@ -129,7 +145,11 @@ func TestRegisterDatasetExportReportsScanFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "exported")
 	picture(t, path, "image.png")
 	must(t, s.exec(ctx, `CREATE TRIGGER fail_export_scan BEFORE INSERT ON gallery_assets BEGIN SELECT RAISE(FAIL, 'test scan failure'); END`))
-	wantError(t, s.RegisterDatasetExport(ctx, path, exportDirectory(t, path)), "gallery_scan_failed")
+	sourceID, directoryID, err := s.RegisterDatasetExport(ctx, path, exportDirectory(t, path))
+	wantError(t, err, "gallery_scan_failed")
+	if sourceID != "" || directoryID != "" {
+		t.Fatal(sourceID, directoryID)
+	}
 	sources, err := s.ListSources(ctx)
 	must(t, err)
 	if len(sources) != 1 || num(sources[0], "asset_count") != 0 {

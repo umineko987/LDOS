@@ -18,7 +18,9 @@ func (f *fixture) createExport(options Record) string {
 	if options == nil {
 		options = Record{}
 	}
-	options["target_path"] = f.target
+	if _, ok := options["target_path"]; !ok {
+		options["target_path"] = f.target
+	}
 	job, e := f.s.CreateExport(f.ctx, f.dataset, options)
 	if e != nil {
 		f.t.Fatal(e)
@@ -184,9 +186,9 @@ func TestExportSnapshotSurvivesRestartAndSkipsStaged(t *testing.T) {
 func TestExportRecoversRenameBeforeSuccessRecord(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "image"})
 	var handoffs []string
-	f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) error {
+	f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) (string, string, error) {
 		handoffs = append(handoffs, path)
-		return nil
+		return "", "", nil
 	}
 	f.s.afterCommit = func(string) error { return errSimulatedCrash }
 	id := f.createExport(nil)
@@ -214,9 +216,9 @@ func TestExportRecoversRenameBeforeSuccessRecord(t *testing.T) {
 }
 func TestExportCancellationRollsBackAndDoesNotTouchSources(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "first", "b.png": "second"})
-	f.s.deps.RegisterExport = func(context.Context, string, *os.File) error {
+	f.s.deps.RegisterExport = func(context.Context, string, *os.File) (string, string, error) {
 		t.Error("cancelled export was sent to gallery")
-		return nil
+		return "", "", nil
 	}
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -282,9 +284,9 @@ func TestExportShutdownKeepsPartialProgress(t *testing.T) {
 func TestExportTargetConflictCanResume(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "image"})
 	handoffs := 0
-	f.s.deps.RegisterExport = func(context.Context, string, *os.File) error {
+	f.s.deps.RegisterExport = func(context.Context, string, *os.File) (string, string, error) {
 		handoffs++
-		return nil
+		return "", "", nil
 	}
 	f.s.afterItem = func(string, int) error { return os.Mkdir(filepath.Join(f.target, "10_char_tok"), 0700) }
 	id := f.createExport(nil)

@@ -55,6 +55,47 @@ func TestExportRegistersAndScansFinalCopy(t *testing.T) {
 	if err != nil || len(page.Assets) != 1 || page.Assets[0]["relative_path"] != "a.png" {
 		t.Fatal(page, err)
 	}
+	location := object(job["gallery_location"])
+	if location["source_id"] != sourceID || location["directory_id"] != root["root_directory_id"] {
+		t.Fatal(job)
+	}
+
+	// Same display name, different targets, including a child of an existing source.
+	other := t.TempDir()
+	second := f.wait(f.createExport(Record{"target_path": other}), "succeeded")
+	parent := t.TempDir()
+	containing, err := catalog.ImportSource(f.ctx, parent, "Containing gallery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := f.wait(f.createExport(Record{"target_path": parent}), "succeeded")
+	for _, record := range []Record{job, second, third} {
+		location := object(record["gallery_location"])
+		directory, err := catalog.GetDirectory(f.ctx, str(location["directory_id"]))
+		if err != nil || directory["source_id"] != location["source_id"] || record["folder_name"] != job["folder_name"] {
+			t.Fatal(record, directory, err)
+		}
+		source, err := catalog.Source(f.ctx, str(location["source_id"]))
+		if err != nil || filepath.Join(str(source["root_path"]), str(directory["relative_path"])) != record["output_path"] {
+			t.Fatal(record, source, directory, err)
+		}
+	}
+	if object(third["gallery_location"])["source_id"] != containing["source_id"] || object(third["gallery_location"])["directory_id"] == containing["root_directory_id"] {
+		t.Fatal(third)
+	}
+
+	// A replacement at the same path must not inherit the historical review link.
+	out := str(job["output_path"])
+	if err := os.Rename(out, out+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	job, err = f.s.GetExport(f.ctx, id)
+	if err != nil || job["gallery_location"] != nil {
+		t.Fatal(job, err)
+	}
 }
 
 func TestExportGalleryWarningDoesNotFailFileCopy(t *testing.T) {
@@ -64,15 +105,15 @@ func TestExportGalleryWarningDoesNotFailFileCopy(t *testing.T) {
 	} {
 		t.Run(tc.warning, func(t *testing.T) {
 			f := newFixture(t, map[string]string{"a.png": "image"})
-			f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) error {
+			f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) (string, string, error) {
 				if path != filepath.Join(f.target, "10_char_tok") {
 					t.Errorf("gallery received wrong path: %q", path)
 				}
-				return failure(409, tc.failure, "")
+				return "", "", failure(409, tc.failure, "")
 			}
 			id := f.createExport(nil)
 			job := f.wait(id, "succeeded")
-			if job["gallery_warning"] != tc.warning || job["error_code"] != nil || job["resumable"] != false {
+			if job["gallery_warning"] != tc.warning || job["gallery_location"] != nil || job["error_code"] != nil || job["resumable"] != false {
 				t.Fatal(job)
 			}
 			if got := readFile(t, filepath.Join(str(job["output_path"]), "a.png")); got != "image" {

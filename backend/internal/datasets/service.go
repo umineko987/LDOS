@@ -54,7 +54,8 @@ type Dependencies struct {
 	Crawls   Crawls
 
 	// RegisterExport receives the final path and a borrowed descriptor for the durable copy.
-	RegisterExport func(context.Context, string, *os.File) error
+	// On success it returns the indexed source ID and directory ID of that copy.
+	RegisterExport func(context.Context, string, *os.File) (sourceID, directoryID string, err error)
 }
 
 type Error struct {

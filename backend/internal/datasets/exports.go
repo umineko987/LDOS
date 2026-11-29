@@ -65,7 +65,9 @@ func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 	if e != nil {
 		return nil, e
 	}
-	var details, code, galleryWarning any
+	var details, code, galleryWarning, galleryLocation any
+	folder := str(o["folder_name"])
+	output := filepath.Join(str(r["target_path"]), folder)
 	if event != nil {
 		result := object(event["detail_json"])["details"]
 		switch str(r["status"]) {
@@ -73,13 +75,40 @@ func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 			details = result
 		case "succeeded":
 			galleryWarning = object(result)["gallery_warning"]
+			galleryLocation, e = s.reviewExportLocation(ctx, id, output, object(object(result)["gallery_location"]))
+			if e != nil {
+				return nil, e
+			}
 		}
 	}
 	if str(r["error_class"]) != "" {
 		code = r["error_class"]
 	}
-	folder := str(o["folder_name"])
-	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": filepath.Join(str(r["target_path"]), folder), "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]), "copied_bytes": progress["bytes"], "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
+	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": output, "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]), "copied_bytes": progress["bytes"], "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "gallery_location": galleryLocation, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
+}
+
+func (s *Service) reviewExportLocation(ctx context.Context, id, output string, location Record) (any, error) {
+	if str(location["source_id"]) == "" || str(location["directory_id"]) == "" {
+		return nil, nil
+	}
+	row, err := s.deps.Store.QueryRow(ctx, `SELECT s.root_path,d.relative_path FROM gallery_sources s
+		JOIN gallery_directories d ON d.source_id=s.id WHERE s.id=? AND d.id=? AND d.lifecycle_state='active'`, location["source_id"], location["directory_id"])
+	if err != nil || row == nil {
+		return nil, err
+	}
+	if filepath.Join(str(row["root_path"]), str(row["relative_path"])) != output {
+		return nil, nil
+	}
+	// Directory IDs can be reused at the same path. Don't link a historical
+	// export to a replacement folder, even if it has already been indexed.
+	identity, ok, err := s.stagingIdentity(ctx, id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if verifyDirectory(output, identity) != nil {
+		return nil, nil
+	}
+	return location, nil
 }
 func (s *Service) reserveLocked(id, key string) (context.Context, error) {
 	if s.stopping || s.ctx.Err() != nil {

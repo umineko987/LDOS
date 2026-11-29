@@ -71,7 +71,7 @@ func (s *Service) finishCommittedExport(id string, output *committedExport) erro
 	if register := s.deps.RegisterExport; register != nil {
 		// Once the rename is durable, cancellation no longer rolls it back. A
 		// service shutdown leaves this in flight for the next startup to retry.
-		err := register(s.ctx, str(output.stats["output_path"]), output.dir)
+		sourceID, directoryID, err := register(s.ctx, str(output.stats["output_path"]), output.dir)
 		if s.ctx.Err() != nil {
 			return s.ctx.Err()
 		}
@@ -81,6 +81,8 @@ func (s *Service) finishCommittedExport(id string, output *committedExport) erro
 				warning = "gallery_scan_failed"
 			}
 			details = Record{"gallery_warning": warning}
+		} else {
+			details = Record{"gallery_location": Record{"source_id": sourceID, "directory_id": directoryID}}
 		}
 	}
 	return s.finishExport(context.Background(), id, "succeeded", "", output.stats, details)
