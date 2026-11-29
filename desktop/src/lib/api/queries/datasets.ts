@@ -237,7 +237,7 @@ export function datasetInvalidation<K extends DatasetEventKind>(
   if (kind === "resync") return [datasetKeys.all];
   const { dataset_id: id } = event as DomainEvents["dataset.updated"];
   const reason = kind === "dataset.updated" ? (event as DomainEvents["dataset.updated"]).reason : undefined;
-  if (reason === "deleted") return [datasetKeys.list(), datasetKeys.dataset(id)];
+  if (reason === "deleted") return [datasetKeys.list(), datasetKeys.detail(id)];
   const keys: (readonly unknown[])[] = [
     datasetKeys.list(),
     datasetKeys.detail(id),
@@ -249,7 +249,7 @@ export function datasetInvalidation<K extends DatasetEventKind>(
   return [...keys, datasetKeys.roots(id), datasetKeys.hashing(id), datasetKeys.crawls(id), datasetKeys.membersAll(id)];
 }
 
-/** 让事件对应的查询失效；数据集被删时顺带丢掉它的缓存，不再重新请求。 */
+/** 删除时丢掉闲置缓存，保留活跃详情查询，让它重新请求并收到 404。 */
 export function invalidateForDatasetEvent<K extends DatasetEventKind>(
   client: QueryClient,
   kind: K,
@@ -257,7 +257,8 @@ export function invalidateForDatasetEvent<K extends DatasetEventKind>(
 ): void {
   if (kind === "dataset.updated" && (event as DomainEvents["dataset.updated"]).reason === "deleted") {
     const id = (event as DomainEvents["dataset.updated"]).dataset_id;
-    client.removeQueries({ queryKey: datasetKeys.dataset(id) });
+    client.removeQueries({ queryKey: datasetKeys.dataset(id), type: "inactive" });
+    void client.cancelQueries({ queryKey: datasetKeys.detail(id), exact: true });
   }
   for (const queryKey of datasetInvalidation(kind, event)) void client.invalidateQueries({ queryKey });
 }

@@ -1,5 +1,5 @@
-import { QueryClient } from "@tanstack/svelte-query";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryObserver } from "@tanstack/svelte-query";
+import { describe, expect, it, vi } from "vitest";
 
 import { createApi } from "../client.ts";
 import {
@@ -233,7 +233,7 @@ describe("dataset invalidation", () => {
     expect(datasetInvalidation("resync", { last_event_id: "1", reason: "gap" })).toEqual([datasetKeys.all]);
     expect(datasetInvalidation("dataset.updated", { dataset_id: "ds1", reason: "deleted" })).toEqual([
       datasetKeys.list(),
-      datasetKeys.dataset("ds1"),
+      datasetKeys.detail("ds1"),
     ]);
     expect(datasetInvalidation("dataset.updated", { dataset_id: "ds1", reason: "updated" })).toEqual(ALWAYS);
     expect(datasetInvalidation("dataset.updated", { dataset_id: "ds1", reason: "captions" })).toEqual(ALWAYS);
@@ -251,7 +251,7 @@ describe("dataset invalidation", () => {
     ).toEqual([...ALWAYS, ...MEMBERS]);
   });
 
-  it("删除时移除缓存，其余只标记失效", () => {
+  it("删除时移除闲置缓存，其余只标记失效", () => {
     const queries = client();
     queries.setQueryData(datasetKeys.detail("ds1"), DETAIL);
     queries.setQueryData(datasetKeys.roots("ds1"), []);
@@ -268,5 +268,23 @@ describe("dataset invalidation", () => {
     expect(queries.getQueryData(datasetKeys.roots("ds1"))).toBeUndefined();
     expect(queries.getQueryState(datasetKeys.list())?.isInvalidated).toBe(true);
     expect(queries.getQueryData(datasetKeys.detail("ds2"))).toBe(DETAIL);
+  });
+
+  it("删除事件保留活跃详情查询，重新请求并收到 404", async () => {
+    let deleted = false;
+    const { api, requests } = fakeApi(() => deleted ? { status: 404 } : { body: DETAIL });
+    const queries = client();
+    const options = { ...datasetDetailQuery(api, "ds1"), staleTime: Infinity };
+    await queries.fetchQuery(options);
+    const observer = new QueryObserver(queries, options);
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      deleted = true;
+      invalidateForDatasetEvent(queries, "dataset.updated", { dataset_id: "ds1", reason: "deleted" });
+      await vi.waitFor(() => expect(observer.getCurrentResult().error).toMatchObject({ status: 404 }));
+      expect(requests).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
   });
 });

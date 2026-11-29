@@ -1,5 +1,6 @@
 import type { Locator } from "@playwright/test";
 
+import { FakeDatasets } from "./fixtures/datasets";
 import { expect, test } from "./fixtures/test";
 
 /** 圆点中心和当前项锚点中心的纵向距离。 */
@@ -37,12 +38,15 @@ test("侧栏导航切换页面，金色圆点跟到当前项", async ({ page }) 
 });
 
 test("数据集阶段和设置分区各有自己的圆点", async ({ page }) => {
-  await page.goto("/#/datasets/demo/tag");
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "圆点数据集" });
+  await backend.install(page);
+  await page.goto(`/#/datasets/${id}/tag`);
   const rail = page.getByTestId("stage-rail");
-  await expect(page.getByRole("heading", { name: "数据集 demo" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "圆点数据集" })).toBeVisible();
   await expect(rail.locator('[data-stage="tag"]')).toHaveAttribute("aria-current", "page");
-  await rail.getByRole("link", { name: "导出" }).click();
-  await expect(page).toHaveURL(/#\/datasets\/demo\/export$/);
+  await rail.getByRole("link", { name: /^导出/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
   await expect
     .poll(() => dotOffset(rail.getByTestId("nav-dot"), rail.locator('[data-stage="export"] [data-dot-anchor]')))
     .toBeLessThan(1);

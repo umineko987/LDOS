@@ -1,7 +1,7 @@
 import type { Locator } from "@playwright/test";
 
 import { FakeDatasets } from "./fixtures/datasets";
-import { sseBody } from "./fixtures/jobs";
+import { mockEvents, sseBody } from "./fixtures/jobs";
 import { expect, test } from "./fixtures/test";
 
 /** 圆点左缘和当前段锚点（标签后面的零宽占位）的横向距离。 */
@@ -140,6 +140,26 @@ test("浏览器发出 offline 后，本机数据集详情仍可读取", async ({
   await detail;
 });
 
+test("当前数据集被别处删除后重读收到 404，停止该集操作", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "即将删除", members: 1 });
+  await backend.install(page);
+  await page.goto(`/#/datasets/${id}/collect`);
+  await expect(page.getByRole("heading", { name: "即将删除" })).toBeVisible();
+  await expect(page.getByTestId("collect-add-folder")).toBeVisible();
+  const missing = page.waitForResponse((response) =>
+    response.status() === 404 && new URL(response.url()).pathname === `/api/v1/datasets/${id}`,
+  );
+  backend.datasets.delete(id);
+  await mockEvents(page, [{ event: "dataset.updated", id: "e2e-1", data: { dataset_id: id, reason: "deleted" } }]);
+  await missing;
+  await expect(page.getByTestId("dataset-missing")).toBeVisible();
+  await expect(page.getByTestId("collect-add-folder")).toHaveCount(0);
+  await expect(page.getByTestId("dataset-header")).toHaveCount(0);
+  await page.keyboard.press("]");
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/collect$`));
+});
+
 test("网格方向键移动焦点，Space 打开查看器，←/→ 翻页，Esc 关闭后焦点停在看过的那张", async ({ page }) => {
   const backend = new FakeDatasets();
   const id = backend.add({ name: "画风 B", kind: "style", members: 30 });
@@ -233,6 +253,13 @@ test("[ 和 ] 在阶段之间切换，金色圆点跟到当前段", async ({ pag
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
   await page.keyboard.press("]");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
+  // 导出 → 键盘环绕到采集 → 鼠标回到导出，下一次键盘仍应从导出起步。
+  await page.keyboard.press("]");
+  await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
+  await rail.locator('[data-stage="export"]').click();
+  await expect(rail.locator('[data-stage="export"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("]");
+  await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
 });
 
 test("记住上次访问的阶段：首页卡片和 /datasets/[id] 直接落回该阶段", async ({ page }) => {
