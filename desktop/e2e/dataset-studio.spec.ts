@@ -195,3 +195,44 @@ test("数据集标签工作室黑名单持久化到 config 并与导出页同步
   await expect(page.getByTestId("export-plan")).toBeVisible();
   expect(exports.requests.at(-1)).toMatchObject({ dry_run: true, tag_blacklist: ["watermark"] });
 });
+
+test("特征提纯视图：保护触发词、支持一键黑名单与批量从标注移除", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "distill-ds", kind: "character", members: 4, trigger_word: "sks" });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  for (let index = 0; index < 4; index += 1) {
+    tagger.score(assetId(index), { "1girl": 0.95, smile: index < 2 ? 0.8 : 0.1 });
+    captions.set(assetId(index), index < 2 ? "sks, 1girl, smile, watermark" : "sks, 1girl, watermark");
+  }
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").getByRole("button", { name: "标签工作室" }).click();
+  await expect(page.getByTestId("studio-distill-open")).toBeVisible();
+  await page.getByTestId("studio-distill-open").click();
+
+  const pane = page.getByTestId("studio-distill-pane");
+  await expect(pane).toBeVisible();
+  await expect(pane.locator('[data-distill-tag="sks"] [role="checkbox"]')).toBeDisabled();
+  await expect(pane.locator('[data-distill-tag="1girl"]')).toHaveAttribute("data-recommended", "true");
+  await expect(pane.locator('[data-distill-tag="watermark"]')).toHaveAttribute("data-recommended", "true");
+
+  // 取消勾选 1girl，只保留 watermark 批量从标注移除。
+  await pane.locator('[data-distill-tag="1girl"] [role="checkbox"]').click();
+  await page.getByTestId("studio-distill-remove").click();
+  const opDialog = page.getByTestId("studio-op-dialog");
+  await expect(opDialog).toBeVisible();
+  await expect(opDialog.getByTestId("studio-op-tags")).toHaveValue("watermark");
+  await expect(opDialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", "4");
+  await opDialog.getByTestId("studio-op-apply").click();
+  await expect(opDialog).toBeHidden();
+  expect(captions.tags(assetId(0))).not.toContain("watermark");
+
+  // 仅选建议后，一键将剩余建议标签加入黑名单。
+  await page.getByTestId("studio-distill-reset").click();
+  await page.getByTestId("studio-distill-blacklist").click();
+  await expect(page.getByTestId("studio-blacklist")).toContainText("1girl");
+});

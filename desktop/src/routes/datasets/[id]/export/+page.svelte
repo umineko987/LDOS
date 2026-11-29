@@ -5,8 +5,12 @@
   import { untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
+  import { data } from "#lib/api/client.ts";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
+  import { datasetKeys, MEMBER_PAGE_SIZE, type DatasetMember, type DatasetMemberPage } from "#lib/api/queries/datasets.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
   import {
     cancelExport,
@@ -25,12 +29,14 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
+  import PreflightRadar from "#lib/components/export/preflight-radar.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import {
+    appendTagList,
     EXPORT_REPEATS_MAX,
     EXPORT_REPEATS_MIN,
     exportFormDefaults,
@@ -40,6 +46,7 @@
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
+  import { buildPreflightReport, PREFLIGHT_MEMBER_CAP } from "#lib/domain/preflight.ts";
   import { storedBlacklist } from "#lib/domain/studio.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
@@ -60,7 +67,44 @@
 
   const history = createQuery(() => datasetExportsQuery(api, id));
   const sources = createQuery(() => librarySourcesQuery(api));
+  const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const preflightMembers = createQuery(() => ({
+    ...({ notifyOnChangeProps: "all" as const }),
+    queryKey: [...datasetKeys.membersAll(id), "preflight", { stage: "export", decision: "kept", cap: PREFLIGHT_MEMBER_CAP }] as const,
+    queryFn: async ({ signal }) => {
+      const items: DatasetMember[] = [];
+      let cursor: string | null = null;
+      let total = 0;
+      let hasMore = false;
+      while (items.length < PREFLIGHT_MEMBER_CAP) {
+        const page: DatasetMemberPage = await data(
+          api.client.GET("/api/v1/datasets/{dataset_id}/members", {
+            params: {
+              path: { dataset_id: id },
+              query: { stage: "export", decision: "kept", cursor, limit: MEMBER_PAGE_SIZE },
+            },
+            signal,
+          }),
+        );
+        total = page.total;
+        items.push(...page.items);
+        if (!page.next_cursor) {
+          hasMore = false;
+          break;
+        }
+        hasMore = true;
+        cursor = page.next_cursor;
+      }
+      const sliced = items.slice(0, PREFLIGHT_MEMBER_CAP);
+      return {
+        items: sliced,
+        total,
+        capped: total > PREFLIGHT_MEMBER_CAP || (hasMore && items.length >= PREFLIGHT_MEMBER_CAP),
+      };
+    },
+  }));
   useExportEvents(() => id);
+  useCaptionEvents(() => id);
 
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
@@ -108,6 +152,21 @@
   const canStart = $derived(
     canPreview && !acting && !exporting &&
       (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
+  );
+  const preflightReport = $derived(
+    preflightMembers.data && dataset.kind
+      ? buildPreflightReport({
+          kind: dataset.kind,
+          members: preflightMembers.data.items,
+          totalSurviving: preflightMembers.data.total,
+          sampledCap: preflightMembers.data.capped,
+          captions: captions.data?.list.items ?? null,
+          triggerWord: form.trigger,
+          pinTrigger: form.pinTrigger,
+          blacklist: form.blacklist,
+          currentRepeats: form.repeats,
+        })
+      : null,
   );
 
   const ISSUES: Record<ExportFormIssue, () => string> = {
@@ -355,6 +414,18 @@
   </form>
 
   <div class="flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
+    <PreflightRadar
+      report={preflightReport}
+      loading={preflightMembers.isPending || dataset.loading}
+      captionsUnavailable={captions.isError}
+      layout={form.layout}
+      onapplyRepeats={(repeats) => (form.repeats = repeats)}
+      onaddBlacklist={(tags) => {
+        form.blacklist = appendTagList(form.blacklist, tags);
+        blacklistEdited = true;
+      }}
+    />
+
     <!-- 这一页开始的导出、进行中的导出，或者可以续传的中断导出（后端重启过）。 -->
     {#if pinned}
       <ExportRecord

@@ -1,7 +1,9 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
+  import BanIcon from "@lucide/svelte/icons/ban";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
+  import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
@@ -17,7 +19,7 @@
     type CaptionsFromTaggerRequest,
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
-  import { datasetKeys, datasetStageRunsQuery } from "#lib/api/queries/datasets.ts";
+  import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
   import {
     cancelTagger,
     candidatesQuery,
@@ -32,14 +34,16 @@
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
+  import { taggerModelGuide } from "#lib/components/tag/model-guidance.ts";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import { categoryIndex, type CaptionMode } from "#lib/domain/captions.ts";
-  import { candidateCategoryLookup } from "#lib/domain/studio.ts";
+  import { categoryIndex, dedupe, type CaptionMode } from "#lib/domain/captions.ts";
+  import { distillTags } from "#lib/domain/distill.ts";
+  import { blacklistOf, candidateCategoryLookup, withBlacklist } from "#lib/domain/studio.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -164,6 +168,19 @@
   const plan = $derived(
     composed ? planTagging(entries, composed, { mode, triggerWord: dataset.triggerWord, categoryOf }) : null,
   );
+  const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
+  const distill = $derived(
+    plan && dataset.kind
+      ? distillTags({
+          kind: dataset.kind,
+          total: plan.total,
+          entries: plan.frequency,
+          triggerWord: dataset.triggerWord,
+          blacklist: currentBlacklist,
+        })
+      : null,
+  );
+  let blacklistingDistill = $state(false);
   const estimate = $derived(mode === "merge");
   const frequency = $derived(plan ? (showAll ? plan.frequency : plan.frequency.slice(0, FREQUENCY_ROWS)) : []);
   const maxFrequency = $derived(Math.max(1, plan?.frequency[0]?.count ?? 1));
@@ -279,7 +296,31 @@
     { value: "fill_empty" as const, label: m.tag_mode_fill_empty() },
   ];
   const modeHint = { merge: m.tag_mode_merge_hint, overwrite: m.tag_mode_overwrite_hint, fill_empty: m.tag_mode_fill_empty_hint };
+  const KIND_LABEL: Readonly<Record<DatasetKind, () => string>> = {
+    character: m.dataset_kind_character,
+    style: m.dataset_kind_style,
+    concept: m.dataset_kind_concept,
+  };
   const formatDelta = (delta: number) => (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "");
+
+  async function blacklistRecommended() {
+    if (!distill || !distill.pendingRecommended.length || blacklistingDistill) return;
+    blacklistingDistill = true;
+    try {
+      const additions = distill.pendingRecommended.map((item) => item.tag);
+      const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
+      const baseConfig = latestDetail?.config ?? dataset.detail?.config;
+      const merged = dedupe([...blacklistOf(baseConfig), ...additions]);
+      const updated = await updateDataset(api, id, { config: withBlacklist(baseConfig, merged) });
+      client.setQueryData(datasetKeys.detail(id), updated);
+      void client.invalidateQueries({ queryKey: datasetKeys.list() });
+      toast.success(m.tag_distill_blacklisted_done({ count: additions.length }));
+    } catch (error) {
+      toast.error(m.tag_distill_blacklisted_failed({ reason: apiErrorMessage(error) }));
+    } finally {
+      blacklistingDistill = false;
+    }
+  }
 </script>
 
 {#snippet section(title: string)}
@@ -319,25 +360,45 @@
         {:else if taggerModels.isPending}
           <p class="text-xs text-fg3" role="status">{m.tag_loading()}</p>
         {:else}
-          <ul class="flex flex-col gap-1" data-testid="tag-models">
+          <ul class="flex flex-col gap-2" data-testid="tag-models">
             {#each taggerModels.data ?? [] as model (model.key)}
               {@const on = selected.includes(model.key)}
+              {@const guide = taggerModelGuide(model.key)}
               <li>
-                <label class="flex h-6 cursor-pointer items-center gap-2 text-xs">
+                <label class="flex cursor-pointer items-start gap-2 rounded-sm px-1 py-1 text-xs hover:bg-bg2/60">
                   <Checkbox
                     checked={on}
                     disabled={!on && selected.length >= MAX_MODELS}
                     onCheckedChange={(next) => toggleModel(model.key, next === true)}
                     aria-label={model.key}
                     data-model={model.key}
+                    class="mt-0.5"
                   />
-                  <span class={cn("min-w-0 flex-1 truncate font-mono", on ? "text-fg" : "text-fg2")}>{model.key}</span>
-                  {#if model.gated}<LockIcon class="size-3 text-fg3" aria-label={m.tag_model_gated()} />{/if}
-                  {#if !model.installed}<span class="text-2xs text-fg3">{m.tag_model_missing()}</span>{/if}
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div class="flex items-center gap-1.5">
+                      <span class={cn("min-w-0 flex-1 truncate font-medium", on ? "text-fg" : "text-fg2")}>{guide.title}</span>
+                      {#if model.gated}<LockIcon class="size-3 flex-none text-fg3" aria-label={m.tag_model_gated()} />{/if}
+                      {#if !model.installed}<span class="flex-none text-2xs text-fg3">{m.tag_model_missing()}</span>{/if}
+                    </div>
+                    <span class="text-2xs leading-4 text-fg3">{guide.description}</span>
+                  </div>
                 </label>
               </li>
             {/each}
           </ul>
+          {#if (taggerModels.data?.length ?? 0) > 0}
+            <details class="rounded-sm border border-line/80 bg-bg0/40 px-2.5 py-1.5 text-2xs text-fg3" data-testid="tag-models-tech">
+              <summary class="cursor-pointer select-none hover:text-fg2">{m.tag_model_tech_details()}</summary>
+              <ul class="mt-1.5 flex flex-col gap-1 font-mono">
+                {#each taggerModels.data ?? [] as model (model.key)}
+                  <li class="flex flex-col border-t border-line/60 pt-1 first:border-t-0 first:pt-0">
+                    <span class="text-fg2">{model.key}</span>
+                    {#if model.repo}<span class="truncate text-fg3">{model.repo}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
         {/if}
       </section>
 
@@ -521,6 +582,55 @@
             {@render section(m.tag_frequency())}
             <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
+          {#if distill && plan.frequency.length}
+            {@const previewTags = distill.pendingRecommended.slice(0, 6).map((item) => item.tag)}
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
+              data-testid="tag-distill-summary"
+            >
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
+                    <SparklesIcon class="size-3.5 text-warn" />
+                    {m.tag_distill_title({ kind: KIND_LABEL[distill.kind]() })}
+                  </span>
+                  <span class="font-mono text-2xs text-fg3 tabular-nums">
+                    {m.tag_distill_summary({
+                      core: distill.counts.core,
+                      variable: distill.counts.variable,
+                      tail: distill.counts.tail,
+                    })}
+                  </span>
+                </div>
+                {#if previewTags.length > 0}
+                  <p class="truncate text-2xs text-fg2">
+                    {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
+                  </p>
+                {:else if distill.counts.recommended > 0}
+                  <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
+                {:else}
+                  <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
+                {/if}
+              </div>
+              <div class="flex flex-none items-center gap-1.5">
+                {#if distill.counts.pendingRecommended > 0}
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={blacklistingDistill}
+                    onclick={() => void blacklistRecommended()}
+                    data-testid="tag-distill-blacklist"
+                  >
+                    <BanIcon class="size-3" />
+                    {m.tag_distill_add_blacklist({ count: distill.counts.pendingRecommended })}
+                  </Button>
+                {/if}
+                <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                  {m.tag_distill_open_studio()}
+                </Button>
+              </div>
+            </div>
+          {/if}
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
@@ -589,6 +699,7 @@
     {#key id}
       <DatasetStudio
         datasetId={id}
+        datasetKind={dataset.kind}
         triggerWord={dataset.triggerWord}
         datasetConfig={dataset.detail?.config}
         {captions}

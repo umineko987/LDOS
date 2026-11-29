@@ -126,3 +126,21 @@ test("待打标的图先开始打标；写入方式和类别影响预览", async
   await expect(changed(page)).toHaveAttribute("data-count", "8");
   await expect(frequencyRow(page, "1girl")).toHaveAttribute("data-delta", "-8");
 });
+
+test("展示创作者友好模型说明并支持类型感知提纯一键加入黑名单", async ({ page }) => {
+  await page.goto("/#/datasets/ds1/tag");
+  await expect(page.getByTestId("tag-models")).toContainText("WD ViT v3");
+  const tech = page.getByTestId("tag-models-tech");
+  await expect(tech).toBeVisible();
+  await tech.locator("summary").click();
+  await expect(tech).toContainText(WD_MODEL.key);
+
+  const distill = page.getByTestId("tag-distill-summary");
+  await expect(distill).toBeVisible();
+  await expect(distill).toContainText("角色特征提纯建议");
+  await expect(distill).toContainText("1girl");
+
+  await page.getByTestId("tag-distill-blacklist").click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已将" })).toBeVisible();
+  await expect(page.getByTestId("tag-distill-blacklist")).toHaveCount(0);
+});

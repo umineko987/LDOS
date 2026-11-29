@@ -14,14 +14,23 @@
     type CaptionOpsRequest,
     type CaptionsSnapshot,
   } from "#lib/api/queries/captions.ts";
-  import { datasetKeys, updateDataset, type DatasetDetail } from "#lib/api/queries/datasets.ts";
+  import { datasetKeys, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
   import { useCaptionFeedback } from "#lib/components/captions/batch-feedback.svelte.ts";
-  import type { CaptionOp, CategoryLookup } from "#lib/domain/captions.ts";
-  import { blacklistOf, toggleBlacklist, withBlacklist } from "#lib/domain/studio.ts";
+  import { dedupe, type CaptionOp, type CategoryLookup } from "#lib/domain/captions.ts";
+  import {
+    blacklistOf,
+    EMPTY_DRAFT,
+    expectedVersions,
+    toggleBlacklist,
+    withBlacklist,
+    type OpDraft,
+  } from "#lib/domain/studio.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import CaptionStudio, { type StudioItem } from "./caption-studio.svelte";
+  import { setDistillContext } from "./distill-context.ts";
   import { createGalleryReviewActions } from "./gallery-studio-state.ts";
+  import OpDialog from "./op-dialog.svelte";
 
   interface QueryLike<T> {
     readonly data: T | undefined;
@@ -33,6 +42,7 @@
 
   const {
     datasetId,
+    datasetKind,
     triggerWord,
     datasetConfig,
     captions,
@@ -40,6 +50,7 @@
     categoryOf,
   }: {
     datasetId: string;
+    datasetKind?: DatasetKind;
     triggerWord: string;
     datasetConfig: Readonly<Record<string, unknown>> | null | undefined;
     captions: QueryLike<CaptionsSnapshot>;
@@ -57,6 +68,8 @@
 
   const items = $derived(captions.data?.list.items ?? []);
   const effectiveTrigger = $derived(triggerWord || captions.data?.list.trigger_word || "");
+  const nameMap = $derived(new Map(items.map((item) => [item.asset_id, item.name])));
+  const nameOf = (assetId: string) => nameMap.get(assetId) ?? assetId;
 
   let pendingBlacklist = $state.raw<readonly string[] | null>(null);
   let blacklistEpoch = 0;
@@ -64,9 +77,8 @@
   let blacklistInFlight = Promise.resolve();
   const blacklist = $derived(pendingBlacklist ?? blacklistOf(datasetConfig));
 
-  function toggleBlacklisted(tag: string) {
+  function commitBlacklist(next: readonly string[]) {
     const current = pendingBlacklist ?? blacklistOf(datasetConfig);
-    const next = toggleBlacklist(current, tag);
     if (next.length === current.length && next.every((item, index) => item === current[index])) return;
     pendingBlacklist = next;
     blacklistEpoch += 1;
@@ -93,6 +105,43 @@
     });
   }
 
+  function toggleBlacklisted(tag: string) {
+    const current = pendingBlacklist ?? blacklistOf(datasetConfig);
+    commitBlacklist(toggleBlacklist(current, tag));
+  }
+
+  function addBlacklistTags(tags: readonly string[]) {
+    const current = pendingBlacklist ?? blacklistOf(datasetConfig);
+    const additions = tags.map((tag) => tag.trim()).filter(Boolean);
+    if (!additions.length) return;
+    commitBlacklist(dedupe([...current, ...additions]));
+  }
+
+  let distillOpOpen = $state(false);
+  let distillOpDraft = $state.raw<OpDraft>(EMPTY_DRAFT);
+  let distillOpIds = $state.raw<readonly string[]>([]);
+  let distillOpTargets = $state.raw<readonly StudioItem[]>([]);
+  let distillOpVersions = $state.raw<Record<string, string>>({});
+
+  function openDistillBatchRemove(tags: readonly string[]) {
+    const cleaned = dedupe(tags.map((tag) => tag.trim()).filter(Boolean));
+    if (saving || !cleaned.length || !items.length) return;
+    const ids = items.map((item) => item.asset_id);
+    distillOpIds = ids;
+    distillOpTargets = items;
+    distillOpVersions = expectedVersions(items, ids);
+    distillOpDraft = { ...EMPTY_DRAFT, kind: "remove", tags: cleaned.join(", ") };
+    distillOpOpen = true;
+  }
+
+  setDistillContext({
+    get datasetKind() {
+      return datasetKind;
+    },
+    onaddBlacklist: addBlacklistTags,
+    onbatchRemove: openDistillBatchRemove,
+  });
+
   async function handleEdit(item: StudioItem, text: string) {
     const response = await editCaption(api, datasetId, item.asset_id, { text, expected_version: item.version });
     applyCaptionEdit(client, datasetId, response);
@@ -113,6 +162,16 @@
       dry_run: dryRun,
       sample_limit: dryRun ? 6 : 0,
     });
+  }
+
+  async function applyDistillOp(op: CaptionOp) {
+    const applied = await actions.run(async () => {
+      const result = await opRequest(distillOpIds, op, distillOpVersions, false);
+      if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
+      await feedback.written(result, m.studio_op_done({ count: result.stats.written }));
+      return true;
+    });
+    if (!applied) throw new Error(m.studio_gallery_busy());
   }
 </script>
 
@@ -144,4 +203,14 @@
   onwritten={feedback.written}
   onundoBatch={feedback.undo}
   onrefresh={() => void invalidateCaptions(client, datasetId)}
+/>
+
+<OpDialog
+  bind:open={distillOpOpen}
+  initial={distillOpDraft}
+  targets={distillOpTargets}
+  triggerWord={effectiveTrigger}
+  {nameOf}
+  preview={(op) => opRequest(distillOpIds, op, distillOpVersions, true)}
+  apply={applyDistillOp}
 />

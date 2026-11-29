@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { FakeExports, fakeDesktopHost, hostCalls } from "./fixtures/exports";
 import { expect, test } from "./fixtures/test";
@@ -131,4 +132,47 @@ test("浏览器模式：手填目录，没有选目录和在文件管理器中�
   expect(exports.records[0]?.status).toBe("succeeded");
   // 浏览器里打不开文件管理器，不显示这个按钮。
   await expect(current.getByTestId("export-reveal")).toHaveCount(0);
+});
+
+test("导出前体检雷达：分辨率/CLIP 75-Token/脏标签一键加黑名单/推荐 repeats", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "雷达测试", kind: "character", trigger_word: "alice", members: 6 });
+  const ds = datasets.datasets.get(id)!;
+  ds.members[0] = { ...ds.members[0]!, width: 512, height: 512 };
+  await datasets.install(page);
+  const exports = new FakeExports(datasets, id);
+  await exports.install(page);
+  const captions = new FakeCaptions(datasets);
+  const longTags = Array.from({ length: 42 }, (_, index) => `detail_tag_${index}`).join(", ");
+  captions.set(ds.members[0]!.asset_id, `alice, ${longTags}`);
+  captions.set(ds.members[1]!.asset_id, "1girl, watermark, patreon_username");
+  for (let index = 2; index < ds.members.length; index += 1) {
+    captions.set(ds.members[index]!.asset_id, "alice, 1girl, solo");
+  }
+  await captions.install(page);
+
+  await page.goto(`/#/datasets/${id}/export`);
+  const preflight = page.getByTestId("export-preflight");
+  await expect(preflight).toHaveAttribute("data-status", "warning");
+  await expect(preflight.getByTestId("preflight-lowres")).toBeVisible();
+  await expect(preflight.getByTestId("preflight-captions-tokens")).toBeVisible();
+  await expect(preflight.getByTestId("preflight-dirty-tags")).toContainText("watermark");
+
+  // 取消「触发词放在标注最前」后，第 2 张缺少触发词会被检测出来。
+  await page.getByTestId("export-pin-trigger").click();
+  await expect(preflight.getByTestId("preflight-captions-missing-trigger")).toBeVisible();
+
+  // 一键把脏标签加进黑名单。
+  await preflight.getByTestId("preflight-add-dirty").click();
+  await expect(page.getByTestId("export-blacklist")).toHaveValue("patreon_username, watermark");
+  await expect(preflight.getByTestId("preflight-dirty-tags")).toHaveCount(0);
+
+  // 一键应用推荐 repeats（character 6 张 → 50）。
+  await preflight.getByTestId("preflight-apply-repeats").click();
+  await expect(page.getByTestId("export-repeats")).toHaveValue("50");
+
+  // 展开低分图列表并点击，可在图片查看器里打开。
+  await preflight.getByTestId("preflight-lowres-toggle").click();
+  await preflight.getByTestId("preflight-lowres-item").first().click();
+  await expect(page.getByRole("dialog")).toBeVisible();
 });

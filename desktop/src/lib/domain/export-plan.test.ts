@@ -4,6 +4,7 @@ import type { DatasetExport, ExportOptions, ExportPlan } from "#lib/api/queries/
 import type { Job } from "#lib/api/queries/jobs.ts";
 
 import {
+  appendTagList,
   captionSample,
   EXPORT_REPEATS_DEFAULT,
   exportFormDefaults,
@@ -76,6 +77,8 @@ describe("parseTagList / isAbsolutePath", () => {
   it("逗号换行都能分隔，去空项，按小写去重", () => {
     expect(parseTagList(" a, b\nA,, c\r\n")).toEqual(["a", "b", "c"]);
     expect(parseTagList("")).toEqual([]);
+    expect(appendTagList("watermark, text", ["Watermark", "signature", " "])).toBe("watermark, text, signature");
+    expect(appendTagList("", ["watermark", "signature"])).toBe("watermark, signature");
   });
 
   it("三种绝对路径", () => {
