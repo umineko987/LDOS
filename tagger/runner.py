@@ -210,7 +210,7 @@ class TaggerRunner:
                 if self.cache.get_scores(adapter.fingerprint, file_hash) is None
             })
         for adapter, needed in zip(adapters, missing):
-            stats.per_model[adapter.spec.key].score_cache_hits = len(readable) - len(needed)
+            stats.per_model[adapter.spec.key].score_cache_hits = sum(file_hash not in needed for file_hash in readable)
         union = [
             position for position, file_hash in enumerate(hashes)
             if file_hash is not None and any(file_hash in needed for needed in missing)

@@ -288,6 +288,15 @@ class TaggerRunnerTests(unittest.TestCase):
         self.assertEqual((self.images / "a.txt").read_text(), "hero, solo, long hair")
         self.assertFalse((self.images / "a.model-b.txt").exists())
 
+    def test_duplicate_paths_count_only_preexisting_score_hits(self) -> None:
+        original = self.images / "a.png"
+        copy = self.images / "copy.png"
+        copy.write_bytes(original.read_bytes())
+        for expected in [(2, 0), (0, 2)]:
+            stats = self.runner.run([original, copy], self.policy, write_captions=False)
+            for model in stats.per_model.values():
+                self.assertEqual((model.inferred, model.score_cache_hits), expected)
+
     def test_same_content_different_path_reuses_scores(self) -> None:
         self.runner.run(self.files(), self.policy)
         duplicate = self.images / "copy.png"
