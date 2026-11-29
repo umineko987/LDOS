@@ -3,19 +3,26 @@
 
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
-  import type { DatasetSummary } from "#lib/api/queries/datasets.ts";
-  import { outputBars } from "#lib/domain/funnel.ts";
+  import type { DatasetSummary, FunnelStage } from "#lib/api/queries/datasets.ts";
+  import { landingStage, outputBars } from "#lib/domain/funnel.ts";
   import { i18n } from "#lib/i18n/locale.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import { readDatasetStage } from "#lib/prefs/dataset-stage.ts";
 
   import FunnelChart from "./funnel-chart.svelte";
 
   // 首页的一行数据集卡片：封面 | 名称、类型、触发词 | 迷你漏斗 | 可导出张数。
   let {
     dataset,
+    funnel,
     focused = false,
     ref = $bindable(),
-  }: { dataset: DatasetSummary; focused?: boolean; ref?: HTMLAnchorElement | null | undefined } = $props();
+  }: {
+    dataset: DatasetSummary;
+    funnel?: readonly FunnelStage[];
+    focused?: boolean;
+    ref?: HTMLAnchorElement | null | undefined;
+  } = $props();
 
   const api = useApi();
 
@@ -33,11 +40,19 @@
   const updated = $derived(
     new Intl.DateTimeFormat(i18n.current, { dateStyle: "medium" }).format(new Date(dataset.updated_at * 1000)),
   );
+  const targetStage = $derived(
+    landingStage({
+      remembered: readDatasetStage(dataset.dataset_id),
+      funnel,
+      stageOutputs: dataset.stage_outputs,
+      memberCount: dataset.member_count,
+    }),
+  );
 </script>
 
 <a
   bind:this={ref}
-  href={resolve("/datasets/[id]/collect", { id: dataset.dataset_id })}
+  href={resolve(`/datasets/[id]/${targetStage}`, { id: dataset.dataset_id })}
   data-testid="dataset-card"
   data-dataset={dataset.dataset_id}
   data-focused={focused || undefined}
@@ -85,9 +100,9 @@
       </span>
     </span>
 
-    <span class="flex items-end justify-between gap-4 border-t border-line/80 pt-2">
+    <span class="flex items-end justify-between gap-3 border-t border-line/80 pt-2">
       <FunnelChart {bars} height={30} />
-      <span class="flex flex-col items-end">
+      <span class="flex shrink-0 items-baseline gap-1 whitespace-nowrap">
         <span class="font-mono text-[18px] leading-5 font-semibold text-fg tabular-nums" data-testid="dataset-output">
           {dataset.output_count}
         </span>

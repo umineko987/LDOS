@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import type { FunnelStage } from "#lib/api/queries/datasets.ts";
 
-import { adjacentStage, attentionStages, DATASET_STAGES, nextStage, outputBars, railStages } from "./funnel.ts";
+import {
+  adjacentStage,
+  attentionStages,
+  DATASET_STAGES,
+  isOrderedStage,
+  landingStage,
+  nextStage,
+  outputBars,
+  railEntries,
+  railStages,
+  STAGE_ORDER,
+} from "./funnel.ts";
 
 function stage(partial: Partial<FunnelStage> & Pick<FunnelStage, "stage">): FunnelStage {
   return {
@@ -78,6 +89,104 @@ describe("adjacentStage", () => {
   it("不在列表里时从头或从尾开始", () => {
     expect(adjacentStage(order, null, 1)).toBe("a");
     expect(adjacentStage(order, null, -1)).toBe("c");
+  });
+  it("按 STAGE_ORDER 在六段（图谱在去重与打标之间）之间循环", () => {
+    expect(STAGE_ORDER).toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
+    expect(adjacentStage(STAGE_ORDER, "dedup", 1)).toBe("atlas");
+    expect(adjacentStage(STAGE_ORDER, "atlas", 1)).toBe("tag");
+    expect(adjacentStage(STAGE_ORDER, "tag", -1)).toBe("atlas");
+    expect(adjacentStage(STAGE_ORDER, "export", 1)).toBe("collect");
+    expect(adjacentStage(STAGE_ORDER, "collect", -1)).toBe("export");
+  });
+});
+
+describe("railEntries", () => {
+  it("把图谱插在去重和打标之间，且保持五段漏斗计数", () => {
+    const entries = railEntries(railStages(FUNNEL));
+    expect(entries.map((entry) => (entry.kind === "atlas" ? entry.stage : entry.item.stage))).toEqual([
+      "collect",
+      "clean",
+      "dedup",
+      "atlas",
+      "tag",
+      "export",
+    ]);
+    expect(entries[3]).toEqual({ kind: "atlas", stage: "atlas" });
+  });
+});
+
+describe("landingStage", () => {
+  it("优先回到合法的最近访问阶段", () => {
+    expect(
+      landingStage({
+        remembered: "atlas",
+        funnel: FUNNEL,
+        memberCount: 24,
+      }),
+    ).toBe("atlas");
+    expect(
+      landingStage({
+        remembered: "tag",
+        memberCount: 0,
+      }),
+    ).toBe("tag");
+    expect(isOrderedStage("atlas")).toBe(true);
+    expect(isOrderedStage("review")).toBe(false);
+  });
+
+  it("忽略非法记忆值，空数据集或未加载漏斗回退到 collect", () => {
+    expect(landingStage({ remembered: "review", memberCount: 10 })).toBe("collect");
+    expect(landingStage({ remembered: null, funnel: FUNNEL, memberCount: 0 })).toBe("collect");
+    expect(
+      landingStage({
+        funnel: [stage({ stage: "collect", input: 0, output: 0 }), stage({ stage: "dedup", status: "failed" })],
+      }),
+    ).toBe("collect");
+    expect(landingStage({})).toBe("collect");
+  });
+
+  it("没有记忆阶段时根据漏斗关注项或下一段进入", () => {
+    expect(landingStage({ funnel: FUNNEL })).toBe("dedup");
+    expect(
+      landingStage({
+        funnel: [
+          stage({ stage: "collect", input: 10, output: 10 }),
+          stage({ stage: "clean", input: 10, output: 10, status: "idle" }),
+          stage({ stage: "tag", input: 10, output: 10, status: "running" }),
+        ],
+      }),
+    ).toBe("tag");
+    expect(
+      landingStage({
+        funnel: [
+          stage({ stage: "collect", input: 10, output: 10 }),
+          stage({ stage: "clean", input: 10, output: 10, status: "succeeded" }),
+        ],
+      }),
+    ).toBe("dedup");
+    expect(
+      landingStage({
+        funnel: DATASET_STAGES.map((name) => stage({ stage: name, input: 4, output: 4, status: "succeeded" })),
+      }),
+    ).toBe("export");
+  });
+
+  it("未加载完整漏斗时可利用 stageOutputs 里的过期提示，否则回到 collect", () => {
+    expect(
+      landingStage({
+        memberCount: 8,
+        stageOutputs: [
+          { stage: "collect", output: 8, stale: false },
+          { stage: "clean", output: 6, stale: true },
+        ],
+      }),
+    ).toBe("clean");
+    expect(
+      landingStage({
+        memberCount: 8,
+        stageOutputs: [{ stage: "collect", output: 8, stale: false }],
+      }),
+    ).toBe("collect");
   });
 });
 

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { parentPath, sectionOf, stageOf } from "./routes.ts";
+import { parentPath, sectionOf, stageOf, STAGES } from "./routes.ts";
 
 describe("nav routes", () => {
+  it("阶段顺序把图谱放在去重与打标之间", () => {
+    expect(STAGES).toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
+  });
   it("把路由归到侧栏分区", () => {
     expect(sectionOf("/")).toBe("datasets");
     expect(sectionOf("/datasets/[id]/tag")).toBe("datasets");

@@ -16,6 +16,7 @@
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
   import { STAGES, stageOf, type Stage } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import { writeDatasetStage } from "#lib/prefs/dataset-stage.ts";
 
   // 数据集外框：标题栏（名称 · 类型 · 触发词）+ 阶段轨道。每个阶段页只渲染自己的内容，放在下面的 children 里，
   // 通过 useDataset()（#lib/components/dataset/context.ts）拿数据集、触发词和各段计数。
@@ -30,6 +31,10 @@
 
   const stages = $derived(railStages(detail.data?.funnel));
   const notFound = $derived(isApiError(detail.error) && detail.error.status === 404);
+
+  $effect(() => {
+    if (id && current) writeDatasetStage(id, current);
+  });
 
   const dataset: DatasetContext = {
     get id() {

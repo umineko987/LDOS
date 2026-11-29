@@ -1,8 +1,8 @@
 // 信息架构：侧栏分区、数据集阶段和“上一级”的规则。路由 ID 与 src/routes 的目录一一对应。
 
-import { DATASET_STAGES } from "#lib/domain/funnel.ts";
+import { isOrderedStage, STAGE_ORDER } from "#lib/domain/funnel.ts";
 
-export const STAGES = [...DATASET_STAGES, "atlas"] as const;
+export const STAGES = STAGE_ORDER;
 
 export type Stage = (typeof STAGES)[number];
 
@@ -26,7 +26,7 @@ export function sectionOf(routeId: string | null): Section | null {
 
 export function stageOf(routeId: string | null): Stage | null {
   const match = /^\/datasets\/\[id\]\/([a-z]+)$/.exec(routeId ?? "");
-  return match && (STAGES as readonly string[]).includes(match[1]!) ? (match[1] as Stage) : null;
+  return match && isOrderedStage(match[1]) ? match[1] : null;
 }
 
 const segment = (value: string | undefined) => encodeURIComponent(value ?? "");

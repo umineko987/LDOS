@@ -6,7 +6,7 @@
   import { goto } from "$app/navigation";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
-  import { createDataset, datasetKeys, datasetListQuery } from "#lib/api/queries/datasets.ts";
+  import { createDataset, datasetKeys, datasetListQuery, type DatasetDetail } from "#lib/api/queries/datasets.ts";
   import { useDatasetEvents } from "#lib/api/queries/datasets-live.svelte.ts";
   import type { DatasetFormValues } from "#lib/components/dataset/context.ts";
   import DatasetCard from "#lib/components/dataset/dataset-card.svelte";
@@ -129,7 +129,12 @@
     <ul class="grid max-w-[1280px] grid-cols-1 gap-3 xl:grid-cols-2" aria-label={m.nav_datasets()}>
       {#each datasets as dataset, index (dataset.dataset_id)}
         <li class="min-w-0">
-          <DatasetCard {dataset} focused={focus === index} bind:ref={cards[index]} />
+          <DatasetCard
+            {dataset}
+            funnel={client.getQueryData<DatasetDetail>(datasetKeys.detail(dataset.dataset_id))?.funnel}
+            focused={focus === index}
+            bind:ref={cards[index]}
+          />
         </li>
       {/each}
     </ul>
