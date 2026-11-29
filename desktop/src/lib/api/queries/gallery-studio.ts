@@ -87,9 +87,9 @@ export function galleryCaptionOps(api: Api, sourceId: string, body: CaptionOpsRe
 
 export async function saveGalleryKept(api: Api, client: QueryClient, sourceId: string, assetIds: readonly string[], kept: boolean) {
   const queryKey = galleryStudioKeys.kept(sourceId);
-  await data(api.client.PUT("/api/v1/gallery/sources/{source_id}/kept", {
+  const result = await data(api.client.PUT("/api/v1/gallery/sources/{source_id}/kept", {
     params: sourcePath(sourceId), body: { asset_ids: [...assetIds], kept },
-  }));
+  })) as { updated: number; changed_asset_ids: string[] };
   await client.cancelQueries({ queryKey });
   client.setQueryData<ReadonlySet<string>>(queryKey, (current) => {
     if (!current) return current;
@@ -101,6 +101,7 @@ export async function saveGalleryKept(api: Api, client: QueryClient, sourceId: s
     return next;
   });
   void client.invalidateQueries({ queryKey });
+  return result.changed_asset_ids;
 }
 
 

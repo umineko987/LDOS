@@ -71,19 +71,19 @@ describe("gallery studio queries", () => {
     let fail = true;
     const { api, calls, client } = fixture(({ method }) => {
       if (method === "GET") return { body: { asset_ids: ["b"] } };
-      return fail ? { status: 409, body: { error: { code: "simulated_conflict" } } } : { body: { updated: 1 } };
+      return fail ? { status: 409, body: { error: { code: "simulated_conflict" } } } : { body: { updated: 1, changed_asset_ids: ["a"] } };
     });
     const query = galleryKeptQuery(api, "source");
     await client.fetchQuery(query);
     await expect(saveGalleryKept(api, client, "source", ["a"], true)).rejects.toMatchObject({ status: 409 });
     expect(client.getQueryData(query.queryKey)).toEqual(new Set(["b"]));
     fail = false;
-    await saveGalleryKept(api, client, "source", ["a"], true);
+    await expect(saveGalleryKept(api, client, "source", ["a", "b"], true)).resolves.toEqual(["a"]);
     expect(client.getQueryData(query.queryKey)).toEqual(new Set(["a", "b"]));
     expect(calls.map(({ method, url, body }) => [method, url.pathname, body])).toEqual([
       ["GET", `${sourcePath}/kept`, null],
       ["PUT", `${sourcePath}/kept`, { asset_ids: ["a"], kept: true }],
-      ["PUT", `${sourcePath}/kept`, { asset_ids: ["a"], kept: true }],
+      ["PUT", `${sourcePath}/kept`, { asset_ids: ["a", "b"], kept: true }],
     ]);
   });
 

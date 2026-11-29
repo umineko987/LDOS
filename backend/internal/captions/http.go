@@ -89,8 +89,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 			Respond(w, 200, nil, e)
 			return
 		}
-		updated, e := s.setKept(r.Context(), r.PathValue("source_id"), o.AssetIDs, *o.Kept)
-		Respond(w, 200, Row{"updated": updated}, e)
+		changed, e := s.setKept(r.Context(), r.PathValue("source_id"), o.AssetIDs, *o.Kept)
+		Respond(w, 200, Row{"updated": len(changed), "changed_asset_ids": changed}, e)
 	})
 	mux.HandleFunc("POST /api/v1/caption-batches/{batch_id}/undo", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Undo(r.Context(), r.PathValue("batch_id"))

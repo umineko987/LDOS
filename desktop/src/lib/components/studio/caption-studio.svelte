@@ -68,9 +68,9 @@
     readonly status: ReviewFilter;
     readonly onstatus: (next: ReviewFilter) => void;
     readonly filterEmptyMessage: string;
-    readonly ondecide: (assetIds: readonly string[], kept: boolean) => Promise<void>;
+    readonly ondecide: (assetIds: readonly string[], kept: boolean) => Promise<readonly string[]>;
     readonly ontrash: (item: StudioItem) => Promise<{ operationId: string }>;
-    readonly onundoKeep: (assetIds: readonly string[], kept: boolean) => Promise<void>;
+    readonly onundoKeep: (assetIds: readonly string[], kept: boolean) => Promise<readonly string[]>;
     readonly onundoTrash: (operationId: string) => Promise<void>;
   }
 
@@ -259,8 +259,8 @@
     try {
       await actions.run(async () => {
         if (!approved.has(item.asset_id)) {
-          await adapter.ondecide([item.asset_id], true);
-          actions.remember({ kind: "keep", assetIds: [item.asset_id], kept: false, focusId: item.asset_id });
+          const changed = await adapter.ondecide([item.asset_id], true);
+          actions.remember({ kind: "keep", assetIds: changed, kept: false, focusId: item.asset_id });
         }
         advance(index, next, order[index] !== item.asset_id);
       });
@@ -312,8 +312,8 @@
     if (!ready || !changed.length) return;
     try {
       await actions.run(async () => {
-        await adapter.ondecide(changed, kept);
-        actions.remember({ kind: "keep", assetIds: changed, kept: !kept });
+        const saved = await adapter.ondecide(changed, kept);
+        actions.remember({ kind: "keep", assetIds: saved, kept: !kept });
       });
     } catch (failure) {
       toast.error(m.studio_approve_failed({ reason: apiErrorMessage(failure) }));

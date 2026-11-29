@@ -111,7 +111,7 @@ export class FakeGalleryStudio {
       if (ids.some((id) => !this.eligible(sourceId, id))) return notInSource();
       const changed = ids.filter((id) => this.kept.has(id) !== kept);
       for (const id of changed) kept ? this.kept.add(id) : this.kept.delete(id);
-      return { body: { updated: changed.length } };
+      return { body: { updated: changed.length, changed_asset_ids: changed } };
     });
     await mockApi(page, "put", `${pagePath}/captions/{asset_id}`, (request) => {
       const sourceId = record(request);
