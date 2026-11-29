@@ -224,6 +224,22 @@ test("批次详情：摘要、地址、任务列表、日志和取消", async ({
   expect(cancelled).toBe(1);
 });
 
+for (const truncated of [false, true]) {
+  test(`采集来源的已完成和取消计数只在地址完整时显示（截断：${truncated}）`, async ({ page }) => {
+    await mockBatch(page);
+    await mockApi(page, "get", "/api/v1/crawls/{batch_id}", {
+      ...CRAWL_BATCH,
+      address_rows_truncated: truncated,
+      sources: [{ order: 0, site: "danbooru", status: "pending", addresses: [
+        { id: "a1", status: "succeeded" }, { id: "a2", status: "cancelled" },
+      ] }],
+    });
+    await page.goto("/#/jobs/crawls/batch-7");
+    await expect(page.locator('[data-source="0"]').getByRole("button").first())
+      .toContainText(truncated ? "等待中" : "成功 1 · 取消 1");
+  });
+}
+
 test("批次详情：独立收起来源的地址和任务，总开关保留来源状态", async ({ page }) => {
   await mockBatch(page);
   await mockApi(page, "get", "/api/v1/crawls/{batch_id}", {
