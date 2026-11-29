@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -257,6 +258,52 @@ func TestCredentialBlockedTasksResume(t *testing.T) {
 	allowed.Store(true)
 	s.Notify()
 	waitTask(t, db, "task", succeeded)
+}
+
+func TestDispatchPastBlockedPrefixPreservesPriorityAndFIFO(t *testing.T) {
+	started := make(chan string, 4)
+	s, db := setup(t, runnerFunc(func(_ context.Context, id string, _ RunRequest) (RunResult, error) {
+		started <- id
+		code := 0
+		return RunResult{ExitCode: &code}, nil
+	}), nil, func(_ context.Context, _ string, cookies string) (bool, error) { return cookies != "expired", nil })
+	s.settings.MaxConcurrent = 1
+	ctx := t.Context()
+	output := t.TempDir()
+	add := func(id, site, cookies string, priority int) {
+		t.Helper()
+		_, _, err := db.CreateTask(ctx, map[string]any{"id": id, "url": "https://example.org/file", "site": site, "cookies_file": cookies, "output_dir": output, "proxy_mode": "direct", "max_attempts": 1, "priority": priority}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 400 {
+		add("", "twitter", "expired", 5)
+	}
+	add("low-old", "danbooru", "", 0)
+	add("high-first", "twitter", "valid", 5)
+	add("high-second", "danbooru", "", 5)
+	if err := db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE tasks SET created_at=1")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startScheduler(t, s)
+	for _, want := range []string{"high-first", "high-second", "low-old"} {
+		select {
+		case got := <-started:
+			if got != want {
+				t.Fatalf("started %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s starved behind blocked credentials", want)
+		}
+	}
+	blocked, err := db.QueryRow(ctx, `SELECT COUNT(*) AS count FROM tasks WHERE cookies_file='expired' AND status='queued' AND attempt_count=0 AND last_error_class='credentials_unavailable'`)
+	if err != nil || blocked["count"] != int64(400) {
+		t.Fatal(blocked, err)
+	}
 }
 
 func TestShutdownAtFinalAttemptDoesNotPromiseRequeue(t *testing.T) {

@@ -163,17 +163,13 @@ func (s *Scheduler) dispatch(ctx context.Context) error {
 		sites[entry.site]++
 	}
 	s.mu.Unlock()
-	saturated := []string{}
-	seen := map[string]bool{}
-	for round := 0; round < 3 && capacity > 0; round++ {
-		queued, err := s.db.QueuedTasks(ctx, 200, saturated)
+	const pageSize = 200
+	var after map[string]any
+	for capacity > 0 {
+		queued, err := s.db.QueuedTaskPage(ctx, pageSize, after)
 		if err != nil {
 			return err
 		}
-		if len(queued) == 0 {
-			break
-		}
-		hitLimit := false
 		for _, task := range queued {
 			if capacity <= 0 {
 				break
@@ -204,11 +200,6 @@ func (s *Scheduler) dispatch(ctx context.Context) error {
 			}
 			delete(s.blocked, id)
 			if sites[site] >= p.MaxConcurrency {
-				if !seen[site] {
-					seen[site] = true
-					saturated = append(saturated, site)
-				}
-				hitLimit = true
 				continue
 			}
 			claimed, err := s.db.ClaimTask(ctx, id)
@@ -233,9 +224,10 @@ func (s *Scheduler) dispatch(ctx context.Context) error {
 			sites[site]++
 			capacity--
 		}
-		if !hitLimit {
+		if len(queued) < pageSize {
 			break
 		}
+		after = queued[len(queued)-1]
 	}
 	return nil
 }

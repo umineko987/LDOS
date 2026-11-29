@@ -222,6 +222,23 @@ func (r *TaskRepository) QueuedTasks(ctx context.Context, limit int, excludeSite
 	return rows, err
 }
 
+// QueuedTaskPage advances in priority/FIFO order even if earlier rows are
+// claimed or stay queued. The rowid breaks ties between equal timestamps.
+func (r *TaskRepository) QueuedTaskPage(ctx context.Context, limit int, after map[string]any) ([]map[string]any, error) {
+	filter := ""
+	args := []any{r.clock()}
+	if after != nil {
+		filter = " AND (priority < ? OR (priority = ? AND (created_at, rowid) > (?, ?)))"
+		args = append(args, after["priority"], after["priority"], after["created_at"], after["queue_rowid"])
+	}
+	args = append(args, clamp(limit, 1, 1000))
+	rows, err := queryMaps(ctx, r.store.reader, `SELECT *,rowid AS queue_rowid FROM tasks WHERE status='queued' AND cancel_requested=0 AND next_run_at<=?`+filter+` ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT ?`, args...)
+	for _, row := range rows {
+		projectTask(row)
+	}
+	return rows, err
+}
+
 func (r *TaskRepository) QueuedTaskIDs(ctx context.Context, ids []string) (map[string]struct{}, error) {
 	ids = uniqueSorted(ids)
 	result := make(map[string]struct{})
