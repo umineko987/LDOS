@@ -412,12 +412,51 @@ func TestTriageRunGroupsApplyUndoFunnelAndActualFailures(t *testing.T) {
 	if d["b"] != nil {
 		t.Fatal("failure fabricated exclusion", d)
 	}
+	f.exec("UPDATE gallery_reviews SET status='applying' WHERE review_id=?", run["ref_id"])
 	_, e = f.s.Undo(context.Background(), "d", "dedup", "")
 	expectCode(t, e, "triage_undo_failed")
-	f.failAsset = ""
+	f.exec("UPDATE gallery_reviews SET status='ready' WHERE review_id=?", run["ref_id"])
 	_, e = f.s.Undo(context.Background(), "d", "dedup", "")
 	must(t, e)
 }
+func TestCleanUndoRestoresPendingAndConfirmedDecisions(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	run := object(f.run("clean")["run"])
+	f.exec("UPDATE gallery_review_images SET disposition='pending' WHERE review_id=? AND group_id='g'", run["ref_id"])
+	f.exec("INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,created_at,updated_at) VALUES('d','clean','b','approve','triage',1,2)")
+	before, e := f.s.decisions(ctx, "d", "clean")
+	must(t, e)
+	applied, e := f.s.Apply(ctx, "d", "clean", text(run["run_id"]), []GroupDecision{{GroupID: "g"}, {GroupID: "auto", Keep: []string{"c"}}})
+	must(t, e)
+	undone, e := f.s.Undo(ctx, "d", "clean", text(applied["batch_id"]))
+	must(t, e)
+	if undone["undone_groups"] != 2 || undone["error"] != nil {
+		t.Fatal(undone)
+	}
+	pending, e := f.s.groupImages(ctx, text(run["ref_id"]), "g")
+	must(t, e)
+	for _, item := range pending {
+		if item["disposition"] != "pending" || !truth(item["selected"]) {
+			t.Fatal(item)
+		}
+	}
+	auto, e := f.s.groupImages(ctx, text(run["ref_id"]), "auto")
+	must(t, e)
+	if auto[0]["disposition"] != "rejected" || truth(auto[0]["selected"]) {
+		t.Fatal(auto)
+	}
+	after, e := f.s.decisions(ctx, "d", "clean")
+	must(t, e)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal(before, after)
+	}
+	summary := object(undone["summary"])
+	if summary["undo_depth"] != 0 || summary["counts"].(map[string]int)["pending_groups"] != 1 {
+		t.Fatal(summary)
+	}
+}
+
 func TestCleanRerunPreservesConfirmedApprovalInFunnel(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

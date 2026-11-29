@@ -23,11 +23,17 @@ type undoDecision struct {
 	CreatedAt        float64 `json:"created_at"`
 	UpdatedAt        float64 `json:"updated_at"`
 }
+type undoImage struct {
+	Disposition       string `json:"disposition"`
+	FinalRelativePath string `json:"final_relative_path"`
+	Error             string `json:"error"`
+}
 type undoGroup struct {
 	ID        string                   `json:"id"`
 	Automatic bool                     `json:"automatic"`
 	Decided   bool                     `json:"decided"`
 	Selected  []string                 `json:"selected"`
+	Images    map[string]undoImage     `json:"images"`
 	Decisions map[string]*undoDecision `json:"decisions"`
 }
 type undoBatch struct {
@@ -196,10 +202,12 @@ func (s *Service) Apply(ctx context.Context, id, stage, runID string, groups []G
 			return nil, e
 		}
 		old := map[string]*undoDecision{}
+		images := make(map[string]undoImage, len(p.images))
 		selected := []string{}
 		for _, i := range p.images {
 			aid := text(i["id"])
 			old[aid] = toUndoDecision(all[aid])
+			images[aid] = undoImage{text(i["disposition"]), text(i["final_relative_path"]), text(i["error"])}
 			if truth(i["selected"]) {
 				selected = append(selected, aid)
 			}
@@ -208,7 +216,7 @@ func (s *Service) Apply(ctx context.Context, id, stage, runID string, groups []G
 			batchError = Row{"group_id": gid, "code": "triage_group_rejected", "message": e.Error()}
 			break
 		}
-		entry := undoGroup{ID: gid, Automatic: auto, Decided: truth(p.group["decided"]), Selected: selected, Decisions: old}
+		entry := undoGroup{ID: gid, Automatic: auto, Decided: truth(p.group["decided"]), Selected: selected, Images: images, Decisions: old}
 		entries = append(entries, entry)
 		// Project actual settled dispositions, including per-file failures.
 		settled, e := s.groupImages(ctx, rid, gid)
@@ -265,7 +273,7 @@ func (s *Service) Undo(ctx context.Context, id, stage, batchID string) (Row, err
 	defer done()
 	s.triage.Lock()
 	defer s.triage.Unlock()
-	run, _, e := s.contextLocked(ctx, id, stage, "")
+	run, review, e := s.contextLocked(ctx, id, stage, "")
 	if e != nil {
 		return nil, e
 	}
@@ -280,32 +288,25 @@ func (s *Service) Undo(ctx context.Context, id, stage, batchID string) (Row, err
 		return nil, &Error{Status: 409, Code: "triage_undo_not_latest", Message: "只能撤销最近一批定夺", Details: Row{"latest_batch_id": b.ID}}
 	}
 	rid := text(run["ref_id"])
+	nonDestructive := truth(review["non_destructive"])
+	version := number(review["version"])
 	undone := 0
 	var batchError any
 	for len(b.Groups) > 0 {
 		entry := b.Groups[len(b.Groups)-1]
-		if e = s.adopt(ctx, rid, entry.ID, entry.Selected, entry.Automatic); e != nil {
-			batchError = Row{"group_id": entry.ID, "code": "triage_undo_failed", "message": e.Error()}
-			break
-		}
-		settled, e := s.groupImages(ctx, rid, entry.ID)
-		if e != nil {
-			return nil, e
-		}
-		hasFailure := false
-		for _, i := range settled {
-			if text(i["disposition"]) == "failed" || slices.Contains(entry.Selected, text(i["id"])) != (text(i["disposition"]) == "kept") {
-				hasFailure = true
+		if !nonDestructive {
+			if e = s.undoDestructiveGroup(ctx, rid, entry); e != nil {
+				batchError = Row{"group_id": entry.ID, "code": "triage_undo_failed", "message": e.Error()}
 				break
 			}
 		}
-		if hasFailure {
-			batchError = Row{"group_id": entry.ID, "code": "triage_undo_failed", "message": "部分图片恢复失败"}
-			break
-		}
 		remaining := b.Groups[:len(b.Groups)-1]
 		e = s.write(ctx, func(tx *sql.Tx) error {
-			if !entry.Decided {
+			if nonDestructive {
+				if e := restoreReviewGroup(ctx, tx, rid, version, entry); e != nil {
+					return e
+				}
+			} else if !entry.Decided {
 				if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_groups SET decided=0,updated_at=? WHERE review_id=? AND id=?", now(), rid, entry.ID); e != nil {
 					return e
 				}
@@ -336,6 +337,7 @@ func (s *Service) Undo(ctx context.Context, id, stage, batchID string) (Row, err
 			break
 		}
 		b.Groups = remaining
+		version++
 		undone++
 	}
 	if undone > 0 {
@@ -347,4 +349,50 @@ func (s *Service) Undo(ctx context.Context, id, stage, batchID string) (Row, err
 	}
 	summary, e := s.summaryLocked(ctx, id, stage)
 	return Row{"batch_id": b.ID, "undone_groups": undone, "error": batchError, "summary": summary}, e
+}
+
+// Old destructive reviews still need file operations to reverse a decision.
+func (s *Service) undoDestructiveGroup(ctx context.Context, reviewID string, entry undoGroup) error {
+	if e := s.adopt(ctx, reviewID, entry.ID, entry.Selected, entry.Automatic); e != nil {
+		return e
+	}
+	settled, e := s.groupImages(ctx, reviewID, entry.ID)
+	if e != nil {
+		return e
+	}
+	for _, i := range settled {
+		if text(i["disposition"]) == "failed" || slices.Contains(entry.Selected, text(i["id"])) != (text(i["disposition"]) == "kept") {
+			return fail(409, "triage_undo_failed", "部分图片恢复失败")
+		}
+	}
+	return nil
+}
+
+func restoreReviewGroup(ctx context.Context, tx *sql.Tx, reviewID string, version int64, entry undoGroup) error {
+	if entry.Images == nil {
+		return fail(409, "triage_undo_failed", "旧撤销记录未保存逐图处置，无法准确恢复")
+	}
+	t := now()
+	result, e := tx.ExecContext(ctx, "UPDATE gallery_reviews SET version=version+1,updated_at=? WHERE review_id=? AND status='ready' AND non_destructive=1 AND version=?", t, reviewID, version)
+	if e != nil {
+		return e
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		if e != nil {
+			return e
+		}
+		return fail(409, "triage_undo_failed", "审核版本或状态已变化")
+	}
+	if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_groups SET decided=?,updated_at=? WHERE review_id=? AND id=?", entry.Decided, t, reviewID, entry.ID); e != nil {
+		return e
+	}
+	for aid, image := range entry.Images {
+		if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_images SET selected=?,disposition=?,final_relative_path=?,error=?,updated_at=? WHERE review_id=? AND group_id=? AND id=?", slices.Contains(entry.Selected, aid), image.Disposition, image.FinalRelativePath, image.Error, t, reviewID, entry.ID, aid); e != nil {
+			return e
+		}
+	}
+	_, e = tx.ExecContext(ctx, `UPDATE gallery_reviews SET (kept_image_count,rejected_image_count,failed_image_count) = (
+		SELECT COALESCE(SUM(disposition='kept'),0),COALESCE(SUM(disposition='rejected'),0),COALESCE(SUM(disposition='failed'),0)
+		FROM gallery_review_images WHERE review_id=?) WHERE review_id=?`, reviewID, reviewID)
+	return e
 }
