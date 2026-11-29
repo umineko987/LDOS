@@ -196,7 +196,7 @@ export const VAULT: Schemas["VaultStatuses"] = {
       summary: "需要登录",
       updated_at: null,
       invalidated_at: null,
-      actions: ["managed_browser_login", "clear"],
+      actions: ["managed_browser_login", "import", "clear"],
       cookies: { present: false, valid: false, cookie_count: 0, updated_at: null },
     },
     {
@@ -208,7 +208,7 @@ export const VAULT: Schemas["VaultStatuses"] = {
       summary: "已授权",
       updated_at: 1_760_000_000,
       invalidated_at: null,
-      actions: ["oauth", "clear"],
+      actions: ["oauth", "import", "clear"],
     },
     {
       site: "exhentai",
@@ -219,7 +219,7 @@ export const VAULT: Schemas["VaultStatuses"] = {
       summary: "Cookie 有效",
       updated_at: 1_760_000_000,
       invalidated_at: null,
-      actions: ["managed_browser_login", "clear"],
+      actions: ["managed_browser_login", "import", "clear"],
       cookies: { present: true, valid: true, cookie_count: 6, updated_at: 1_760_000_000 },
     },
     anonymous("pawchive", "Pawchive"),

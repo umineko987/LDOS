@@ -13,9 +13,10 @@
   import { m } from "#lib/paraglide/messages.js";
 
   import type { ConfirmRequest } from "./confirm-dialog.svelte";
+  import CredentialImportDialog, { type ImportTarget } from "./credential-import-dialog.svelte";
   import { useWriter } from "./writer.svelte.ts";
 
-  // 站点账号：匿名站点只显示状态；需要登录的站点在项目浏览器里授权（pixiv 走 OAuth）。
+  // 站点账号：匿名站点只显示状态；需要登录的站点支持日常浏览器导入凭证与无远程控制项目浏览器登录。
   let { confirm }: { confirm: (request: ConfirmRequest) => void } = $props();
 
   type Site = VaultStatuses["items"][number]["site"];
@@ -23,7 +24,9 @@
   const api = useApi();
   const writer = useWriter(networkKeys.accounts());
 
-  // 有授权会话时 2 秒轮询一次，等用户在浏览器里登录完成。
+  let importTarget = $state<ImportTarget | null>(null);
+
+  // 有授权会话时 2 秒轮询一次，感知窗口关闭结算或回调完成。
   const SESSION_POLL_MS = 2_000;
   const query = createQuery(() => ({
     ...accountsQuery(api),
@@ -54,6 +57,23 @@
 
   // 后端的站点 id 是固定枚举；旧结构里的未知站点不会有操作按钮（authorize/clear 为假）。
   const site = (item: AccountView) => item.site as Site;
+
+  function summaryText(item: AccountView, legacy: boolean): string {
+    if (item.session) return m.network_account_waiting();
+    if (legacy || item.method === "unknown" || item.state === "unknown") return item.summary;
+    if (item.method === "anonymous") return m.network_account_summary_anonymous();
+    if (item.state === "authorized" || item.state === "ready" || item.authorized) return m.network_account_summary_authorized();
+    if (item.state === "authorizing") return m.network_account_waiting();
+    if (item.state === "required") {
+      return item.invalidatedAt !== null ? m.network_account_summary_invalidated() : m.network_account_summary_required();
+    }
+    return item.summary;
+  }
+
+  function openImport(item: AccountView, hasActiveSession = false) {
+    if (item.site !== "twitter" && item.site !== "exhentai" && item.site !== "pixiv") return;
+    importTarget = { site: item.site, label: item.label, hasActiveSession };
+  }
 </script>
 
 <section
@@ -75,6 +95,7 @@
     <ul class="flex flex-col border-t border-line">
       {#each view.accounts as item (item.site)}
         {@const updated = when(item.updatedAt)}
+        {@const statusSummary = summaryText(item, view.legacy)}
         <li
           class="grid min-h-row grid-cols-[14px_140px_minmax(0,1fr)_auto] items-center gap-x-2 border-b border-line py-1.5"
           data-account={item.site}
@@ -86,8 +107,8 @@
             <span class="truncate text-2xs text-fg3">{METHODS[item.method]()}</span>
           </div>
           <div class="flex min-w-0 flex-col">
-            <span class="truncate text-xs text-fg2" title={item.summary}>
-              {item.session ? m.network_account_waiting() : item.summary}
+            <span class="truncate text-xs text-fg2" title={statusSummary}>
+              {statusSummary}
             </span>
             {#if updated || item.cookieCount}
               <span class="truncate text-2xs text-fg3">
@@ -99,6 +120,32 @@
           <div class="flex items-center gap-1.5">
             {#if item.session}
               {@const session = item.session}
+              {#if session.kind === "managed_browser"}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={writer.busy !== null}
+                  data-account-action="complete"
+                  onclick={() =>
+                    void writer.run(
+                      `complete:${item.site}`,
+                      () => accounts.completeLogin(api, site(item), session.id),
+                      m.network_account_completed,
+                    )}
+                >
+                  {m.network_account_complete()}
+                </Button>
+              {:else if item.site === "pixiv"}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={writer.busy !== null}
+                  data-account-action="paste-code"
+                  onclick={() => openImport(item, true)}
+                >
+                  {m.network_account_paste_code()}
+                </Button>
+              {/if}
               <Button
                 variant="outline"
                 size="sm"
@@ -108,18 +155,31 @@
               >
                 {m.network_account_cancel()}
               </Button>
-            {:else if item.authorize}
-              {@const kind = item.authorize}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={writer.busy !== null || view.profileResetting || (active !== null && active !== item.site)}
-                title={active && active !== item.site ? m.network_account_busy() : undefined}
-                data-account-action="authorize"
-                onclick={() => void writer.run(`authorize:${item.site}`, () => accounts.authorize(api, site(item), kind), m.network_account_opened)}
-              >
-                {item.authorized ? m.network_account_reauthorize() : m.network_account_authorize()}
-              </Button>
+            {:else}
+              {#if item.importable}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={writer.busy !== null || view.profileResetting}
+                  data-account-action="import"
+                  onclick={() => openImport(item)}
+                >
+                  {m.network_account_import()}
+                </Button>
+              {/if}
+              {#if item.authorize}
+                {@const kind = item.authorize}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={writer.busy !== null || view.profileResetting || (active !== null && active !== item.site)}
+                  title={active && active !== item.site ? m.network_account_busy() : undefined}
+                  data-account-action="authorize"
+                  onclick={() => void writer.run(`authorize:${item.site}`, () => accounts.authorize(api, site(item), kind), m.network_account_opened)}
+                >
+                  {item.authorized ? m.network_account_reauthorize() : m.network_account_authorize()}
+                </Button>
+              {/if}
             {/if}
             {#if item.clear && !item.session && (item.authorized || item.cookieCount)}
               <Button
@@ -145,3 +205,5 @@
     </ul>
   {/if}
 </section>
+
+<CredentialImportDialog bind:target={importTarget} />

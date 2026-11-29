@@ -1324,6 +1324,315 @@
         }
       }
     },
+    "/api/v1/auth/{site}/login/{session_id}/complete": {
+      "post": {
+        "summary": "Auth Complete Browser Login",
+        "operationId": "auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "type": "string",
+              "default": "legacy",
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultBrowserResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyBrowserLoginResult"
+                    }
+                  ],
+                  "title": "Response Auth Complete Browser Login Api V1 Auth  Site  Login  Session Id  Complete Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/{site}/cookies": {
+      "put": {
+        "summary": "Auth Import Cookies",
+        "operationId": "auth_import_cookies_api_v1_auth__site__cookies_put",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "type": "string",
+              "default": "legacy",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCookieImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Import Cookies Api V1 Auth  Site  Cookies Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/pixiv/token": {
+      "put": {
+        "summary": "Auth Import Pixiv Token",
+        "operationId": "auth_import_pixiv_token_api_v1_auth_pixiv_token_put",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "type": "string",
+              "default": "legacy",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPixivTokenImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Import Pixiv Token Api V1 Auth Pixiv Token Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/pixiv/oauth/manual": {
+      "post": {
+        "summary": "Auth Start Pixiv Manual",
+        "operationId": "auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "type": "string",
+              "default": "legacy",
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultPixivManualStart"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/pixiv/oauth/complete": {
+      "post": {
+        "summary": "Auth Complete Pixiv Oauth",
+        "operationId": "auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "type": "string",
+              "default": "legacy",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPixivOAuthCompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Complete Pixiv Oauth Api V1 Auth Pixiv Oauth Complete Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/browser-profile": {
       "delete": {
         "summary": "Auth Clear Browser Profile",
@@ -25459,6 +25768,80 @@
           "response_profile"
         ],
         "title": "VaultStatuses"
+      },
+      "AuthCookieImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cookies": {
+            "type": "string",
+            "title": "Cookies"
+          }
+        },
+        "required": [
+          "cookies"
+        ],
+        "title": "AuthCookieImportRequest"
+      },
+      "AuthPixivTokenImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token"
+          }
+        },
+        "required": [
+          "refresh_token"
+        ],
+        "title": "AuthPixivTokenImportRequest"
+      },
+      "AuthPixivOAuthCompleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AuthPixivOAuthCompleteRequest"
+      },
+      "VaultPixivManualStart": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VaultSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "authorization_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authorization Url"
+          }
+        },
+        "required": [
+          "session",
+          "authorization_url"
+        ],
+        "title": "VaultPixivManualStart"
       },
       "CollectSourceSpec": {
         "type": "object",

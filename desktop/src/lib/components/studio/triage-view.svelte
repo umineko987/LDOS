@@ -71,7 +71,7 @@
   }
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="studio-triage" data-asset={item.asset_id} data-approved={approved}>
+<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="studio-triage" data-asset={item.asset_id} data-approved={approved}>
   <div class="relative flex min-h-0 flex-1 items-center justify-center bg-bg0 p-4">
     {#if failedSrc === src}
       <div class="flex flex-col items-center gap-2 text-fg3" role="img" aria-label={item.name}>
@@ -90,7 +90,7 @@
     {/if}
   </div>
 
-  <div class="flex flex-none flex-col gap-2.5 border-t border-line bg-bg1/65 px-5 py-3">
+  <div class="flex min-w-0 flex-none flex-col gap-2.5 border-t border-line bg-bg1/65 px-5 py-3">
     <div class="flex items-center gap-2 text-xs">
       <span class="min-w-0 flex-1 truncate text-fg2" title={item.name}>{item.name}</span>
       <span class="font-mono text-2xs text-fg3 tabular-nums" data-testid="studio-triage-position">{position + 1} / {total}</span>
@@ -143,7 +143,7 @@
 
     <p class="line-clamp-2 font-mono text-2xs break-all text-fg3" data-testid="studio-triage-text">{item.text}</p>
 
-    <div class="flex items-center gap-1.5">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
       <Button variant="ghost" size="sm" disabled={saving || position <= 0} onclick={() => onstep(-1)} aria-label={m.studio_triage_prev()}>
         <ChevronLeftIcon />
       </Button>

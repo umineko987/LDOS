@@ -43,7 +43,7 @@
     {/if}
   </div>
   <div class="flex min-w-0 items-center gap-1.5 pl-[22px] text-2xs text-fg3">
-    <span class="truncate">{kindLabel(job.kind)}</span>
+    <span class="truncate">{kindLabel(job.kind, job.ref)}</span>
     <span aria-hidden="true">·</span>
     <span class={cn("flex-none", TONE_TEXT[statusTone(job.status)])} data-testid="job-status">{statusLabel(job.status)}</span>
     {#if job.total !== null && job.total !== undefined && job.total > 0}

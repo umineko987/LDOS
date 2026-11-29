@@ -21,10 +21,12 @@
     type ExportPlan,
     type ExportRename,
   } from "#lib/api/queries/exports.ts";
+  import { librarySourcesQuery } from "#lib/api/queries/library.ts";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
   import Segmented from "#lib/components/segmented.svelte";
+  import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
@@ -57,6 +59,7 @@
   type Form = { -readonly [K in keyof ExportForm]: ExportForm[K] };
 
   const history = createQuery(() => datasetExportsQuery(api, id));
+  const sources = createQuery(() => librarySourcesQuery(api));
   useExportEvents(() => id);
 
   let form = $state<Form>(exportFormDefaults(""));
@@ -198,6 +201,19 @@
     }
   }
 
+  function reviewHrefFor(record: DatasetExport): string | null {
+    if (record.status !== "succeeded" || !sources.data?.length) return null;
+    const matches = sources.data.filter((source) => source.display_name === record.folder_name);
+    if (!matches.length) return null;
+    const best = matches.reduce((latest, candidate) => {
+      const latestScan = latest.last_scanned_at ?? -1;
+      const candidateScan = candidate.last_scanned_at ?? -1;
+      if (candidateScan !== latestScan) return candidateScan > latestScan ? candidate : latest;
+      return candidate.updated_at > latest.updated_at ? candidate : latest;
+    });
+    return `#${galleryStudioPath(best.source_id)}`;
+  }
+
   const layouts = [
     { value: "kohya" as const, label: m.export_layout_kohya() },
     { value: "flat" as const, label: m.export_layout_flat() },
@@ -286,14 +302,16 @@
     {#if form.captions}
       {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_pin_trigger(), "export-pin-trigger")}
       {@render check(form.underscores, (value) => (form.underscores = value), m.export_underscores(), "export-underscores")}
-      <Input
-        bind:value={form.blacklist}
-        oninput={() => (blacklistEdited = true)}
-        class="h-8 text-xs"
-        placeholder={m.export_blacklist_placeholder()}
-        aria-label={m.export_blacklist()}
-        data-testid="export-blacklist"
-      />
+      <label class="flex flex-col gap-1 pt-1 text-xs text-fg2">
+        {m.export_blacklist()}
+        <Input
+          bind:value={form.blacklist}
+          oninput={() => (blacklistEdited = true)}
+          class="h-8 text-xs text-fg"
+          placeholder={m.export_blacklist_placeholder()}
+          data-testid="export-blacklist"
+        />
+      </label>
     {/if}
   </div>
 {/snippet}
@@ -343,6 +361,7 @@
         job={isActiveExport(pinned.status) ? jobs.get(pinned.job_id) : null}
         prominent
         canReveal={platform.capabilities.revealInFileManager}
+        reviewHref={reviewHrefFor(pinned)}
         busy={acting}
         oncancel={cancel}
         onresume={resume}
@@ -360,32 +379,35 @@
       </div>
     {/if}
 
-    <section class="flex flex-col gap-2" data-testid="export-history">
-      <h2 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.export_history()}</h2>
-      {#if history.isPending}
-        <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
-      {:else if history.isError}
-        <p class="flex items-center gap-3 text-xs text-danger" role="alert">
-          {apiErrorMessage(history.error)}
-          <Button variant="ghost" size="xs" onclick={() => history.refetch()}>{m.common_retry()}</Button>
-        </p>
-      {:else if past.length === 0}
-        <span class="text-xs text-fg3">{m.export_history_empty()}</span>
-      {:else}
-        <div class="overflow-hidden rounded-lg border border-line bg-bg1/60 px-4">
-          {#each past as record (record.export_id)}
-            <ExportRecord
-              {record}
-              job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
-              canReveal={platform.capabilities.revealInFileManager}
-              busy={acting}
-              oncancel={cancel}
-              onresume={resume}
-              onreveal={reveal}
-            />
-          {/each}
-        </div>
-      {/if}
-    </section>
+    {#if history.isPending || history.isError || past.length > 0 || !pinned}
+      <section class="flex flex-col gap-2" data-testid="export-history">
+        <h2 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.export_history()}</h2>
+        {#if history.isPending}
+          <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
+        {:else if history.isError}
+          <p class="flex items-center gap-3 text-xs text-danger" role="alert">
+            {apiErrorMessage(history.error)}
+            <Button variant="ghost" size="xs" onclick={() => history.refetch()}>{m.common_retry()}</Button>
+          </p>
+        {:else if past.length === 0}
+          <span class="text-xs text-fg3">{m.export_history_empty()}</span>
+        {:else}
+          <div class="overflow-hidden rounded-lg border border-line bg-bg1/60 px-4">
+            {#each past as record (record.export_id)}
+              <ExportRecord
+                {record}
+                job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
+                canReveal={platform.capabilities.revealInFileManager}
+                reviewHref={reviewHrefFor(record)}
+                busy={acting}
+                oncancel={cancel}
+                onresume={resume}
+                onreveal={reveal}
+              />
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
   </div>
 </div>

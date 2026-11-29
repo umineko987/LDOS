@@ -18,6 +18,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"ldos/backend/internal/activity"
 	"ldos/backend/internal/store"
 )
 
@@ -468,5 +469,31 @@ func TestHTTPETagValidationAndConcurrentEdits(t *testing.T) {
 	}
 	if success != 1 || conflict != 1 {
 		t.Fatal(success, conflict)
+	}
+}
+
+func TestCaptionJobTitles(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("before"))
+	deps := f.s.deps
+	deps.Jobs = activity.NewRegistry(activity.NewBus(0))
+	must(t, f.s.Stop())
+	var e error
+	f.s, e = New(context.Background(), deps)
+	must(t, e)
+
+	r, e := f.s.RunOps(context.Background(), "d", OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"tag1"}}}})
+	must(t, e)
+	batchID := Text(r["batch_id"])
+	writeJob := deps.Jobs.Get("captions:" + batchID)
+	if writeJob == nil || writeJob.Kind != "captions.write" || writeJob.Title != "写入标注" {
+		t.Fatalf("unexpected write job: %#v", writeJob)
+	}
+
+	_, e = f.s.Undo(context.Background(), batchID)
+	must(t, e)
+	undoJob := deps.Jobs.Get("captions:undo:" + batchID)
+	if undoJob == nil || undoJob.Kind != "captions.undo" || undoJob.Title != "撤销标注" {
+		t.Fatalf("unexpected undo job: %#v", undoJob)
 	}
 }

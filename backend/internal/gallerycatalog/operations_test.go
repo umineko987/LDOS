@@ -59,8 +59,12 @@ func TestRenameTrashRestorePurgeAndReviewSnapshot(t *testing.T) {
 	}
 	trash, e := s.ListTrash(ctx, "", 1)
 	must(t, e)
-	if len(trash["operations"].([]Row)) != 1 || num(trash["operations"].([]Row)[0], "disk_usage_bytes") == 0 {
+	ops := trash["operations"].([]Row)
+	if len(ops) != 1 || num(ops[0], "disk_usage_bytes") == 0 {
 		t.Fatal(trash)
+	}
+	if createdAt := num(ops[0], "created_at"); createdAt <= 1e9 || createdAt >= 1e11 {
+		t.Fatalf("expected created_at in unix seconds, got %v", ops[0]["created_at"])
 	}
 	put(t, root, "renamed.png", []byte("foreign"))
 	_, e = s.Restore(ctx, opID)

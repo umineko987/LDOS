@@ -181,7 +181,7 @@
       {/if}
     </div>
     {#if view.leases > 0}<p class="text-2xs text-fg3">{m.network_proxy_leased({ leases: view.leases })}</p>{/if}
-    {#if view.reloadRequired}<p class="text-xs text-warn" data-testid="network-proxy-reload">{m.network_proxy_reload_required()}</p>{/if}
+    {#if view.running && view.reloadRequired}<p class="text-xs text-warn" data-testid="network-proxy-reload">{m.network_proxy_reload_required()}</p>{/if}
     {#if view.lastError}<p class="text-xs text-danger">{view.lastError}</p>{/if}
     {#if view.transportCore.enabled && view.transportCore.lastError}
       <p class="text-xs text-danger">{m.network_proxy_core_error({ reason: view.transportCore.lastError })}</p>

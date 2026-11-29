@@ -96,7 +96,7 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 		if at == 0 {
 			at = float64(num(op, "created_at"))
 		}
-		out = append(out, Row{"operation_id": op["id"], "created_at": int64(math.Round(at * 1000)), "item_count": len(items), "has_txt_count": txt, "item_error_count": errors, "disk_usage_bytes": bytes})
+		out = append(out, Row{"operation_id": op["id"], "created_at": int64(math.Round(at)), "item_count": len(items), "has_txt_count": txt, "item_error_count": errors, "disk_usage_bytes": bytes})
 	}
 	return Row{"operations": out, "next_cursor": next}, nil
 }

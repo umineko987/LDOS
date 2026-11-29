@@ -4,173 +4,382 @@ package authbrowser
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
+	_ "modernc.org/sqlite"
 )
 
-// Unlike CDP, a Firefox BiDi session belongs to one live WebSocket. Keep it
-// with the project-owned process, not the user's running Firefox instance.
-type firefoxSession struct {
-	wire  *cdp
-	gate  chan struct{}
-	close func()
+const PixivCallbackEnv = "LDOS_PIXIV_CALLBACK_FILE"
+
+var ErrWindowClosed = errors.New("authorization browser window was closed")
+
+// firefoxConfig describes a project-owned, non-WebDriver Firefox profile.
+// Launching Firefox without --remote-debugging-port or --marionette keeps
+// navigator.webdriver false and avoids remote-control anti-bot loops.
+type firefoxConfig struct {
+	executable string
+	profileDir string
+	proxy      string
+	proxyArg   string
 }
 
-func (b *Browser) firefox() *firefoxSession {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.host == nil {
-		return nil
-	}
-	return b.host.firefox
-}
-
-func startFirefox(ctx context.Context, h *host, endpoint, proxy string) (*firefoxSession, error) {
-	life, cancel := context.WithCancel(h.ctx)
-	stop := context.AfterFunc(ctx, cancel)
-	defer stop()
-	wire, err := dialCDP(life, endpoint, h.port, "bidi")
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	s := &firefoxSession{wire: wire, gate: make(chan struct{}, 1), close: func() { cancel(); wire.close() }}
-	caps := map[string]any{"alwaysMatch": map[string]any{"proxy": firefoxProxy(proxy)}}
-	if err := wire.command("session.new", map[string]any{"capabilities": caps}, nil, nil); err != nil {
-		s.close()
-		return nil, controlled(ctx, err)
-	}
-	return s, nil
-}
-
-// proxy is the already validated, credential-free browser proxy. PAC lets
-// Firefox distinguish an HTTPS proxy from a plaintext proxy for HTTPS URLs.
-func firefoxProxy(proxy string) map[string]string {
-	if proxy == "" {
-		return map[string]string{"proxyType": "direct"}
-	}
+func firefoxPACDataURL(proxy string) string {
 	u, _ := url.Parse(proxy)
 	kind := map[string]string{"http": "PROXY", "https": "HTTPS", "socks4": "SOCKS4", "socks5": "SOCKS5"}[u.Scheme]
 	script := "function FindProxyForURL() { return " + strconv.Quote(kind+" "+u.Host) + "; }"
-	return map[string]string{"proxyType": "pac", "proxyAutoconfigUrl": "data:application/x-ns-proxy-autoconfig;base64," + base64.StdEncoding.EncodeToString([]byte(script))}
+	return "data:application/x-ns-proxy-autoconfig;base64," + base64.StdEncoding.EncodeToString([]byte(script))
 }
 
-func (s *firefoxSession) run(ctx context.Context, timeout time.Duration, fn func(*cdp) error) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case s.gate <- struct{}{}:
+func buildFirefoxUserJS(proxyArg string, allowPixivScheme bool) []byte {
+	var b strings.Builder
+	b.WriteString("// Managed by LDOS for isolated normal-browser authentication.\n")
+	b.WriteString("user_pref(\"browser.shell.checkDefaultBrowser\", false);\n")
+	b.WriteString("user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n")
+	b.WriteString("user_pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);\n")
+	b.WriteString("user_pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);\n")
+	b.WriteString("user_pref(\"browser.aboutwelcome.enabled\", false);\n")
+	if proxyArg == "" {
+		b.WriteString("user_pref(\"network.proxy.type\", 0);\n")
+		b.WriteString("user_pref(\"network.proxy.autoconfig_url\", \"\");\n")
+	} else {
+		b.WriteString("user_pref(\"network.proxy.type\", 2);\n")
+		b.WriteString("user_pref(\"network.proxy.autoconfig_url\", " + strconv.Quote(firefoxPACDataURL(proxyArg)) + ");\n")
+		b.WriteString("user_pref(\"network.proxy.socks_remote_dns\", true);\n")
 	}
-	defer func() { <-s.gate }()
-	// Cancelling a command abandons the outstanding response and its socket;
-	// the authorization monitor disposes the host rather than reusing that stream.
-	stop := context.AfterFunc(ctx, s.close)
-	defer stop()
-	err := fn(s.wire)
-	return controlled(ctx, err)
+	if allowPixivScheme {
+		b.WriteString("user_pref(\"network.protocol-handler.external.pixiv\", true);\n")
+		b.WriteString("user_pref(\"network.protocol-handler.expose.pixiv\", false);\n")
+		b.WriteString("user_pref(\"network.protocol-handler.warn-external.pixiv\", false);\n")
+	}
+	return []byte(b.String())
 }
 
-func (s *firefoxSession) request(ctx context.Context, method string, params, result any) error {
-	return s.run(ctx, 5*time.Second, func(w *cdp) error { return w.command(method, params, result, nil) })
+func writePrivateFileAt(dir *os.File, name string, data []byte) error {
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return ErrProfile
+	}
+	tmpName := "." + name + ".tmp-" + hex.EncodeToString(suffix[:])
+	fd, err := unix.Openat(int(dir.Fd()), tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return ErrProfile
+	}
+	f := os.NewFile(uintptr(fd), tmpName)
+	_, writeErr := f.Write(data)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		_ = unix.Unlinkat(int(dir.Fd()), tmpName, 0)
+		return ErrProfile
+	}
+	if err := unix.Renameat(int(dir.Fd()), tmpName, int(dir.Fd()), name); err != nil {
+		_ = unix.Unlinkat(int(dir.Fd()), tmpName, 0)
+		return ErrProfile
+	}
+	return nil
 }
 
-func (s *firefoxSession) open(ctx context.Context, loginURL string) (string, error) {
-	var tab struct{ Context string }
-	if err := s.request(ctx, "browsingContext.create", map[string]string{"type": "tab"}, &tab); err != nil {
-		return "", err
-	}
-	if tab.Context == "" {
-		return "", ErrCDP
-	}
-	if loginURL != "about:blank" {
-		if err := s.request(ctx, "browsingContext.navigate", map[string]string{"context": tab.Context, "url": loginURL, "wait": "none"}, nil); err != nil {
-			return "", err
+func readPrivateFileAt(dir *os.File, name string, maxBytes int) ([]byte, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, os.ErrNotExist
 		}
+		return nil, ErrProfile
 	}
-	return tab.Context, nil
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size > int64(maxBytes) {
+		return nil, ErrProfile
+	}
+	buf := make([]byte, st.Size)
+	n, err := f.Read(buf)
+	if err != nil && n == 0 && st.Size > 0 {
+		return nil, ErrProfile
+	}
+	return buf[:n], nil
 }
 
-func (s *firefoxSession) cookies(ctx context.Context, spec Spec) ([]Cookie, error) {
-	var result struct {
-		Cookies []struct {
-			Domain, Path, Name string
-			Value              struct{ Type, Value string }
-			Secure             bool
-			Expiry             float64
-		}
+func writeFirefoxProfileFiles(profileDir, proxyArg, callbackHelperPath string) error {
+	if err := prepareProfile(profileDir); err != nil {
+		return err
 	}
-	if err := s.request(ctx, "storage.getCookies", nil, &result); err != nil {
+	dir, err := openDirectory(profileDir, false)
+	if err != nil {
+		return ErrProfile
+	}
+	defer dir.Close()
+	if err := writePrivateFileAt(dir, "user.js", buildFirefoxUserJS(proxyArg, callbackHelperPath != "")); err != nil {
+		return err
+	}
+	if callbackHelperPath == "" {
+		return nil
+	}
+	handlers := map[string]any{
+		"defaultHandlersVersion": map[string]any{},
+		"mimeTypes":              map[string]any{},
+		"schemes": map[string]any{
+			"pixiv": map[string]any{
+				"action": 2,
+				"ask":    false,
+				"handlers": []map[string]any{
+					{"name": "LDOS", "path": callbackHelperPath},
+				},
+			},
+		},
+		"isDownloadsImprovementsAlreadyMigrated": true,
+		"isSVGXMLAlreadyMigrated":                true,
+	}
+	encoded, err := json.Marshal(handlers)
+	if err != nil {
+		return ErrProfile
+	}
+	return writePrivateFileAt(dir, "handlers.json", encoded)
+}
+
+// WritePixivCallback validates and persists a Pixiv callback URL delivered to the local protocol helper.
+func WritePixivCallback(callbackFile, rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if !pixivCallback(rawURL) {
+		return ErrLoginURL
+	}
+	if !filepath.IsAbs(callbackFile) {
+		return ErrProfile
+	}
+	dirPath, name := filepath.Dir(callbackFile), filepath.Base(callbackFile)
+	if name == "" || name == "." || name == ".." {
+		return ErrProfile
+	}
+	dir, err := openDirectory(dirPath, false)
+	if err != nil {
+		return ErrProfile
+	}
+	defer dir.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &st); err != nil || st.Mode&0077 != 0 {
+		return ErrProfile
+	}
+	return writePrivateFileAt(dir, name, []byte(rawURL))
+}
+
+// MaybeHandleCallbackHelper intercepts protocol-handler invocations of ldos-backend
+// when LDOS_PIXIV_CALLBACK_FILE is present in the process environment.
+func MaybeHandleCallbackHelper(args []string, getenv func(string) string) (bool, error) {
+	target := strings.TrimSpace(getenv(PixivCallbackEnv))
+	if target == "" || len(args) != 1 {
+		return false, nil
+	}
+	candidate := strings.TrimSpace(args[0])
+	if !strings.HasPrefix(candidate, "pixiv://") && !strings.HasPrefix(candidate, "https://app-api.pixiv.net/") {
+		return false, nil
+	}
+	return true, WritePixivCallback(target, candidate)
+}
+
+func copyNoFollowFile(srcDir *os.File, name, dstPath string, required bool) (bool, error) {
+	fd, err := unix.Openat(int(srcDir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) && !required {
+			return false, nil
+		}
+		if errors.Is(err, unix.ENOENT) {
+			return false, os.ErrNotExist
+		}
+		return false, ErrProfile
+	}
+	src := os.NewFile(uintptr(fd), name)
+	defer src.Close()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(src.Fd()), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size > 64<<20 {
+		return false, ErrProfile
+	}
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return false, ErrCDP
+	}
+	_, copyErr := io.Copy(dst, io.LimitReader(src, 64<<20))
+	closeErr := dst.Close()
+	if copyErr != nil || closeErr != nil {
+		return false, ErrCDP
+	}
+	return true, nil
+}
+
+func readFirefoxProfileCookies(ctx context.Context, profileDir, site string) ([]Cookie, error) {
+	spec, ok := Sites[site]
+	if !ok {
+		return nil, ErrSite
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var cookies []Cookie
-	for _, c := range result.Cookies {
-		if !domainMatches(c.Domain, spec.Domains) {
-			continue
-		}
-		value := c.Value.Value
-		switch c.Value.Type {
-		case "string":
-		case "base64":
-			decoded, err := base64.StdEncoding.DecodeString(value)
-			if err != nil {
-				return nil, ErrCDP
-			}
-			value = string(decoded)
-		default:
-			return nil, ErrCDP
-		}
-		cookies = append(cookies, Cookie{Domain: c.Domain, Path: c.Path, Name: c.Name, Value: value, Secure: c.Secure, Expires: c.Expiry})
+	dir, err := openDirectory(profileDir, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, ErrProfile
+	}
+	defer dir.Close()
+
+	// Ensure cookies.sqlite-shm (if left behind) is not a symlink or multi-hardlink file.
+	var shmStat unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), "cookies.sqlite-shm", &shmStat, unix.AT_SYMLINK_NOFOLLOW); err != nil && !errors.Is(err, unix.ENOENT) {
+		return nil, ErrProfile
+	} else if err == nil && (shmStat.Mode&unix.S_IFMT != unix.S_IFREG || shmStat.Nlink != 1) {
+		return nil, ErrProfile
+	}
+
+	// Copy cookies.sqlite (+ cookies.sqlite-wal) from pinned O_NOFOLLOW descriptors
+	// into an isolated private temp dir so SQLite can replay uncheckpointed WAL frames
+	// left behind when Firefox exits on SIGTERM without touching the profile directory.
+	tmpDir, err := os.MkdirTemp("", "ldos-ff-cookies-*")
+	if err != nil {
+		return nil, ErrCDP
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := os.Chmod(tmpDir, 0700); err != nil {
+		return nil, ErrCDP
+	}
+
+	snapshotDB := filepath.Join(tmpDir, "cookies.sqlite")
+	present, err := copyNoFollowFile(dir, "cookies.sqlite", snapshotDB, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, nil
+	}
+	if _, err := copyNoFollowFile(dir, "cookies.sqlite-wal", snapshotDB+"-wal", false); err != nil {
+		return nil, err
+	}
+
+	dbURI := url.URL{
+		Scheme:   "file",
+		Path:     snapshotDB,
+		RawQuery: "mode=rw&_pragma=busy_timeout(2000)&_pragma=trusted_schema(OFF)",
+	}
+	db, err := sql.Open("sqlite", dbURI.String())
+	if err != nil {
+		return nil, ErrCDP
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rows, err := db.QueryContext(queryCtx, "SELECT host, path, name, value, expiry, isSecure FROM moz_cookies WHERE originAttributes = ''")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return nil, nil
+		}
+		return nil, ErrCDP
+	}
+	defer rows.Close()
+
+	var cookies []Cookie
+	for rows.Next() {
+		var host, path, name, value string
+		var expiry float64
+		var secure int
+		if err := rows.Scan(&host, &path, &name, &value, &expiry, &secure); err != nil {
+			return nil, controlled(ctx, ErrCDP)
+		}
+		cookies = append(cookies, Cookie{
+			Domain:  host,
+			Path:    path,
+			Name:    name,
+			Value:   value,
+			Expires: normalizeCookieExpiry(expiry),
+			Secure:  secure != 0,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, controlled(ctx, ErrCDP)
+	}
+	cookies = mirrorSiteAuthCookies(site, cookies)
 	return filterCookies(cookies, spec.Domains, time.Now()), nil
 }
 
-func (s *firefoxSession) loginReady(ctx context.Context, target string) (bool, error) {
-	var tree struct {
-		Contexts []struct{ Context, URL string }
+func (b *Browser) captureFirefoxPixiv(ctx context.Context, cfg firefoxConfig, loginURL string) (string, error) {
+	callbackDir := filepath.Join(b.profileDir, "pixiv-callback")
+	if err := prepareProfile(callbackDir); err != nil {
+		return "", err
 	}
-	if err := s.request(ctx, "browsingContext.getTree", map[string]any{"root": target, "maxDepth": 0}, &tree); err != nil {
-		return false, err
+	dir, err := openDirectory(callbackDir, false)
+	if err != nil {
+		return "", ErrProfile
 	}
-	for _, tab := range tree.Contexts {
-		if tab.Context == target && twitterReadyURL(tab.URL) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
+	defer dir.Close()
+	_ = unix.Unlinkat(int(dir.Fd()), "callback", 0)
 
-func (s *firefoxSession) capturePixiv(ctx context.Context, target, loginURL string) (string, error) {
-	var callback string
-	err := s.run(ctx, 600*time.Second, func(w *cdp) error {
-		const event = "network.beforeRequestSent"
-		if err := w.command("session.subscribe", map[string][]string{"events": {event}, "contexts": {target}}, nil, nil); err != nil {
-			return err
+	helperPath, err := os.Executable()
+	if err != nil {
+		return "", ErrStart
+	}
+	if err := writeFirefoxProfileFiles(cfg.profileDir, cfg.proxyArg, helperPath); err != nil {
+		return "", err
+	}
+	callbackFile := filepath.Join(callbackDir, "callback")
+	h, err := b.startFirefoxProcess(ctx, cfg, []string{loginURL}, PixivCallbackEnv+"="+callbackFile)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = unix.Unlinkat(int(dir.Fd()), "callback", 0)
+	}()
+
+	readCallback := func() string {
+		data, err := readPrivateFileAt(dir, "callback", 8192)
+		if err != nil {
+			return ""
 		}
-		observe := func(m cdpMessage) {
-			var request struct {
-				Context string
-				Request struct{ URL string }
+		candidate := strings.TrimSpace(string(data))
+		if pixivCallback(candidate) {
+			return candidate
+		}
+		return ""
+	}
+
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if got := readCallback(); got != "" {
+			return got, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-h.done:
+			if got := readCallback(); got != "" {
+				return got, nil
 			}
-			if m.Method == event && json.Unmarshal(m.Params, &request) == nil && request.Context == target && pixivCallback(request.Request.URL) {
-				callback = request.Request.URL
+			if ctx.Err() != nil {
+				return "", ctx.Err()
 			}
+			return "", ErrWindowClosed
+		case <-ticker.C:
 		}
-		if err := w.command("browsingContext.navigate", map[string]string{"context": target, "url": loginURL, "wait": "none"}, nil, observe); err != nil {
-			return err
-		}
-		for callback == "" {
-			m, err := w.receive()
-			if err != nil {
-				return err
-			}
-			observe(m)
-		}
-		return nil
-	})
-	return callback, err
+	}
 }

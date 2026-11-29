@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/websocket"
 )
@@ -297,8 +299,17 @@ func (b *Browser) request(ctx context.Context, method string, params, result any
 }
 
 func (b *Browser) Open(ctx context.Context, loginURL string) (string, error) {
-	if s := b.firefox(); s != nil {
-		return s.open(ctx, loginURL)
+	b.mu.Lock()
+	ff := b.ff
+	b.mu.Unlock()
+	if ff != nil {
+		if loginURL == "about:blank" {
+			return "firefox", nil
+		}
+		if _, err := b.startFirefoxProcess(ctx, *ff, []string{loginURL}); err != nil {
+			return "", err
+		}
+		return "firefox", nil
 	}
 	var result struct {
 		Target string `json:"targetId"`
@@ -317,8 +328,11 @@ func (b *Browser) Cookies(ctx context.Context, site string) ([]Cookie, error) {
 	if !ok {
 		return nil, ErrSite
 	}
-	if s := b.firefox(); s != nil {
-		return s.cookies(ctx, spec)
+	b.mu.Lock()
+	ff := b.ff
+	b.mu.Unlock()
+	if ff != nil {
+		return readFirefoxProfileCookies(ctx, ff.profileDir, site)
 	}
 	var result struct {
 		Cookies []Cookie `json:"cookies"`
@@ -339,8 +353,11 @@ func (b *Browser) LoginReady(ctx context.Context, site, target string) (bool, er
 	if site != "twitter" {
 		return true, nil
 	}
-	if s := b.firefox(); s != nil {
-		return s.loginReady(ctx, target)
+	b.mu.Lock()
+	ff := b.ff
+	b.mu.Unlock()
+	if ff != nil {
+		return true, nil
 	}
 	var result struct {
 		Targets []struct {
@@ -374,11 +391,14 @@ func twitterReadyURL(raw string) bool {
 }
 
 func (b *Browser) CloseTarget(ctx context.Context, target string) error {
-	if target == "" {
+	if target == "" || target == "firefox" {
 		return nil
 	}
-	if s := b.firefox(); s != nil {
-		return s.request(ctx, "browsingContext.close", map[string]string{"context": target}, nil)
+	b.mu.Lock()
+	ff := b.ff
+	b.mu.Unlock()
+	if ff != nil {
+		return nil
 	}
 	return b.request(ctx, "Target.closeTarget", map[string]string{"targetId": target}, nil, 2*time.Second)
 }
@@ -392,9 +412,16 @@ func pixivURL(raw, path string) (*url.URL, bool) {
 }
 
 func pixivCallback(raw string) bool {
+	if len(raw) > 8192 || !utf8.ValidString(raw) || strings.Contains(raw, "#") {
+		return false
+	}
 	u, ok := pixivURL(raw, "/web/v1/users/auth/pixiv/callback")
 	if !ok {
-		return false
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Scheme != "pixiv" || !strings.EqualFold(parsed.Host, "account") || parsed.Path != "/login" || parsed.RawPath != "" || parsed.User != nil || parsed.Fragment != "" {
+			return false
+		}
+		u = parsed
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
@@ -402,7 +429,7 @@ func pixivCallback(raw string) bool {
 	}
 	for _, key := range []string{"code", "state"} {
 		values := query[key]
-		if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		if len(values) != 1 || len(values[0]) > 1024 || strings.TrimSpace(values[0]) == "" || strings.ContainsFunc(values[0], unicode.IsControl) {
 			return false
 		}
 	}
@@ -413,8 +440,11 @@ func (b *Browser) CapturePixiv(ctx context.Context, target, loginURL string) (st
 	if _, ok := pixivURL(loginURL, "/web/v1/login"); !ok {
 		return "", ErrLoginURL
 	}
-	if s := b.firefox(); s != nil {
-		return s.capturePixiv(ctx, target, loginURL)
+	b.mu.Lock()
+	ff := b.ff
+	b.mu.Unlock()
+	if ff != nil {
+		return b.captureFirefoxPixiv(ctx, *ff, loginURL)
 	}
 	ctx, cancel, _, port, err := b.connection(ctx, 600*time.Second)
 	if err != nil {

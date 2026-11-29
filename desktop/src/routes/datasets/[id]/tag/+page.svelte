@@ -35,7 +35,7 @@
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import { Kbd } from "#lib/components/ui/kbd/index.ts";
+  import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { categoryIndex, type CaptionMode } from "#lib/domain/captions.ts";
   import {
@@ -62,6 +62,8 @@
   import { isActiveJob, jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useKeymap } from "#lib/keys/context.ts";
+  import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -72,6 +74,7 @@
   const client = useQueryClient();
   const dataset = useDataset();
   const jobs = useJobs();
+  const keymap = useKeymap();
   const id = $derived(dataset.id);
   const feedback = useCaptionFeedback(() => id);
   useCaptionEvents(() => id);
@@ -270,9 +273,9 @@
   <h3 class="text-2xs font-medium tracking-wide text-fg3 uppercase">{title}</h3>
 {/snippet}
 
-<div class="flex min-h-0 flex-1" data-testid="tag-page">
-  <aside class="flex w-[304px] flex-none flex-col border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
-    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+<div class="flex min-h-0 flex-1 overflow-hidden" data-testid="tag-page">
+  <aside class="flex min-h-0 w-[304px] flex-none flex-col overflow-hidden border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
+    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
       <section class="flex flex-col gap-2">
         {@render section(m.tag_models())}
         {#if taggerModels.isError}
@@ -376,11 +379,13 @@
       </section>
     </div>
 
-    <div class="flex flex-none flex-col gap-1.5 border-t border-line px-5 py-3">
+    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5">
       <Button variant="primary" disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
         {m.tag_write()}
       </Button>
-      <p class="flex items-center justify-center gap-1 text-2xs text-fg3"><Kbd>Ctrl</Kbd><Kbd>↵</Kbd></p>
+      <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
+        <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      </p>
       {#if latestTagBatch(batches.data)}
         <Button variant="outline" href={resolve("/datasets/[id]/export", { id })}>
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
@@ -454,8 +459,20 @@
             plan.changes.length,
           )}
           {@render tile(m.tag_stat_average(), plan.averageTags.toFixed(1), "tag-average", plan.averageTags)}
-          {@render tile(m.tag_stat_added(), `+${plan.added}`, "tag-added", plan.added, "text-ok")}
-          {@render tile(m.tag_stat_removed(), `−${plan.removed}`, "tag-removed", plan.removed, "text-danger")}
+          {@render tile(
+            m.tag_stat_added(),
+            plan.added > 0 ? `+${plan.added}` : "0",
+            "tag-added",
+            plan.added,
+            plan.added > 0 ? "text-ok" : "text-fg3",
+          )}
+          {@render tile(
+            m.tag_stat_removed(),
+            plan.removed > 0 ? `−${plan.removed}` : "0",
+            "tag-removed",
+            plan.removed,
+            plan.removed > 0 ? "text-danger" : "text-fg3",
+          )}
         </section>
         {#if estimate}<p class="-mt-3 text-2xs text-fg3">{m.tag_estimate_hint()}</p>{/if}
         {#if plan.skipped}<p class="-mt-3 text-2xs text-fg3">{m.tag_skipped({ count: plan.skipped })}</p>{/if}
@@ -505,7 +522,7 @@
                 <li class="flex items-center gap-3 rounded-md border border-line bg-bg1/70 px-3 py-2">
                   <img
                     crossorigin="anonymous"
-                    src={api.resourceUrl(assetThumbnailPath(change.asset_id, 128))}
+                    src={api.resourceUrl(assetThumbnailPath(change.asset_id, 256))}
                     alt=""
                     class="size-10 flex-none rounded-sm border border-line2/60 bg-bg2 object-cover"
                     loading="lazy"

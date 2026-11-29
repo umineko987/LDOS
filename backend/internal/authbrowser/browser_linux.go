@@ -5,6 +5,7 @@ package authbrowser
 import (
 	"context"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -15,24 +16,25 @@ import (
 
 const startupTimeout = 15 * time.Second
 
-// Browser owns exactly one process group. Ensure's context covers startup, not
+// Browser owns at most one process group. Ensure's context covers startup, not
 // the lifetime of a successfully started shared host. Stop ends that lifetime.
 type Browser struct {
 	profileDir string
 	gate       chan struct{}
 	mu         sync.Mutex
 	host       *host
+	ff         *firefoxConfig
 }
 
 type host struct {
-	cmd      *exec.Cmd
-	port     int
-	endpoint string // guarded by Browser.mu
-	proxy    string
-	firefox  *firefoxSession // non-nil after BiDi session.new succeeds
-	ctx      context.Context
-	cancel   context.CancelFunc
-	done     chan struct{} // closed only after Wait and group cleanup
+	cmd       *exec.Cmd
+	port      int
+	endpoint  string // guarded by Browser.mu
+	proxy     string
+	unmanaged bool // true for non-WebDriver Firefox process
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{} // closed only after Wait and group cleanup
 }
 
 func New(profileDir string) *Browser {
@@ -68,7 +70,37 @@ func (b *Browser) release() { <-b.gate }
 func (b *Browser) Running() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.host != nil && b.host.endpoint != "" && b.host.ctx.Err() == nil
+	return b.host != nil && (b.host.unmanaged || b.host.endpoint != "") && b.host.ctx.Err() == nil
+}
+
+// Unmanaged reports whether the configured browser runs as a normal desktop
+// process without remote debugging / WebDriver control (Firefox).
+func (b *Browser) Unmanaged() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ff != nil
+}
+
+// WaitExit waits until the currently running browser process exits or ctx ends.
+func (b *Browser) WaitExit(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	h := b.host
+	b.mu.Unlock()
+	if h == nil {
+		return ErrStopped
+	}
+	select {
+	case <-h.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Proxy returns the configured proxy for host reuse decisions; callers must not
@@ -105,18 +137,38 @@ func (b *Browser) Ensure(ctx context.Context, executable, proxy string) error {
 	if err != nil {
 		return err
 	}
+	if name == "Firefox" {
+		b.mu.Lock()
+		h := b.host
+		b.mu.Unlock()
+		if h != nil && (h.ctx.Err() != nil || !h.unmanaged || h.proxy != proxy || h.cmd.Path != path) {
+			if err := b.stopLocked(); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := prepareProfile(b.profileDir); err != nil {
+			return err
+		}
+		firefoxProfile := filepath.Join(b.profileDir, "firefox")
+		if err := writeFirefoxProfileFiles(firefoxProfile, proxyArg, ""); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		b.ff = &firefoxConfig{executable: path, profileDir: firefoxProfile, proxy: proxy, proxyArg: proxyArg}
+		b.mu.Unlock()
+		return nil
+	}
+
 	b.mu.Lock()
+	b.ff = nil
 	h := b.host
 	b.mu.Unlock()
-	if h != nil && h.ctx.Err() == nil && h.proxy == proxy && h.cmd.Path == path {
+	if h != nil && !h.unmanaged && h.ctx.Err() == nil && h.proxy == proxy && h.cmd.Path == path {
 		probeCtx, finish := hostContext(ctx, h, time.Second)
-		endpoint := h.endpoint
-		var probeErr error
-		if h.firefox != nil {
-			probeErr = h.firefox.request(probeCtx, "session.status", nil, nil)
-		} else {
-			endpoint, probeErr = browserEndpoint(probeCtx, h.port)
-		}
+		endpoint, probeErr := browserEndpoint(probeCtx, h.port)
 		finish()
 		if probeErr == nil && ctx.Err() == nil && h.ctx.Err() == nil {
 			b.mu.Lock()
@@ -140,22 +192,13 @@ func (b *Browser) Ensure(ctx context.Context, executable, proxy string) error {
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
-	var args []string
-	if name == "Firefox" {
-		profile := filepath.Join(b.profileDir, "firefox")
-		if err := prepareProfile(profile); err != nil {
-			return err
-		}
-		args = []string{"-no-remote", "-profile", profile, "--remote-debugging-port", strconv.Itoa(port)}
-	} else {
-		args = []string{
-			"--user-data-dir=" + b.profileDir, "--profile-directory=Default",
-			"--remote-debugging-port=" + strconv.Itoa(port), "--remote-debugging-address=127.0.0.1",
-			"--start-maximized", "--no-first-run", "--no-default-browser-check", "--disable-default-apps",
-		}
-		if proxyArg != "" {
-			args = append(args, "--proxy-server="+proxyArg)
-		}
+	args := []string{
+		"--user-data-dir=" + b.profileDir, "--profile-directory=Default",
+		"--remote-debugging-port=" + strconv.Itoa(port), "--remote-debugging-address=127.0.0.1",
+		"--start-maximized", "--no-first-run", "--no-default-browser-check", "--disable-default-apps",
+	}
+	if proxyArg != "" {
+		args = append(args, "--proxy-server="+proxyArg)
 	}
 	args = append(args, "about:blank")
 	cmd := exec.Command(path, args...)
@@ -181,24 +224,12 @@ func (b *Browser) Ensure(ctx context.Context, executable, proxy string) error {
 	startupCtx, finish := hostContext(ctx, h, startupTimeout)
 	defer finish()
 	for {
-		var endpoint string
-		var firefox *firefoxSession
-		var probeErr error
-		if name == "Firefox" {
-			endpoint = "ws://127.0.0.1:" + strconv.Itoa(port) + "/session"
-			firefox, probeErr = startFirefox(startupCtx, h, endpoint, proxyArg)
-		} else {
-			endpoint, probeErr = browserEndpoint(startupCtx, port)
-		}
+		endpoint, probeErr := browserEndpoint(startupCtx, port)
 		if probeErr == nil && startupCtx.Err() == nil {
 			b.mu.Lock()
 			h.endpoint = endpoint
-			h.firefox = firefox
 			b.mu.Unlock()
 			return nil
-		}
-		if firefox != nil {
-			firefox.close()
 		}
 		if err := pause(startupCtx, 100*time.Millisecond); err != nil {
 			stopErr := b.stopLocked()
@@ -211,6 +242,38 @@ func (b *Browser) Ensure(ctx context.Context, executable, proxy string) error {
 			return ErrStart
 		}
 	}
+}
+
+func (b *Browser) startFirefoxProcess(ctx context.Context, cfg firefoxConfig, urls []string, extraEnv ...string) (*host, error) {
+	if err := b.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer b.release()
+	if err := b.stopLocked(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	args := append([]string{"--no-remote", "--new-instance", "--profile", cfg.profileDir}, urls...)
+	cmd := exec.Command(cfg.executable, args...)
+	cmd.Env = append(os.Environ(), append([]string{"MOZ_APP_REMOTINGNAME=ldos-auth-firefox"}, extraEnv...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, ErrStart
+	}
+	life, lifeCancel := context.WithCancel(context.Background())
+	h := &host{cmd: cmd, proxy: cfg.proxy, unmanaged: true, ctx: life, cancel: lifeCancel, done: make(chan struct{})}
+	b.mu.Lock()
+	b.host = h
+	b.mu.Unlock()
+	go func() {
+		_ = cmd.Wait()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		lifeCancel()
+		close(h.done)
+	}()
+	return h, nil
 }
 
 func (b *Browser) Stop() error {
@@ -261,12 +324,23 @@ func (b *Browser) stopLocked() error {
 	return nil
 }
 
-// Give Chromium a chance to flush profile data. Failure never prevents group
-// termination, and this private request is independent of cancelled session work.
+// Give the browser a chance to flush profile/cookie data cleanly before group termination.
 func gracefulClose(h *host) {
-	if h.firefox != nil {
-		h.firefox.close()
-		return // Firefox handles SIGTERM; the cancelled BiDi session cannot close it.
+	if h.unmanaged {
+		select {
+		case <-h.done:
+			return
+		default:
+		}
+		// Signal the parent Firefox process so it checkpoints cookies.sqlite before exiting.
+		_ = syscall.Kill(h.cmd.Process.Pid, syscall.SIGTERM)
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-h.done:
+		case <-timer.C:
+		}
+		return
 	}
 	if h.endpoint == "" {
 		return
@@ -302,7 +376,7 @@ func (b *Browser) connection(ctx context.Context, timeout time.Duration) (contex
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h := b.host
-	if h == nil || h.endpoint == "" || h.ctx.Err() != nil {
+	if h == nil || h.unmanaged || h.endpoint == "" || h.ctx.Err() != nil {
 		return nil, nil, "", 0, ErrStopped
 	}
 	child, cancel := hostContext(ctx, h, timeout)

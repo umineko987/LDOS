@@ -1,5 +1,8 @@
 <script lang="ts">
+  import ClipboardCheckIcon from "@lucide/svelte/icons/clipboard-check";
+  import CopyIcon from "@lucide/svelte/icons/copy";
   import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
+  import { toast } from "svelte-sonner";
 
   import type { Job } from "#lib/api/queries/jobs.ts";
   import { isActiveExport, type DatasetExport, type ExportStatus } from "#lib/api/queries/exports.ts";
@@ -18,6 +21,7 @@
     job,
     prominent = false,
     canReveal,
+    reviewHref = null,
     busy,
     oncancel,
     onresume,
@@ -28,11 +32,22 @@
     /** 页面上方“当前导出”的大卡片；历史列表里是紧凑的一行。 */
     prominent?: boolean;
     canReveal: boolean;
+    reviewHref?: string | null;
     busy: boolean;
     oncancel: (record: DatasetExport) => void;
     onresume: (record: DatasetExport) => void;
     onreveal: (record: DatasetExport) => void;
   } = $props();
+
+  async function copyPath() {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(record.output_path);
+      toast(m.export_path_copied());
+    } catch {
+      // ignore clipboard errors when permission is unavailable
+    }
+  }
 
   const STATUS: Record<ExportStatus, () => string> = {
     queued: m.export_status_queued,
@@ -88,10 +103,20 @@
       </Button>
       <Button variant="ghost" size="xs" disabled={busy} onclick={() => oncancel(record)}>{m.export_discard()}</Button>
     {/if}
-    {#if record.status === "succeeded" && canReveal}
-      <Button variant={prominent ? "outline" : "ghost"} size="xs" onclick={() => onreveal(record)} data-testid="export-reveal">
-        <FolderOpenIcon />{m.export_reveal()}
+    {#if record.status === "succeeded"}
+      <Button variant={prominent ? "outline" : "ghost"} size="xs" onclick={copyPath} data-testid="export-copy-path">
+        <CopyIcon />{m.export_copy_path()}
       </Button>
+      {#if reviewHref}
+        <Button variant={prominent ? "outline" : "ghost"} size="xs" href={reviewHref} data-testid="export-review-copy">
+          <ClipboardCheckIcon />{m.export_review_copy()}
+        </Button>
+      {/if}
+      {#if canReveal}
+        <Button variant={prominent ? "outline" : "ghost"} size="xs" onclick={() => onreveal(record)} data-testid="export-reveal">
+          <FolderOpenIcon />{m.export_reveal()}
+        </Button>
+      {/if}
     {/if}
   </div>
   <p class="truncate font-mono text-2xs text-fg3" title={record.output_path}>{record.output_path}</p>

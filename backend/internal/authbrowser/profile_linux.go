@@ -87,6 +87,9 @@ func (b *Browser) ResetProfile() error {
 	if err := b.stopLocked(); err != nil {
 		return err
 	}
+	b.mu.Lock()
+	b.ff = nil
+	b.mu.Unlock()
 	if b.profileDir == "" || b.profileDir == "/" {
 		return ErrProfile
 	}

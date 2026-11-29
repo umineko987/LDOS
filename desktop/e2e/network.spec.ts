@@ -194,6 +194,81 @@ test("站点账号：发起授权、等待登录、取消、清除凭证", async
   expect(writes[2]).toMatchObject({ method: "DELETE", path: "/api/v1/auth/exhentai", view: "vault" });
 });
 
+test("站点账号：已完成登录结算、日常浏览器 Cookie 导入与 Pixiv 手动 PKCE", async ({ page }) => {
+  let vault = VAULT;
+  const writes: RecordedRequest[] = [];
+  const twitter = VAULT.items.find((item) => item.site === "twitter")!;
+  await mockNetworkBackend(page, { accounts: () => vault });
+  await mockLoginStart(page, (request) => {
+    writes.push(recorded(request));
+    const session = { session_id: SESSION_ID, state: "awaiting_login" as const, created_at: 1, expires_at: 2 };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? { ...item, state: "authorizing", login: session } : item)) };
+    return { session, status: twitter };
+  });
+  await mockApi(page, "post", "/api/v1/auth/{site}/login/{session_id}/complete", (request) => {
+    writes.push(recorded(request));
+    const authorized = { ...twitter, state: "authorized" as const, authorized: true, cookies: { present: true, valid: true, cookie_count: 2, updated_at: 10 } };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? authorized : item)) };
+    return { body: { session: { session_id: SESSION_ID, state: "authorized" as const, created_at: 1, expires_at: 2 }, status: authorized } };
+  });
+  await mockApi(page, "put", "/api/v1/auth/{site}/cookies", (request) => {
+    writes.push(recorded(request));
+    const updated = { ...twitter, state: "authorized" as const, authorized: true, cookies: { present: true, valid: true, cookie_count: 3, updated_at: 20 } };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? updated : item)) };
+    return { body: updated };
+  });
+  await mockApi(page, "post", "/api/v1/auth/pixiv/oauth/manual", (request) => {
+    writes.push(recorded(request));
+    return {
+      body: {
+        session: { session_id: SESSION_ID, state: "awaiting_code" as const, created_at: 1, expires_at: 600, site: "pixiv" as const },
+        authorization_url: "https://app-api.pixiv.net/web/v1/login?client=pixiv-android&code_challenge=abc&code_challenge_method=S256",
+      },
+    };
+  });
+  await mockApi(page, "post", "/api/v1/auth/pixiv/oauth/complete", (request) => {
+    writes.push(recorded(request));
+    return { body: VAULT.items.find((item) => item.site === "pixiv")! };
+  });
+
+  await page.goto("/#/settings/network");
+  const accounts = page.getByTestId("network-accounts");
+
+  // 1. 专属浏览器登录 -> 点击「已完成登录」结算。
+  await accounts.locator('[data-account="twitter"] [data-account-action="authorize"]').click();
+  await accounts.locator('[data-account="twitter"] [data-account-action="complete"]').click();
+  await expect(accounts.locator('[data-account="twitter"]')).toHaveAttribute("data-state", "authorized");
+  expect(writes[1]).toMatchObject({ method: "POST", path: `/api/v1/auth/twitter/login/${SESSION_ID}/complete`, view: "vault" });
+
+  // 2. 日常浏览器 Cookie 直接粘贴导入。
+  await accounts.locator('[data-account="twitter"] [data-account-action="import"]').click();
+  const dialog = page.getByTestId("network-credential-import");
+  await dialog.getByTestId("cookie-import-textarea").fill("Cookie: auth_token=tok; ct0=csrf");
+  await dialog.getByTestId("credential-import-submit").click();
+  await expect(dialog).toBeHidden();
+  expect(writes[2]).toEqual({
+    method: "PUT",
+    path: "/api/v1/auth/twitter/cookies",
+    view: "vault",
+    body: { cookies: "Cookie: auth_token=tok; ct0=csrf" },
+  });
+
+  // 3. Pixiv 日常浏览器 PKCE 生成链接 + 粘贴回调链接完成授权。
+  await accounts.locator('[data-account="pixiv"] [data-account-action="import"]').click();
+  await dialog.getByTestId("pixiv-manual-generate").click();
+  await expect(dialog.getByTestId("pixiv-manual-url")).toHaveValue(/app-api\.pixiv\.net\/web\/v1\/login/);
+  await dialog.getByTestId("pixiv-manual-code").fill("pixiv://account/login?code=CODE_E2E&state=s");
+  await dialog.getByTestId("credential-import-submit").click();
+  await expect(dialog).toBeHidden();
+  expect(writes[3]).toMatchObject({ method: "POST", path: "/api/v1/auth/pixiv/oauth/manual", view: "vault" });
+  expect(writes[4]).toEqual({
+    method: "POST",
+    path: "/api/v1/auth/pixiv/oauth/complete",
+    view: "vault",
+    body: { code: "pixiv://account/login?code=CODE_E2E&state=s" },
+  });
+});
+
 test("站点策略：编辑时校验范围，保存和恢复默认", async ({ page }) => {
   let snapshot = POLICIES;
   const writes: RecordedRequest[] = [];

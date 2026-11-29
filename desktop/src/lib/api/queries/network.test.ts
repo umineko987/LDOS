@@ -93,20 +93,30 @@ describe("network queries", () => {
     ]);
   });
 
-  it("authorizes, cancels and clears site accounts", async () => {
+  it("authorizes, imports, completes, cancels and clears site accounts", async () => {
     const { api, requests } = recordingApi({});
     await accounts.authorize(api, "twitter", "managed_browser");
     await accounts.authorize(api, "pixiv", "oauth");
+    await accounts.completeLogin(api, "twitter", "c".repeat(32));
+    await accounts.importCookies(api, "exhentai", "Cookie: ipb_member_id=1; ipb_pass_hash=2");
+    await accounts.importPixivToken(api, "refresh_tok_1234567890");
+    await accounts.startPixivManual(api);
+    await accounts.completePixivOAuth(api, "pixiv://account/login?code=abc");
     await accounts.cancel(api, "twitter", "managed_browser", "c".repeat(32));
     await accounts.cancel(api, "pixiv", "oauth", "d".repeat(32));
     await accounts.clear(api, "exhentai");
     expect(requests.every((request) => request.view === "vault")).toBe(true);
-    expect(requests.map((request) => [request.method, request.path])).toEqual([
-      ["POST", "/api/v1/auth/twitter/login/start"],
-      ["POST", "/api/v1/auth/pixiv/oauth/start"],
-      ["DELETE", `/api/v1/auth/twitter/login/${"c".repeat(32)}`],
-      ["DELETE", "/api/v1/auth/pixiv/oauth/session"],
-      ["DELETE", "/api/v1/auth/exhentai"],
+    expect(requests.map((request) => [request.method, request.path, request.body])).toEqual([
+      ["POST", "/api/v1/auth/twitter/login/start", undefined],
+      ["POST", "/api/v1/auth/pixiv/oauth/start", undefined],
+      ["POST", `/api/v1/auth/twitter/login/${"c".repeat(32)}/complete`, undefined],
+      ["PUT", "/api/v1/auth/exhentai/cookies", { cookies: "Cookie: ipb_member_id=1; ipb_pass_hash=2" }],
+      ["PUT", "/api/v1/auth/pixiv/token", { refresh_token: "refresh_tok_1234567890" }],
+      ["POST", "/api/v1/auth/pixiv/oauth/manual", undefined],
+      ["POST", "/api/v1/auth/pixiv/oauth/complete", { code: "pixiv://account/login?code=abc" }],
+      ["DELETE", `/api/v1/auth/twitter/login/${"c".repeat(32)}`, undefined],
+      ["DELETE", "/api/v1/auth/pixiv/oauth/session", undefined],
+      ["DELETE", "/api/v1/auth/exhentai", undefined],
     ]);
   });
 

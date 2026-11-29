@@ -3,6 +3,7 @@ package authorization
 import (
 	"math"
 	"regexp"
+	"strings"
 )
 
 func safeTime(value any) any {
@@ -61,11 +62,11 @@ func VaultStatus(row map[string]any) map[string]any {
 	case "pawchive":
 		label, method = "Pawchive", "anonymous"
 	case "pixiv":
-		label, method, actions = "Pixiv", "oauth", []string{"oauth", "clear"}
+		label, method, actions = "Pixiv", "oauth", []string{"oauth", "import", "clear"}
 	case "twitter":
-		label, method, actions = "X / Twitter", "managed_browser", []string{"managed_browser_login", "clear"}
+		label, method, actions = "X / Twitter", "managed_browser", []string{"managed_browser_login", "import", "clear"}
 	case "exhentai":
-		label, method, actions = "EH", "managed_browser", []string{"managed_browser_login", "clear"}
+		label, method, actions = "EH", "managed_browser", []string{"managed_browser_login", "import", "clear"}
 	default:
 		return nil
 	}
@@ -137,4 +138,16 @@ func vaultStatuses(row map[string]any) map[string]any {
 func vaultLogin(row map[string]any) map[string]any {
 	status := VaultStatus(object(row["status"]))
 	return map[string]any{"session": vaultSession(row["session"], text(status["site"])), "status": status}
+}
+func safePixivAuthorizationURL(raw string) any {
+	if strings.HasPrefix(raw, "https://app-api.pixiv.net/web/v1/login?") && len(raw) <= 2048 {
+		return raw
+	}
+	return nil
+}
+func vaultPixivManual(row map[string]any) map[string]any {
+	return map[string]any{
+		"session":           vaultSession(row["session"], "pixiv"),
+		"authorization_url": safePixivAuthorizationURL(text(row["authorization_url"])),
+	}
 }

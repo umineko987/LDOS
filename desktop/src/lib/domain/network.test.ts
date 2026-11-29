@@ -96,7 +96,7 @@ const VAULT: VaultStatuses = {
       summary: "等待登录",
       updated_at: null,
       invalidated_at: null,
-      actions: ["managed_browser_login", "clear"],
+      actions: ["managed_browser_login", "import", "clear"],
       cookies: { present: true, valid: false, cookie_count: 4, updated_at: 1_700_000_000 },
       login: { session_id: "c".repeat(32), state: "awaiting_login", created_at: 1, expires_at: 2 },
     },
@@ -109,7 +109,7 @@ const VAULT: VaultStatuses = {
       summary: "已授权",
       updated_at: 1_700_000_100,
       invalidated_at: null,
-      actions: ["oauth", "clear"],
+      actions: ["oauth", "import", "clear"],
       oauth: { session_id: "d".repeat(32), state: "authorized", created_at: 1, expires_at: 2 },
     },
   ],
@@ -227,10 +227,10 @@ describe("accounts", () => {
   it("derives actions and the active session from the vault view", () => {
     const view = accountsView(VAULT);
     expect(view.legacy).toBe(false);
-    expect(view.accounts.map((item) => [item.site, item.authorize, item.clear])).toEqual([
-      ["danbooru", null, false],
-      ["twitter", "managed_browser", true],
-      ["pixiv", "oauth", true],
+    expect(view.accounts.map((item) => [item.site, item.authorize, item.importable, item.clear])).toEqual([
+      ["danbooru", null, false, false],
+      ["twitter", "managed_browser", true, true],
+      ["pixiv", "oauth", true, true],
     ]);
     expect(view.accounts[1]).toMatchObject({ cookieCount: 4, updatedAt: 1_700_000_000, session: { id: "c".repeat(32), kind: "managed_browser", state: "awaiting_login" } });
     // 已完成的 OAuth 会话不算进行中。

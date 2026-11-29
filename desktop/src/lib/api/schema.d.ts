@@ -74,6 +74,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/pixiv/oauth/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Complete Pixiv Oauth */
+        post: operations["auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/pixiv/oauth/manual": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Start Pixiv Manual */
+        post: operations["auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/pixiv/oauth/session": {
         parameters: {
             query?: never;
@@ -102,6 +136,23 @@ export interface paths {
         put?: never;
         /** Auth Start Pixiv */
         post: operations["auth_start_pixiv_api_v1_auth_pixiv_oauth_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/pixiv/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Auth Import Pixiv Token */
+        put: operations["auth_import_pixiv_token_api_v1_auth_pixiv_token_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -145,6 +196,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/{site}/cookies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Auth Import Cookies */
+        put: operations["auth_import_cookies_api_v1_auth__site__cookies_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/{site}/login/start": {
         parameters: {
             query?: never;
@@ -175,6 +243,23 @@ export interface paths {
         post?: never;
         /** Auth Cancel Browser Login */
         delete: operations["auth_cancel_browser_login_api_v1_auth__site__login__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/{site}/login/{session_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Complete Browser Login */
+        post: operations["auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2721,6 +2806,21 @@ export interface components {
             order: "items";
             /** Scales */
             scales: number[];
+        };
+        /** AuthCookieImportRequest */
+        AuthCookieImportRequest: {
+            /** Cookies */
+            cookies: string;
+        };
+        /** AuthPixivOAuthCompleteRequest */
+        AuthPixivOAuthCompleteRequest: {
+            /** Code */
+            code: string;
+        };
+        /** AuthPixivTokenImportRequest */
+        AuthPixivTokenImportRequest: {
+            /** Refresh Token */
+            refresh_token: string;
         };
         /**
          * AuthProxyUpdate
@@ -7315,6 +7415,14 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** VaultPixivManualStart */
+        VaultPixivManualStart: {
+            /** Authorization Url */
+            authorization_url: string | null;
+            session: components["schemas"]["VaultSession"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** VaultProxyStatus */
         VaultProxyStatus: {
             /** Browser Running */
@@ -7638,6 +7746,72 @@ export interface operations {
             };
         };
     };
+    auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPixivOAuthCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultPixivManualStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     auth_cancel_pixiv_api_v1_auth_pixiv_oauth_session_delete: {
         parameters: {
             query?: {
@@ -7687,6 +7861,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VaultSession"] | components["schemas"]["LegacyPixivSession"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_import_pixiv_token_api_v1_auth_pixiv_token_put: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPixivTokenImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
                 };
             };
             /** @description Validation Error */
@@ -7863,6 +8072,43 @@ export interface operations {
             };
         };
     };
+    auth_import_cookies_api_v1_auth__site__cookies_put: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path: {
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthCookieImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     auth_start_browser_login_api_v1_auth__site__login_start_post: {
         parameters: {
             query?: {
@@ -7931,6 +8177,40 @@ export interface operations {
         };
     };
     auth_cancel_browser_login_api_v1_auth__site__login__session_id__delete: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path: {
+                site: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultBrowserResult"] | components["schemas"]["LegacyBrowserLoginResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post: {
         parameters: {
             query?: {
                 view?: "legacy" | "vault";

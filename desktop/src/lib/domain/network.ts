@@ -16,6 +16,7 @@ export type VaultStatuses = Schemas["VaultStatuses"];
 export type LegacyAuthStatuses = Schemas["LegacyAuthStatuses"];
 export type VaultSiteStatus = Schemas["VaultSiteStatus"];
 export type VaultSession = Schemas["VaultSession"];
+export type VaultPixivManualStart = Schemas["VaultPixivManualStart"];
 export type PolicyViewSnapshot = Schemas["PolicyViewSnapshot"];
 export type LegacySitePolicies = Schemas["LegacySitePolicies"];
 export type PolicyFields = Schemas["PolicyFields"];
@@ -318,9 +319,12 @@ export interface AccountView {
   readonly authorized: boolean;
   readonly summary: string;
   readonly updatedAt: number | null;
+  readonly invalidatedAt: number | null;
   readonly cookieCount: number | null;
   /** 可以发起授权：managed_browser 走项目浏览器登录，oauth 走 Pixiv OAuth。 */
   readonly authorize: AuthorizeKind | null;
+  /** 支持手动导入日常浏览器 Cookie 或 Pixiv 令牌/回调码。 */
+  readonly importable: boolean;
   readonly clear: boolean;
   /** 正在进行的授权会话（等待用户在浏览器里登录）。 */
   readonly session: AccountSession | null;
@@ -371,9 +375,11 @@ function account(item: Loose, legacy: boolean): AccountView | null {
     authorized: flag(item.authorized),
     summary: text(item.summary) ?? "",
     updatedAt: integer(item.updated_at) ?? integer(record(item.cookies)?.updated_at),
+    invalidatedAt: integer(item.invalidated_at),
     cookieCount: integer(record(item.cookies)?.cookie_count),
     // 旧结构只展示，不发起会改状态的操作。
     authorize: legacy ? null : authorize,
+    importable: !legacy && actions.includes("import"),
     clear: !legacy && actions.includes("clear"),
     session: activeSession(knownMethod, record(item.login), record(item.oauth)),
   };

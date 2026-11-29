@@ -70,6 +70,9 @@ func TestEnableAfterDisabledStartAndActivityContract(t *testing.T) {
 	if job == nil || job.Kind != "dedup.review" || job.Title != "Dataset triage" || job.Ref["dataset_id"] != "dataset" || job.Ref["stage"] != "triage" {
 		t.Fatalf("wrong activity: %#v", job)
 	}
+	if job.Status != activity.StatusSucceeded || job.Current == nil || job.Total == nil || *job.Current != 1 || *job.Total != 1 {
+		t.Fatalf("expected completed review activity 1/1, got: %#v", job)
+	}
 	if e = f.s.Enable(); !errors.Is(e, context.Canceled) {
 		t.Fatal("enabled stopped service", e)
 	}
@@ -196,5 +199,25 @@ func TestDesktopProjectionBoundsAndWholeGroupPagination(t *testing.T) {
 	w = f.request("GET", "/api/v1/crawls/crawl/review?limit=2&offset=10000", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"total":10001`) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestGalleryReviewActivityProgressCompletesToTotal(t *testing.T) {
+	f := newFixture(t, true)
+	f.s.deps.Jobs = activity.NewRegistry(activity.NewBus(0))
+	f.source("src", "a.jpg", "b.jpg", "c.jpg")
+	w := f.request("POST", "/api/v1/gallery/reviews", `{"asset_ids":["src-1","src-2","src-3"]}`)
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	row, e := f.db.QueryRow(f.ctx, "SELECT review_id FROM gallery_reviews")
+	if e != nil {
+		t.Fatal(e)
+	}
+	id := text(row["review_id"])
+	f.run()
+	job := f.s.deps.Jobs.Get("review:" + id)
+	if job == nil || job.Status != activity.StatusSucceeded || job.Current == nil || job.Total == nil || *job.Current != 3 || *job.Total != 3 {
+		t.Fatalf("expected completed gallery review activity 3/3, got: %#v", job)
 	}
 }

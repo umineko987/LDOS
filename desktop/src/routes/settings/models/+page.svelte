@@ -52,15 +52,16 @@
     <section aria-labelledby="models-{group.id}" class="flex flex-col gap-2.5">
       <h2 id="models-{group.id}" class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{group.label()}</h2>
       <div class="overflow-hidden rounded-lg border border-line bg-bg1/70">
-        <table class="w-full table-fixed border-collapse text-left">
-          <colgroup>
-            <col />
-            <col class="w-[150px]" />
-            <col class="w-[88px]" />
-            <col class="w-[200px]" />
-            <col class="w-[132px]" />
-            <col class="w-[96px]" />
-          </colgroup>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[800px] table-fixed border-collapse text-left">
+            <colgroup>
+              <col class="min-w-[220px]" />
+              <col class="w-[136px]" />
+              <col class="w-[80px]" />
+              <col class="w-[152px]" />
+              <col class="w-[108px]" />
+              <col class="w-[92px]" />
+            </colgroup>
           <thead>
             <tr class="border-b border-line bg-bg2/45 text-2xs text-fg3">
               <th scope="col" class="py-2 pl-4 font-medium">{m.models_column_model()}</th>
@@ -112,8 +113,9 @@
                 </td>
               </tr>
             {/each}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   {/each}

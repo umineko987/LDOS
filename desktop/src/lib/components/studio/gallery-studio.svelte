@@ -526,7 +526,7 @@
       <p class="px-4 py-6 text-sm text-fg3" role="status">{m.studio_loading()}</p>
     {:else if triage}
       {#if triageItem}
-        <div bind:this={triageHost} role="region" aria-label={m.studio_mode_triage()} tabindex="-1" class="flex min-h-0 flex-1 flex-col outline-none">
+        <div bind:this={triageHost} role="region" aria-label={m.studio_mode_triage()} tabindex="-1" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none">
           {#key triageItem.asset_id}
             <TriageView item={triageItem} position={triageIndex} total={order.length} approved={approved.has(triageItem.asset_id)}
               {triggerWord} {categoryOf} src={api.resourceUrl(assetContentPath(triageItem.asset_id))} {saving} bind:addInput={triageInput}

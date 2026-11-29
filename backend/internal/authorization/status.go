@@ -48,20 +48,23 @@ func (s *Service) Status(ctx context.Context, input string) (map[string]any, err
 		} else if x != nil && x.failure != "" {
 			summary = x.failure
 		}
-		result["label"], result["method"], result["state"], result["authorized"], result["summary"], result["oauth"], result["actions"] = "Pixiv", "oauth", state, token, summary, public, []string{"oauth", "clear"}
+		result["label"], result["method"], result["state"], result["authorized"], result["summary"], result["oauth"], result["actions"] = "Pixiv", "oauth", state, token, summary, public, []string{"oauth", "import", "clear"}
 		return result, nil
 	}
 	invalidated := truthy(metadata["invalidated_at"])
 	authorized := cookie.Valid && !invalidated
-	state, summary := "required", "在共享授权浏览器中完成登录后会自动导出凭证。"
+	state, summary := "required", "在共享授权浏览器中完成登录后会自动导出凭证，也可直接导入日常浏览器 Cookie。"
 	if x != nil && active(x.state) {
 		state, summary = "authorizing", "共享授权浏览器已打开；请在标签页内完成登录。"
+		if s.browser.Unmanaged() {
+			summary = "授权浏览器已打开；登录完成后请关闭窗口或点击「已完成登录」。"
+		}
 	} else if authorized {
 		label := "X 导出凭证"
 		if site == "exhentai" {
 			label = "EH 导出凭证"
 		}
-		state, summary = "authorized", label+"已保存；共享浏览器登录状态继续保留。"
+		state, summary = "authorized", label+"已保存；可用于后续浏览与采集。"
 	} else if invalidated {
 		summary = "登录凭证在实际访问中失效，请重新授权。"
 	}
@@ -70,7 +73,7 @@ func (s *Service) Status(ctx context.Context, input string) (map[string]any, err
 	if !truthy(metadata["updated_at"]) {
 		result["updated_at"] = cookie.UpdatedAt
 	}
-	result["invalidated_at"], result["invalid_reason"], result["login"], result["actions"] = metadata["invalidated_at"], nil, public, []string{"managed_browser_login", "clear"}
+	result["invalidated_at"], result["invalid_reason"], result["login"], result["actions"] = metadata["invalidated_at"], nil, public, []string{"managed_browser_login", "import", "clear"}
 	if invalidated {
 		result["invalid_reason"] = "登录凭证失效"
 	}
