@@ -160,6 +160,12 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			category, reason := failureReason(err)
 			r := Row{"asset_id": v.id, "reason": reason}
 			if category == "conflicts" {
+				// A definitive CAS rejection is not an interrupted write. Clear the
+				// intent even if the request was cancelled after receiving the rejection.
+				if e = s.discardPlanned(context.WithoutCancel(ctx), batch, v.id); e != nil {
+					s.finishJob(job, true)
+					return nil, e
+				}
 				conflicts = append(conflicts, r)
 			} else {
 				failed = append(failed, r)

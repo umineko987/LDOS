@@ -297,6 +297,39 @@ func TestConflictsEditAndAtomicFailure(t *testing.T) {
 	_, e = f.s.Edit(context.Background(), "d", "unknown", "x", "v")
 	code(t, e, "caption_asset_not_in_stage")
 }
+func TestRejectedCASDoesNotClaimAnotherWritersCaption(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("a"))
+	f.put("b", ptr("b"))
+	f.hook = func(_ context.Context, id string) {
+		if id == "a" {
+			f.put("a", ptr("a, next"))
+		}
+	}
+	ops := []Op{{Op: "add", Tags: []string{"next"}}}
+	allRejected, e := f.ops([]string{"a"}, ops, false)
+	must(t, e)
+	if stats := allRejected["stats"].(map[string]int); allRejected["batch_id"] != nil || stats["written"] != 0 || stats["conflicts"] != 1 {
+		t.Fatal(allRejected)
+	}
+	f.put("a", ptr("a"))
+	mixed, e := f.ops([]string{"a", "b"}, ops, false)
+	must(t, e)
+	if stats := mixed["stats"].(map[string]int); mixed["batch_id"] == nil || stats["written"] != 1 || stats["conflicts"] != 1 || stats["failed"] != 0 {
+		t.Fatal(mixed)
+	}
+	ctx := context.Background()
+	history, e := f.s.History(ctx, "d", 10)
+	must(t, e)
+	if len(history) != 1 || Number(history[0]["changed_count"]) != 1 {
+		t.Fatal(history)
+	}
+	undone, e := f.s.Undo(ctx, Text(mixed["batch_id"]))
+	must(t, e)
+	if Number(undone["stats"].(Row)["restored"]) != 1 || f.value("a") != "a, next" || f.value("b") != "b" {
+		t.Fatal(undone, f.value("a"), f.value("b"))
+	}
+}
 func TestUndoRetryBOMAndChain(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("\ufefforiginal\n"))

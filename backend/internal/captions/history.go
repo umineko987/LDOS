@@ -28,6 +28,9 @@ func (s *Service) batch(ctx context.Context, id string) (Row, error) {
 func (s *Service) markWritten(ctx context.Context, batch, asset, version string) error {
 	return s.write(ctx, "UPDATE caption_batch_items SET write_state='written',after_version=? WHERE batch_id=? AND asset_id=? AND write_state='planned'", version, batch, asset)
 }
+func (s *Service) discardPlanned(ctx context.Context, batch, asset string) error {
+	return s.write(ctx, "DELETE FROM caption_batch_items WHERE batch_id=? AND asset_id=? AND write_state='planned'", batch, asset)
+}
 func (s *Service) settle(ctx context.Context, owner captionOwner, batch string) (int, error) {
 	rows, e := s.deps.Store.QueryRows(ctx, "SELECT * FROM caption_batch_items WHERE batch_id=? AND write_state='planned' ORDER BY rowid", batch)
 	if e != nil {
@@ -56,7 +59,7 @@ func (s *Service) settle(ctx context.Context, owner captionOwner, batch string) 
 			e = s.markWritten(ctx, batch, id, a.DiskVersion)
 			claimed++
 		} else {
-			e = s.write(ctx, "DELETE FROM caption_batch_items WHERE batch_id=? AND asset_id=? AND write_state='planned'", batch, id)
+			e = s.discardPlanned(ctx, batch, id)
 		}
 		if e != nil {
 			return claimed, e
