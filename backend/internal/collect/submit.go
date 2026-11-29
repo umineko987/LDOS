@@ -411,11 +411,9 @@ func (s *Service) resolveDanbooruTargetPosts(ctx context.Context, src SourceSpec
 			return nil, err
 		}
 		cursor := ""
+		limit := min(100, target)
+		boundedAll := rng.Mode == "all" && (src.Kind == "pool" || src.Kind == "favorite_group")
 		for len(collected) < target {
-			limit := min(100, target-len(collected))
-			if src.Kind == "pool" || src.Kind == "favorite_group" {
-				limit = min(100, target)
-			}
 			page, err := s.deps.DanbooruBrowse(ctx, request, discovery.DanbooruBrowseOptions{
 				Kind:      src.Kind,
 				Query:     src.Query,
@@ -425,6 +423,11 @@ func (s *Service) resolveDanbooruTargetPosts(ctx context.Context, src SourceSpec
 			})
 			if err != nil {
 				return nil, err
+			}
+			if boundedAll && ((page.Total != nil && *page.Total > target) ||
+				len(page.Items) > target-len(collected) ||
+				(len(page.Items) == target-len(collected) && page.NextCursor != "")) {
+				return nil, problem(422, "invalid_collect_range", fmt.Sprintf("Danbooru 集合超过 %d 项，无法提交全部；请选择前 N 项", target))
 			}
 			for _, p := range page.Items {
 				if len(collected) >= target {

@@ -317,6 +317,9 @@ func (s *Service) resolveURLTokens(ctx context.Context, tokens []string) (Resolv
 		}
 		uniq := uniqueStrings(danPostIDs)
 		query := "id:" + strings.Join(uniq, ",")
+		if len(query) > discovery.MaxDanbooruQueryBytes {
+			return ResolveResponse{}, problem(422, "invalid_collect_url", fmt.Sprintf("合并后的 Danbooru 单帖查询超过当前浏览上限（%d 字节）", discovery.MaxDanbooruQueryBytes))
+		}
 		label := "Danbooru #" + uniq[0]
 		if len(uniq) > 1 {
 			label = fmt.Sprintf("Danbooru %d 张帖子", len(uniq))
