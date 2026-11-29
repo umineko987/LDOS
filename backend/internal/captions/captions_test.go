@@ -394,6 +394,31 @@ func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
 		t.Fatal(f.value("a"))
 	}
 }
+func TestTaggerMergeUsesProvenContributionsNotHits(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("blue hair"))
+	f.put("b", ptr("base"))
+	f.exec("INSERT INTO caption_batches(id,dataset_id,kind,created_at,state) VALUES('legacy','d','from_tagger',1,'complete')")
+	f.exec(`INSERT INTO caption_batch_items(batch_id,asset_id,before_version,after_version,tagger_tags_json) VALUES('legacy','a','before','after','["blue hair"]')`)
+	apply := func(a, b []string, want string) Row {
+		t.Helper()
+		r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{Tags: map[string][]string{"a": a, "b": b}, Mode: "merge"})
+		must(t, e)
+		if got := f.value("a"); got != want {
+			t.Fatalf("caption = %q, want %q; result = %v", got, want, r)
+		}
+		return r
+	}
+	apply(nil, nil, "trigger, blue hair") // Unknown legacy ownership does not authorize deletion.
+	apply([]string{"blue hair", "model", "deleted"}, nil, "trigger, blue hair, model, deleted")
+	f.put("a", ptr("trigger, blue hair, model"))
+	apply([]string{"blue hair", "model", "deleted"}, []string{"extra"}, "trigger, blue hair, model") // a is unchanged while b writes.
+	apply([]string{"model", "deleted", "new"}, []string{"extra"}, "trigger, blue hair, model, new")
+	r := apply([]string{"deleted", "new"}, []string{"extra"}, "trigger, blue hair, new")
+	_, e := f.s.Undo(context.Background(), Text(r["batch_id"]))
+	must(t, e)
+	apply([]string{"new", "deleted"}, []string{"extra"}, "trigger, blue hair, new")
+}
 func TestRecoveryAfterDatabaseReopenAndOfflinePending(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("after"))
