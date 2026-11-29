@@ -189,10 +189,7 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 	if e != nil {
 		return e
 	}
-	digest, e := s.StageInputDigest(ctx, p.datasetID, "export")
-	if e != nil {
-		return e
-	}
+	digest := p.digest
 	t := now()
 	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		if e := requireTx(ctx, tx, p.datasetID); e != nil {
@@ -256,7 +253,7 @@ func (s *Service) ResumeExport(ctx context.Context, id string) (Record, error) {
 		e = s.exportEvent(ctx, id, "resumed", Record{})
 	}
 	if e == nil {
-		_, e = s.StartStageRun(ctx, str(r["dataset_id"]), "export", StageRunOptions{RefID: id, Stats: Record{"export_id": id}})
+		_, e = s.StartStageRun(ctx, str(r["dataset_id"]), "export", StageRunOptions{RefID: id, InputDigest: str(r["snapshot_digest"]), Stats: Record{"export_id": id}})
 	}
 	s.mu.Unlock()
 	if e != nil {

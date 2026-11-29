@@ -166,6 +166,7 @@ type exportPlan struct {
 	target, key          string
 	identity             fileIdentity
 	targetExists         bool
+	digest               string
 	items                []Record
 	collisions, blockers []Record
 	imageBytes, txtBytes int64
@@ -178,6 +179,17 @@ func (s *Service) PreviewExport(ctx context.Context, id string, options Record) 
 	}
 	return p.public(), nil
 }
+
+// exportInput returns the rows that can enter the copy manifest, including
+// the export stage's own exclusions. One query binds membership and decisions.
+func (s *Service) exportInput(ctx context.Context, id string) ([]Record, error) {
+	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+" FROM gallery_assets a WHERE "+memberPredicate()+`
+		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'
+		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id
+		AND d.stage IN ('collect','clean','dedup','tag','export') AND d.decision='exclude')
+		ORDER BY a.sort_key,a.name,a.id`, id, id, id)
+}
+
 func (s *Service) planExport(ctx context.Context, id string, raw Record) (*exportPlan, error) {
 	d, e := s.dataset(ctx, id)
 	if e != nil {
@@ -221,23 +233,14 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 	} else if !errors.Is(e, unix.ENOENT) {
 		return nil, e
 	}
-	members, e := s.StageInput(ctx, id, "export")
+	selected, e := s.exportInput(ctx, id)
 	if e != nil {
 		return nil, e
-	}
-	decisions, e := s.decisionMap(ctx, id)
-	if e != nil {
-		return nil, e
-	}
-	selected := []Record{}
-	for _, m := range members {
-		if decisions[str(m["asset_id"])]["export"] != "exclude" {
-			selected = append(selected, m)
-		}
 	}
 	if len(selected) == 0 {
 		return nil, failure(409, "export_empty", "导出阶段没有可导出的图片")
 	}
+	p.digest = InputDigest("export", selected)
 	offline := []string{}
 	badCaptions := []string{}
 	sources := map[string]bool{}

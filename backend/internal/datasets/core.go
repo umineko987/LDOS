@@ -317,7 +317,16 @@ func (s *Service) StageInput(ctx context.Context, id, stage string, liveOnly ...
 	return out, nil
 }
 func (s *Service) StageInputDigest(ctx context.Context, id, stage string) (string, error) {
-	m, e := s.StageInput(ctx, id, stage, false)
+	var m []Record
+	var e error
+	if stage == "export" {
+		if e = s.Require(ctx, id); e != nil {
+			return "", e
+		}
+		m, e = s.exportInput(ctx, id)
+	} else {
+		m, e = s.StageInput(ctx, id, stage, false)
+	}
 	if e != nil {
 		return "", e
 	}
@@ -354,7 +363,18 @@ func (s *Service) funnel(ctx context.Context, id string, members []Record) (Reco
 			}
 			next = append(next, m)
 		}
-		digest := InputDigest(stage, current)
+		digestRows := current
+		if stage == "export" {
+			// The export run fingerprints the live rows in the copy manifest,
+			// not rows excluded by the export stage itself.
+			digestRows = []Record{}
+			for _, m := range next {
+				if live(m) {
+					digestRows = append(digestRows, m)
+				}
+			}
+		}
+		digest := InputDigest(stage, digestRows)
 		var last any
 		status := "idle"
 		stale := false
@@ -644,12 +664,15 @@ func (s *Service) StartStageRun(ctx context.Context, id, stage string, opts ...S
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	digest, e := s.StageInputDigest(ctx, id, stage)
-	if e != nil {
-		return nil, e
-	}
-	if o.InputDigest != "" {
-		digest = o.InputDigest
+	digest := o.InputDigest
+	if stage != "export" || digest == "" {
+		current, e := s.StageInputDigest(ctx, id, stage)
+		if e != nil {
+			return nil, e
+		}
+		if digest == "" {
+			digest = current
+		}
 	}
 	if o.Stats == nil {
 		o.Stats = Record{}
