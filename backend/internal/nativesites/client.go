@@ -63,6 +63,20 @@ func allowedTarget(site string, u *url.URL) bool {
 	}
 	return false
 }
+func parseNetscapeCookieValue(raw string) (value string, quoted bool, ok bool) {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+		quoted = true
+	}
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
+			return "", false, false
+		}
+	}
+	return raw, quoted, true
+}
+
 func loadJar(path, site string) (http.CookieJar, error) {
 	jar, err := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
 	if err != nil || path == "" {
@@ -90,7 +104,11 @@ func loadJar(path, site string) (http.CookieJar, error) {
 		if !allowedTarget(site, u) {
 			continue
 		}
-		ck := &http.Cookie{Name: p[5], Value: p[6], Path: p[2], Secure: strings.EqualFold(p[3], "TRUE")}
+		value, quoted, ok := parseNetscapeCookieValue(p[6])
+		if !ok {
+			continue
+		}
+		ck := &http.Cookie{Name: p[5], Value: value, Quoted: quoted, Path: p[2], Secure: strings.EqualFold(p[3], "TRUE")}
 		if strings.EqualFold(p[1], "TRUE") {
 			ck.Domain = domain
 		}

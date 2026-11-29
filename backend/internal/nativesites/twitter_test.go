@@ -1,15 +1,19 @@
 package nativesites
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -306,5 +310,54 @@ func TestTwitterKnownPostWithoutImages(t *testing.T) {
 				t.Fatalf("unexpected post or downloadable media: %+v (%v)", items, err)
 			}
 		})
+	}
+}
+
+func TestLoadJarQuotedAndInvalidNetscapeCookieValues(t *testing.T) {
+	cookieFile := filepath.Join(t.TempDir(), "twitter.cookies.txt")
+	content := "# Netscape HTTP Cookie File\n" +
+		".x.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\tfixture-session\n" +
+		".x.com\tTRUE\t/\tTRUE\t2147483647\tct0\tfixture-csrf\n" +
+		".x.com\tTRUE\t/\tTRUE\t2147483647\tpersonalization_id\t\"v1_abc123==\"\n" +
+		".x.com\tTRUE\t/\tTRUE\t2147483647\tg_state\t{\"i_l\":0}\n" +
+		".x.com\tTRUE\t/\tTRUE\t2147483647\tbad_semi\ta;b\n"
+	if err := os.WriteFile(cookieFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jar, err := loadJar(cookieFile, "twitter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	var sentHeader string
+	hc := &http.Client{
+		Jar: jar,
+		Transport: twitterTestTransport(func(req *http.Request) (*http.Response, error) {
+			sentHeader = req.Header.Get("Cookie")
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}),
+	}
+	resp, err := hc.Get("https://x.com/i/api/graphql/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if logs.Len() != 0 {
+		t.Fatalf("unexpected net/http log warning: %q", logs.String())
+	}
+	for _, want := range []string{"auth_token=fixture-session", "ct0=fixture-csrf", `personalization_id="v1_abc123=="`} {
+		if !strings.Contains(sentHeader, want) {
+			t.Fatalf("Cookie header %q missing %q", sentHeader, want)
+		}
+	}
+	for _, unwanted := range []string{"g_state", "bad_semi"} {
+		if strings.Contains(sentHeader, unwanted) {
+			t.Fatalf("Cookie header %q should omit invalid cookie %q", sentHeader, unwanted)
+		}
 	}
 }
