@@ -30,3 +30,7 @@ LDOS 是本地 LoRA 图像数据集工作台。从站点采集或从图库选图
 ## 致谢
 
 LDOS 的部分站点采集适配参考了 [gallery-dl](https://codeberg.org/mikf/gallery-dl) 的提取器。感谢 Mike Fährmann 和所有贡献者对这些站点的长期研究与维护。
+
+## 许可证
+
+LDOS 采用 [Apache License 2.0](LICENSE) 开源许可，归属与第三方声明见 [NOTICE](NOTICE)。

@@ -2,6 +2,7 @@
 name = "ldos-desktop"
 version = "0.1.5"
 description = "LDOS desktop host"
+license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.77.2"
 publish = false

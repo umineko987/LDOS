@@ -153,12 +153,7 @@ class GalleryRunner:
         command = [
             self.settings.python_executable or sys.executable,
             "-m",
-            "gdl_backend.worker_entry",
-            "--marker",
-            marker,
-            "--gallery-root",
-            str(self.settings.repo_path),
-            "--",
+            "gallery_dl",
             "--config-ignore",
             "--cache-file",
             str(self.settings.cache_file),

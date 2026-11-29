@@ -42,7 +42,7 @@
       "icons/icon.png",
       "icons/icon.ico"
     ],
-    "license": "MIT",
+    "license": "Apache-2.0",
     "shortDescription": "One-stop LoRA dataset workflow desktop application"
   }
 }

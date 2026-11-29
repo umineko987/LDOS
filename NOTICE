@@ -1,0 +1,16 @@
+LDOS (LoRA Dataset Operating Station)
+Copyright 2026 LDOS contributors
+
+This product includes software developed by LDOS contributors.
+
+Protocol references:
+Some native site adapters (Pixiv and X) reference protocol details and request
+parameters documented in gallery-dl (Copyright Mike Fährmann and contributors,
+https://codeberg.org/mikf/gallery-dl). No gallery-dl source code is bundled.
+See desktop/release/gallery-dl-attribution.txt for details.
+
+External tools:
+Binary distributions may include Mihomo (https://github.com/MetaCubeX/mihomo)
+as an independent external subprocess under the GNU General Public License v3.0
+(GPL-3.0-only). See gallery-dl-backend/bin/LICENSE.mihomo-GPL-3.0.txt and the
+distribution's THIRD-PARTY-NOTICES.md for details.
