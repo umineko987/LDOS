@@ -340,7 +340,12 @@ func (b *Browser) Cookies(ctx context.Context, site string) ([]Cookie, error) {
 	if err := b.request(ctx, "Storage.getCookies", nil, &result, 5*time.Second); err != nil {
 		return nil, err
 	}
-	return filterCookies(result.Cookies, spec.Domains, time.Now()), nil
+	cookies := filterCookies(result.Cookies, spec.Domains, time.Now())
+	if site == "exhentai" {
+		cookies = mirrorSiteAuthCookies(site, cookies)
+		sortCookies(cookies)
+	}
+	return cookies, nil
 }
 
 func (b *Browser) LoginReady(ctx context.Context, site, target string) (bool, error) {
