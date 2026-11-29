@@ -176,6 +176,16 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 			status = "stale"
 		}
 	}
+	captionWritable := map[string]bool{}
+	if full && len(atlasItems) > 0 {
+		exportable, err := s.deps.Datasets.StageInput(ctx, id, "export")
+		if err != nil {
+			return nil, "", err
+		}
+		for _, m := range exportable {
+			captionWritable[text(m["asset_id"])] = true
+		}
+	}
 	trigger := strings.TrimSpace(text(dataset["trigger_word"]))
 	captionSignature := sha1.New()
 	captionSignature.Write([]byte(trigger + "\n"))
@@ -184,6 +194,7 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 		for _, k := range []string{"asset_id", "name", "txt_version", "txt_state", "txt_size_bytes", "txt_modified_ns"} {
 			parts = append(parts, scalar(m[k]))
 		}
+		parts = append(parts, strconv.FormatBool(captionWritable[text(m["asset_id"])]))
 		captionSignature.Write([]byte(strings.Join(parts, "\x00") + "\n"))
 	}
 	var runValue any
@@ -217,6 +228,7 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 		if name, exists := names[id]; exists {
 			item["name"] = name
 		}
+		item["caption_writable"] = captionWritable[id]
 		items = append(items, item)
 		if _, exists := current[id]; exists {
 			live = append(live, item)

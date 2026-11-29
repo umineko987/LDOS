@@ -249,20 +249,20 @@ func TestSetAsideRestoresDecisionIdentity(t *testing.T) {
 		t.Fatal(e)
 	}
 	aside, e := s.SetAside(ctx, id, "dedup", []string{"a.png", "b.png", "c.png"}, "atlas")
-	if e != nil || num(aside["updated"]) != 2 {
+	if e != nil || num(aside["updated"]) != 2 || strings.Join(aside["updated_asset_ids"].([]string), ",") != "a.png,b.png" {
 		t.Fatal(aside, e)
 	}
 	aside, e = s.SetAside(ctx, id, "dedup", []string{"a.png", "b.png"}, "atlas")
-	if e != nil || num(aside["updated"]) != 0 {
+	if e != nil || num(aside["updated"]) != 0 || len(aside["updated_asset_ids"].([]string)) != 0 {
 		t.Fatal(aside, e)
 	}
 	back, e := s.PutBack(ctx, id, "dedup", []string{"a.png", "b.png"}, "wrong-owner")
-	if e != nil || num(back["updated"]) != 0 {
+	if e != nil || num(back["updated"]) != 0 || len(back["updated_asset_ids"].([]string)) != 0 {
 		t.Fatal(back, e)
 	}
 	f.exec("UPDATE gallery_assets SET lifecycle_state='trashed' WHERE id IN ('a.png','b.png')")
-	back, e = s.PutBack(ctx, id, "dedup", []string{"a.png", "b.png"}, "atlas")
-	if e != nil || num(back["updated"]) != 2 {
+	back, e = s.PutBack(ctx, id, "dedup", []string{"a.png", "b.png", "c.png", "a.png"}, "atlas")
+	if e != nil || num(back["updated"]) != 2 || strings.Join(back["updated_asset_ids"].([]string), ",") != "a.png,b.png" {
 		t.Fatal(back, e)
 	}
 	rows, e := s.ListDecisions(ctx, id, []string{"a.png", "b.png"})

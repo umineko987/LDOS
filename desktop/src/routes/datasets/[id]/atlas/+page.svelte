@@ -59,13 +59,12 @@
 
   const id = $derived(page.params.id ?? "");
   const query = createQuery(() => atlasQuery(api, id));
-  const atlas = $derived(query.data?.atlas);
+  const atlas = $derived(query.data?.atlas.dataset_id === id ? query.data.atlas : undefined);
   const model = $derived(atlas?.items?.length ? buildAtlasModel(atlas) : null);
   const hasMap = $derived(model !== null && model.count > 0);
 
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
-  let removingIds = $state.raw<ReadonlySet<string>>(new Set());
-  let restoringIds = $state.raw<ReadonlySet<string>>(new Set());
+  let pendingDecision = $state.raw<{ datasetId: string; ids: ReadonlySet<string>; restoring: boolean } | null>(null);
   let plan = $state.raw<(KeepPlan & { readonly model: AtlasModel }) | null>(null);
   let showRemoved = $state(false);
   let tool = $state<AtlasTool>("pan");
@@ -75,6 +74,14 @@
   let job = $state.raw<Job | null>(null);
   let tagOpen = $state(false);
   let stage = $state<ReturnType<typeof AtlasStage>>();
+
+  $effect(() => {
+    void id;
+    clearSelection();
+    tagOpen = false;
+    job = null;
+    runError = null;
+  });
 
   function indicesOf(ids: ReadonlySet<string>, target: AtlasModel | null): Set<number> {
     const out = new Set<number>();
@@ -86,7 +93,11 @@
     return out;
   }
 
-  const pending = $derived({ pendingRemoved: indicesOf(removingIds, model), pendingRestored: indicesOf(restoringIds, model) });
+  const pending = $derived.by(() => {
+    const decision = pendingDecision?.datasetId === id ? pendingDecision : null;
+    const indices = decision ? indicesOf(decision.ids, model) : new Set<number>();
+    return { pendingRemoved: decision?.restoring ? new Set<number>() : indices, pendingRestored: decision?.restoring ? indices : new Set<number>() };
+  });
   const activePlan = $derived(plan && plan.model === model ? plan : null);
   // 关掉“显示已移除”后，已移除的图虽然还记在选择里，但看不见，不算选中。
   const selected = $derived.by(() => {
@@ -96,6 +107,15 @@
     return new Set([...indices].filter((index) => !isRemoved(current, pending, index)));
   });
   const selection = $derived(model ? partitionSelection(model, pending, selected) : { live: [], removed: [] });
+  const captionExcluded = $derived.by(() => {
+    if (!model || !atlas?.items) return [];
+    const current = model;
+    const items = atlas.items;
+    return selection.live.flatMap((index) => {
+      const item = items[current.vectorRow[index]!];
+      return item?.caption_writable === false ? [item.name ?? item.asset_id] : [];
+    });
+  });
   const flags = $derived(
     model ? buildFlags(model, { ...pending, selected, drop: new Set(activePlan?.drop ?? []), showRemoved }) : null,
   );
@@ -109,7 +129,7 @@
     model?.clusterTags.get(cluster)?.join(" · ") ?? m.atlas_cluster_label({ n: cluster + 1 });
   const thumbnailUrl = (index: number) => api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? ""));
 
-  const refresh = () => invalidateAtlas(client, id);
+  const refresh = (datasetId = id) => invalidateAtlas(client, datasetId);
 
   useEvent("atlas.updated", (event) => {
     if (event.dataset_id === id) void refresh();
@@ -127,11 +147,12 @@
     void refresh();
   });
 
-  const union = (set: ReadonlySet<string>, ids: readonly string[]) => new Set([...set, ...ids]);
-  const without = (set: ReadonlySet<string>, ids: readonly string[]) => {
-    const drop = new Set(ids);
-    return new Set([...set].filter((assetId) => !drop.has(assetId)));
-  };
+  const undoQueue: (() => void)[] = [];
+
+  function finishBusy() {
+    busy = false;
+    undoQueue.shift()?.();
+  }
 
   function select(indices: readonly number[], mode: SelectMode, keep?: number) {
     if (!model) return;
@@ -182,97 +203,89 @@
   async function run(force: boolean) {
     if (busy) return;
     busy = true;
+    const datasetId = id;
     runError = null;
     try {
-      await runAtlas(api, id, { force });
-      job = null;
-      await refresh();
+      await runAtlas(api, datasetId, { force });
+      if (id === datasetId) job = null;
+      await refresh(datasetId);
     } catch (error) {
-      runError = error;
+      if (id === datasetId) runError = error;
       if (!(isApiError(error) && error.code === ATLAS_MODEL_UNAVAILABLE)) {
         toast.error(m.atlas_run_failed({ reason: apiErrorMessage(error) }));
       }
     } finally {
-      busy = false;
+      finishBusy();
     }
   }
 
   async function cancel() {
     if (busy) return;
     busy = true;
+    const datasetId = id;
     try {
-      await cancelAtlas(api, id);
-      await refresh();
+      await cancelAtlas(api, datasetId);
+      await refresh(datasetId);
     } catch (error) {
       toast.error(m.atlas_cancel_failed({ reason: apiErrorMessage(error) }));
     } finally {
-      busy = false;
+      finishBusy();
     }
   }
 
-  /** 先在地图上隐藏（乐观），请求完成并刷新后再交给服务端数据。 */
-  async function removeIds(ids: readonly string[], undoable: boolean) {
-    if (!ids.length || busy) return;
-    busy = true;
-    removingIds = union(removingIds, ids);
-    restoringIds = without(restoringIds, ids);
-    clearSelection();
-    try {
-      const result = await removeFromAtlas(api, id, ids);
-      const count = result?.updated ?? ids.length;
-      if (undoable) {
-        toast(m.atlas_removed_toast({ count }), {
-          action: { label: m.atlas_undo(), onClick: () => void restoreIds(ids, false) },
-        });
-      } else {
-        toast(m.atlas_removed_toast({ count }));
-      }
-      await refresh();
-    } catch (error) {
-      toast.error(m.atlas_remove_failed({ reason: apiErrorMessage(error) }));
-    } finally {
-      removingIds = without(removingIds, ids);
-      busy = false;
-    }
+  function undoDecision(datasetId: string, ids: readonly string[], restoring: boolean) {
+    const submit = () => void decide(datasetId, ids, restoring, false);
+    if (busy) undoQueue.push(submit);
+    else submit();
   }
 
-  async function restoreIds(ids: readonly string[], undoable: boolean) {
+  /** 只把这次已确认的决定绑定至原数据集，撤销不从当前地图重新取图。 */
+  async function decide(datasetId: string, ids: readonly string[], restoring: boolean, undoable: boolean) {
     if (!ids.length || busy) return;
     busy = true;
-    restoringIds = union(restoringIds, ids);
-    removingIds = without(removingIds, ids);
-    clearSelection();
+    pendingDecision = { datasetId, ids: new Set(ids), restoring };
+    if (undoable) clearSelection();
     try {
-      const result = await restoreToAtlas(api, id, ids);
-      const count = result?.updated ?? ids.length;
-      const message =
-        count < ids.length ? m.atlas_restore_partial({ count, rest: ids.length - count }) : m.atlas_restored_toast({ count });
-      if (undoable && count > 0) {
-        toast(message, { action: { label: m.atlas_undo(), onClick: () => void removeIds(ids, false) } });
-      } else {
-        toast(message);
+      const mutate = restoring ? restoreToAtlas : removeFromAtlas;
+      const result = await mutate(api, datasetId, ids);
+      pendingDecision = { datasetId, ids: new Set(result.updatedIds), restoring };
+      const count = result.updated;
+      const message = restoring ? m.atlas_restored_toast({ count }) : m.atlas_removed_toast({ count });
+      const details: string[] = [];
+      if (result.skipped) details.push(m.atlas_decision_skipped({ count: result.skipped }));
+      if (result.failure) {
+        const { error, unconfirmed, unattempted } = result.failure;
+        const reason = apiErrorMessage(error);
+        details.push(restoring ? m.atlas_restore_failed({ reason }) : m.atlas_remove_failed({ reason }));
+        details.push(m.atlas_decision_unconfirmed({ unconfirmed, unattempted }));
       }
-      await refresh();
-    } catch (error) {
-      toast.error(m.atlas_restore_failed({ reason: apiErrorMessage(error) }));
+      if (undoable && count > result.updatedIds.length) {
+        details.push(m.atlas_decision_undo_unknown({ count: count - result.updatedIds.length }));
+      }
+      const action = undoable && result.updatedIds.length
+        ? { label: m.atlas_undo(), onClick: () => undoDecision(datasetId, result.updatedIds, !restoring) }
+        : undefined;
+      const notify = result.failure && !count ? toast.error : toast;
+      notify(message, { action, description: details.join(" · ") || undefined });
+      await refresh(datasetId);
     } finally {
-      restoringIds = without(restoringIds, ids);
-      busy = false;
+      pendingDecision = null;
+      finishBusy();
     }
   }
 
   const idsOf = (indices: readonly number[]) => (model ? indices.map((index) => model!.ids[index]!) : []);
 
   function removeSelected() {
-    void removeIds(idsOf(selection.live), true);
+    void decide(id, idsOf(selection.live), false, true);
   }
 
   function restoreSelected() {
-    void restoreIds(idsOf(selection.removed), true);
+    void decide(id, idsOf(selection.removed), true, true);
   }
 
   function applyKeep() {
-    if (activePlan) void removeIds(idsOf(activePlan.drop), true);
+    if (activePlan) void decide(id, idsOf(activePlan.drop), false, true);
   }
 
   async function undoTags(batchId: string) {
@@ -408,4 +421,4 @@
   {/if}
 </div>
 
-<AtlasTagDialog bind:open={tagOpen} count={selection.live.length} preview={previewTags} apply={applyTags} />
+<AtlasTagDialog bind:open={tagOpen} count={selection.live.length} excluded={captionExcluded} preview={previewTags} apply={applyTags} />

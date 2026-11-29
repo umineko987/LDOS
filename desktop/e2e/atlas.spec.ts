@@ -23,6 +23,7 @@ import { expect, test } from "./fixtures/test";
 const ATLAS_PATH = "/api/v1/datasets/{dataset_id}/atlas";
 const TOTAL = 23;
 const DROP_RGB = [228, 108, 92] as const;
+let otherDataset: string;
 
 function stage(page: Page) {
   return page.getByTestId("atlas-stage");
@@ -32,6 +33,7 @@ function stage(page: Page) {
 test.beforeEach(async ({ page }) => {
   const datasets = new FakeDatasets();
   datasets.add({ name: "atlas", members: TOTAL });
+  otherDataset = datasets.add({ name: "other atlas", members: TOTAL });
   await datasets.install(page);
 });
 
@@ -102,7 +104,7 @@ async function mockReadyBackend(page: Page) {
       if (kind === "remove") removed.add(assetId);
       else removed.delete(assetId);
     }
-    return { body: { updated: ids.length, funnel: { dataset_id: ATLAS_DATASET, member_count: TOTAL, stages: [] } } };
+    return { body: { updated: ids.length, updated_asset_ids: ids, funnel: { dataset_id: ATLAS_DATASET, member_count: TOTAL, stages: [] } } };
   };
   await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/atlas/remove", decide("remove"));
   await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/atlas/restore", decide("restore"));
@@ -245,6 +247,116 @@ test.describe("Canvas2D", () => {
     const request = page.waitForRequest((value) => value.url().endsWith("/atlas/remove"));
     await page.getByTestId("atlas-remove").click();
     expect((await request).postDataJSON()).toEqual({ asset_ids: [b!.asset_id] });
+  });
+
+  test("后批失败仍可立即撤销：等待中的 GET 不吞点击，只恢复已确认的实改 ID", async ({ page }) => {
+    const base = readyAtlas();
+    const template = base.items![0]!;
+    const items = Array.from({ length: 5001 }, (_, index) => ({ ...template, asset_id: `a${index}` }));
+    const removed = new Set<string>();
+    const delayedGet = Promise.withResolvers<void>();
+    let gets = 0;
+    let attempts = 0;
+    let undoIds: string[] = [];
+    await mockApi(page, "get", ATLAS_PATH, async () => {
+      if (++gets === 2) await delayedGet.promise;
+      return { body: { ...base, items, delta: { ...base.delta, removed_asset_ids: [...removed] } } };
+    });
+    await mockApi(page, "post", `${ATLAS_PATH}/remove`, (request) => {
+      const { asset_ids: ids } = request.postDataJSON() as { asset_ids: string[] };
+      if (++attempts === 2) return { status: 422, body: errorEnvelope("dataset_asset_not_member", "后批被拒绝") };
+      expect(ids).toHaveLength(5000);
+      const updated = ids.slice(1);
+      for (const id of updated) removed.add(id);
+      return { body: { updated: updated.length, updated_asset_ids: updated, funnel: { dataset_id: ATLAS_DATASET, member_count: items.length, stages: [] } } };
+    });
+    await mockApi(page, "post", `${ATLAS_PATH}/restore`, (request) => {
+      undoIds = (request.postDataJSON() as { asset_ids: string[] }).asset_ids;
+      const updated = undoIds.filter((id) => removed.delete(id));
+      return { body: { updated: updated.length, updated_asset_ids: updated, funnel: { dataset_id: ATLAS_DATASET, member_count: items.length, stages: [] } } };
+    });
+    await openAtlas(page);
+    await expect(stage(page)).toHaveAttribute("data-visible", "5001");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.getByTestId("atlas-remove").click();
+    try {
+      await expect(page.getByText(/已从打标输入移除 4999 张/)).toBeVisible();
+      await expect(page.getByText(/跳过 1 张.*后批被拒绝.*1 张未确认结果/)).toBeVisible();
+      await expect(stage(page)).toHaveAttribute("data-visible", "2");
+      await expect.poll(() => gets).toBe(2);
+      await page.getByRole("button", { name: "撤销" }).click();
+    } finally {
+      delayedGet.resolve();
+    }
+    await expect(stage(page)).toHaveAttribute("data-visible", "5001");
+    await expect.poll(() => undoIds.length).toBe(4999);
+    expect(undoIds).not.toContain("a0");
+    expect(undoIds).not.toContain("a5000");
+    expect(removed.size).toBe(0);
+  });
+
+  test("同型页面切换数据集后，撤销仍发给原数据集", async ({ page }) => {
+    await mockReadyBackend(page);
+    await mockApi(page, "get", ATLAS_PATH, (request) => {
+      const dataset = new URL(request.url()).pathname.split("/").at(-2)!;
+      return { body: { ...readyAtlas(), dataset_id: dataset } };
+    });
+    await openAtlas(page);
+    await expect(stage(page)).toHaveAttribute("data-mode", "points");
+    await page.mouse.click(...await toScreen(page, itemPosition("a0")));
+    await page.getByTestId("atlas-remove").click();
+    const undo = page.getByRole("button", { name: "撤销" });
+    await expect(undo).toBeVisible();
+    const nextMap = page.waitForResponse((response) => response.url().endsWith(`/datasets/${otherDataset}/atlas`));
+    // 让 SvelteKit 拦截站内链接；直接写 location.hash 在此路径会整页重载并丢失 Toast。
+    await page.evaluate((dataset) => {
+      const link = document.createElement("a");
+      link.href = `#/datasets/${dataset}/atlas`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+    }, otherDataset);
+    await nextMap;
+    await expect(page).toHaveURL(new RegExp(`/datasets/${otherDataset}/atlas$`));
+    const [request] = await Promise.all([
+      page.waitForRequest((value) => value.url().endsWith("/atlas/restore")),
+      undo.click(),
+    ]);
+    expect(new URL(request.url()).pathname).toBe(`/api/v1/datasets/${ATLAS_DATASET}/atlas/restore`);
+    expect(request.postDataJSON()).toEqual({ asset_ids: ["a0"] });
+  });
+
+  test("零有效项显示真实跳过原因并提供强制重跑", async ({ page }) => {
+    const skipped = [{ asset_id: "a", reason: "unreadable" as const }, { asset_id: "b", reason: "missing" as const }];
+    await mockApi(page, "get", ATLAS_PATH, { ...readyAtlas(), items: [], skipped });
+    await mockAtlasRun(page, () => runningAtlas());
+    await openAtlas(page);
+    const result = page.getByTestId("atlas-empty-result");
+    await expect(result).toContainText("0 张有效图片");
+    await expect(result).toContainText("无法读取或解码图片");
+    await expect(result).toContainText("文件不存在");
+    const run = page.waitForRequest((request) => request.url().endsWith("/atlas/run"));
+    await result.getByTestId("atlas-rerun").click();
+    expect((await run).postDataJSON()).toEqual({ force: true });
+  });
+
+  test("混选预览说明导出输入边界，但不改选中项或提交子集", async ({ page }) => {
+    const ready = readyAtlas();
+    const items = ready.items!.map((item) => ({ ...item, caption_writable: item.asset_id !== "a1" }));
+    await mockApi(page, "get", ATLAS_PATH, { ...ready, items });
+    await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/captions/ops", () => ({
+      status: 422, body: errorEnvelope("caption_asset_not_in_stage", "有图片不在这一阶段的输入里"),
+    }));
+    await openAtlas(page);
+    await page.getByTestId("atlas-hint-cluster").getByRole("button").click();
+    await page.getByTestId("atlas-tag").click();
+    await expect(page.getByTestId("atlas-tag-excluded")).toContainText("1 张不在导出输入里");
+    await expect(page.getByTestId("atlas-tag-excluded")).toContainText("a1.png");
+    await page.getByTestId("atlas-tag-input").fill("night");
+    const preview = page.waitForRequest((request) => request.url().endsWith("/captions/ops"));
+    await page.getByTestId("atlas-tag-preview-run").click();
+    expect((await preview).postDataJSON()).toMatchObject({ dry_run: true, asset_ids: clusterIds(0) });
+    await expect(page.getByTestId("atlas-tag-apply")).toHaveCount(0);
   });
 
   test("没有地图时生成，运行中显示阶段和进度，可以取消", async ({ page }) => {

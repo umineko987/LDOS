@@ -554,6 +554,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 		return nil, failure(422, "invalid_dataset_decision", "未知决定")
 	}
 	updated := int64(0)
+	updatedIDs := []string{}
 	ids = unique(ids)
 	e = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		if allowDetached {
@@ -590,6 +591,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 					return e
 				}
 				updated++
+				updatedIDs = append(updatedIDs, a)
 			case "set_aside":
 				args := []any{id, a}
 				for _, v := range Stages[:idx+1] {
@@ -607,6 +609,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 					return e
 				}
 				updated++
+				updatedIDs = append(updatedIDs, a)
 			default:
 				_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,updated_at=excluded.updated_at`, id, stage, a, decision, reason, t, t)
 				if e != nil {
@@ -634,7 +637,11 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 	if e != nil {
 		return nil, e
 	}
-	return Record{"updated": updated, "funnel": f}, nil
+	result := Record{"updated": updated, "funnel": f}
+	if decision == "set_aside" || decision == "put_back" {
+		result["updated_asset_ids"] = updatedIDs
+	}
+	return result, nil
 }
 
 type StageRunOptions struct {
