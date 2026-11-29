@@ -2,6 +2,8 @@ package gallerycatalog
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"math"
 	"path"
 
@@ -163,7 +165,19 @@ func (s *Service) PurgeAllTrash(ctx context.Context) (Row, error) {
 	for _, row := range rows {
 		result, e := s.Purge(ctx, str(row, "id"))
 		if e != nil {
-			return nil, e
+			// Earlier operations are already committed; preserve the failure of this
+			// operation and report the portion that was never attempted.
+			partial := &Error{Code: "gallery_operation_failed", Status: 500, Cause: e, Details: Row{}}
+			var cause *Error
+			if errors.As(e, &cause) {
+				partial.Code, partial.Status = cause.Code, cause.Status
+				maps.Copy(partial.Details, cause.Details)
+			}
+			partial.Details["purged_operations"] = operations
+			partial.Details["purged_items"] = count
+			partial.Details["failed_operation_id"] = row["id"]
+			partial.Details["unattempted_operations"] = len(rows) - operations - 1
+			return nil, partial
 		}
 		operations++
 		count += result.ItemCount

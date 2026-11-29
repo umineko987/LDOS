@@ -4,6 +4,7 @@
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
     emptyTrash,
@@ -60,7 +61,16 @@
       confirming = null;
       void invalidateLibrary(client);
     } catch (error) {
-      toast.error(apiErrorMessage(error));
+      const details = isApiError(error) ? error.details : null;
+      if (target.kind === "all" && details && typeof details === "object"
+        && "purged_operations" in details && typeof details.purged_operations === "number"
+        && "unattempted_operations" in details && typeof details.unattempted_operations === "number") {
+        toast.error(m.library_trash_partial({ done: details.purged_operations, remaining: details.unattempted_operations, reason: apiErrorMessage(error) }));
+        confirming = null;
+        void invalidateLibrary(client);
+      } else {
+        toast.error(apiErrorMessage(error));
+      }
     }
   }
 
