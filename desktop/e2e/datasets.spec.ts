@@ -123,6 +123,23 @@ test("哈希进度跟着 dataset.updated（reason=hashing）刷新，不轮询",
   await expect(status).toHaveCount(0);
 });
 
+test("浏览器发出 offline 后，本机数据集详情仍可读取", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "本机数据集" });
+  await backend.install(page);
+  await page.goto("/");
+  const card = page.getByTestId("dataset-card");
+  await expect(card).toContainText("本机数据集");
+  // 只模拟平台的离线信号，不切断实际可用的回环 API。
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  const detail = page.waitForResponse((response) =>
+    response.ok() && new URL(response.url()).pathname === `/api/v1/datasets/${id}`,
+  );
+  await card.click();
+  await expect(page.getByRole("heading", { name: "本机数据集" })).toBeVisible();
+  await detail;
+});
+
 test("网格方向键移动焦点，Space 打开查看器，←/→ 翻页，Esc 关闭后焦点停在看过的那张", async ({ page }) => {
   const backend = new FakeDatasets();
   const id = backend.add({ name: "画风 B", kind: "style", members: 30 });

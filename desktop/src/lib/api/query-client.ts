@@ -12,6 +12,8 @@ export function createQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
+        // 查询走本机 API；系统报告没有互联网连接不代表回环不可达。
+        networkMode: "always",
         retry: shouldRetry,
         staleTime: 5_000,
         // 桌面窗口频繁获得焦点，进度类数据由 SSE 推送，不靠聚焦刷新。
