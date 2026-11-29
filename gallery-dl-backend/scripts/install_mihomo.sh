@@ -87,7 +87,7 @@ esac
 
 target="$install_dir/proxy-core"
 if [[ -e "$target" && $force -eq 0 ]]; then
-    installed_version="$($target -v 2>/dev/null || true)"
+    installed_version="$("$target" -v 2>/dev/null || true)"
     if [[ "$installed_version" == *"$version"* ]]; then
         printf 'Mihomo %s is already installed at %s\n' "$version" "$target"
         exit 0
@@ -147,7 +147,7 @@ fi
 
 gzip -dc -- "$archive" >"$temporary_dir/mihomo"
 chmod 0755 "$temporary_dir/mihomo"
-version_output="$($temporary_dir/mihomo -v)"
+version_output="$("$temporary_dir/mihomo" -v)"
 [[ "$version_output" == *"$version"* ]] || {
     printf 'Downloaded executable reported an unexpected version: %s\n' "$version_output" >&2
     exit 1

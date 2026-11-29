@@ -110,6 +110,21 @@ class SetupConfigurationTests(unittest.TestCase):
             self.assertNotIn("private-sub", result.stdout + result.stderr)
             self.assertNotIn("fixture:secret", result.stdout + result.stderr)
 
+    def test_mihomo_reuses_existing_binary_in_directory_with_spaces(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mihomo install ") as tmp:
+            install_dir = Path(tmp)
+            lock = json.loads((ROOT / "desktop/release/runtime-lock.json").read_text(encoding="utf-8"))
+            version = "v" + lock["mihomo"]["version"]
+            binary = install_dir / "proxy-core"
+            installer = ROOT / "gallery-dl-backend/scripts/install_mihomo.sh"
+            for reported, expected in ((version, 0), ("v0.0.0", 1)):
+                with self.subTest(reported=reported):
+                    binary.write_text(f'#!/bin/sh\n[ "$1" = -v ] || exit 2\nprintf "%s\\n" "Mihomo {reported}"\n', encoding="utf-8")
+                    binary.chmod(0o700)
+                    result = subprocess.run([installer, "--install-dir", install_dir], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    self.assertIn("already installed" if expected == 0 else "--force", result.stdout + result.stderr)
+
     def test_config_symlink_does_not_modify_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             backend = Path(tmp)
