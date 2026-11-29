@@ -92,33 +92,32 @@ export function collectMediaUrl(api: Api, previewPath?: string | null): string |
   return api.resourceUrl(previewPath);
 }
 
-export interface CollectSubmitTracker {
-  keyFor(request: CollectSubmitRequest): string;
-  reset(): void;
+interface CollectSubmitAttempt {
+  readonly body: CollectSubmitRequest;
+  readonly key: string;
 }
 
-/**
- * Keeps the same `Idempotency-Key` across retries of an identical submit payload
- * and mints a fresh key whenever the user alters sources or ranges.
- */
+/** Freeze the first body and key until the authored selection changes. */
 export function createCollectSubmitTracker(
   mint: () => string = () => createIdempotencyKey("collect"),
-): CollectSubmitTracker {
-  let lastDigest: string | null = null;
-  let lastKey: string | null = null;
+) {
+  let lastSelection: string | null = null;
+  let attempt: CollectSubmitAttempt | null = null;
 
   return {
-    keyFor(request: CollectSubmitRequest): string {
-      const digest = JSON.stringify(request);
-      if (digest !== lastDigest || !lastKey) {
-        lastDigest = digest;
-        lastKey = mint();
+    attemptFor(request: CollectSubmitRequest): CollectSubmitAttempt {
+      // Browse/count may refine the display total without editing the selection.
+      // Keep the original total in the body: EH can use it to expand exclusions.
+      const selection = JSON.stringify(request.sources.map(({ source: { total: _total, ...source }, range }) => ({ source, range })));
+      if (selection !== lastSelection || !attempt) {
+        lastSelection = selection;
+        attempt = { body: JSON.parse(JSON.stringify(request)), key: mint() };
       }
-      return lastKey;
+      return attempt;
     },
     reset(): void {
-      lastDigest = null;
-      lastKey = null;
+      lastSelection = null;
+      attempt = null;
     },
   };
 }

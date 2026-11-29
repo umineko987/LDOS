@@ -353,6 +353,7 @@
 
   async function handleResolve(query: string) {
     if (!query || resolving || query !== input.trim()) return;
+    submitTracker.reset();
     resolveController.abort();
     resolveController = new AbortController();
     chosenArtistId = undefined;
@@ -547,11 +548,10 @@
     submitting = true;
     submitError = null;
 
-    const payload = { sources: compiledSubmit };
-    const key = submitTracker.keyFor(payload);
+    const { body, key } = submitTracker.attemptFor({ sources: compiledSubmit });
 
     try {
-      const res = await submitCollect(api, datasetId, payload, key);
+      const res = await submitCollect(api, datasetId, body, key);
       submitTracker.reset();
 
       void client.invalidateQueries({ queryKey: datasetKeys.crawls(datasetId) });
