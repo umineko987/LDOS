@@ -217,6 +217,99 @@ func TestNativeGalleryDatasetReviewAndExportHandoff(t *testing.T) {
 	}
 }
 
+func TestNativeCrawlHandoffAfterAllSkippedRefreshesNestedParent(t *testing.T) {
+	b, root := nativeBusinessFixture(t, false)
+	ctx := b.ctx
+	parent := filepath.Join(root, "downloads")
+	output := filepath.Join(parent, "batch")
+	nativePicture(t, filepath.Join(parent, "sibling.png"), 20)
+	source, err := b.gallery.ImportSource(ctx, parent, "Parent")
+	nativeOK(t, err)
+	sid := valueString(source["source_id"])
+	_, err = b.gallery.Scan(ctx, sid)
+	nativeOK(t, err)
+	stamp := func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+	nativeOK(t, b.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO crawl_batches(id,status,output_dir,concurrency,max_tasks,created_at,updated_at,finished_at) VALUES('nested','succeeded',?,1,100,1,1,?)`, output, stamp()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO crawl_addresses(id,batch_id,site,source_order,address_order,url,status,proxy_mode,max_attempts,pre_dedup_skipped_count,created_at,updated_at) VALUES('nested-address','nested','pixiv',0,0,'https://www.pixiv.net/artworks/101','succeeded','direct',1,1,1,1)`)
+		return err
+	}))
+	dataset, err := b.datasets.Create(ctx, datasets.CreateOptions{Name: "Nested crawl", Kind: "character"})
+	nativeOK(t, err)
+	did := valueString(dataset["dataset_id"])
+	link, err := b.datasets.RegisterCrawl(ctx, did, "nested")
+	nativeOK(t, err)
+	if link["state"] != "attached" || link["root_id"] != nil {
+		t.Fatal(link)
+	}
+	finish := func(status string) {
+		t.Helper()
+		nativeOK(t, b.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE crawl_batches SET status=?,task_count=1,finished_at=? WHERE id='nested'", status, stamp())
+			return err
+		}))
+		batch, err := b.crawls.Get(ctx, "nested")
+		nativeOK(t, err)
+		nativeOK(t, b.batchFinished(ctx, batch))
+		nativeOK(t, b.batchFinished(ctx, batch))
+	}
+	roots := func() []datasets.Record {
+		t.Helper()
+		rows, err := b.datasets.ListRoots(ctx, did)
+		nativeOK(t, err)
+		return rows
+	}
+	waitMembers := func(want int) {
+		t.Helper()
+		nativeWait(t, func() bool {
+			members, err := b.datasets.MemberRows(ctx, did)
+			nativeOK(t, err)
+			return len(members) == want
+		})
+	}
+
+	nativeOK(t, os.MkdirAll(output, 0700))
+	nativeOK(t, os.WriteFile(filepath.Join(output, "placeholder.png"), nil, 0600))
+	finish("succeeded")
+	if rows := roots(); len(rows) != 0 {
+		t.Fatal("empty output attached a root", rows)
+	}
+	nativeOK(t, os.Remove(filepath.Join(output, "placeholder.png")))
+	nativePicture(t, filepath.Join(output, "unrelated.png"), 25)
+	finish("completed_with_errors")
+	if rows := roots(); len(rows) != 0 {
+		t.Fatal("failed retry attached unrelated output", rows)
+	}
+	nativeOK(t, os.Remove(filepath.Join(output, "unrelated.png")))
+	nativePicture(t, filepath.Join(output, "first.png"), 30)
+	finish("succeeded")
+	waitMembers(1)
+	rows := roots()
+	if len(rows) != 1 || rows[0]["source_id"] != sid || rows[0]["relative_path"] != "batch" {
+		t.Fatal(rows)
+	}
+	rootID := valueString(rows[0]["root_id"])
+	nativePicture(t, filepath.Join(output, "second.png"), 40)
+	finish("succeeded")
+	waitMembers(2)
+	if rows := roots(); len(rows) != 1 || rows[0]["root_id"] != rootID {
+		t.Fatal("a new round replaced the existing root", rows)
+	}
+	sources, err := b.gallery.ListSources(ctx)
+	nativeOK(t, err)
+	if len(sources) != 1 {
+		t.Fatal("found an overlapping source", sources)
+	}
+	nativeOK(t, b.datasets.DetachRoot(ctx, did, rootID))
+	nativePicture(t, filepath.Join(output, "third.png"), 50)
+	finish("succeeded")
+	if rows := roots(); len(rows) != 0 {
+		t.Fatal("manually detached root was resurrected", rows)
+	}
+}
+
 func TestNativeCompletedCrawlRegistersGalleryAndDatasetOnce(t *testing.T) {
 	b, root := nativeBusinessFixture(t, false)
 	ctx := b.ctx

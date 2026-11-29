@@ -201,14 +201,18 @@ func (s *Service) Register(mux *http.ServeMux) {
 
 // Callback adapters make main's wiring explicit without importing peer packages.
 type CatalogCallbacks struct {
-	Import func(context.Context, string, string) (string, error)
-	Scan   func(context.Context, string) error
+	Import    func(context.Context, string, string) (string, error)
+	Scan      func(context.Context, string) error
+	BatchScan func(context.Context, string, float64) error
 }
 
 func (c CatalogCallbacks) ImportSource(ctx context.Context, p, name string) (string, error) {
 	return c.Import(ctx, p, name)
 }
 func (c CatalogCallbacks) StartScan(ctx context.Context, id string) error { return c.Scan(ctx, id) }
+func (c CatalogCallbacks) StartBatchScan(ctx context.Context, id string, finished float64) error {
+	return c.BatchScan(ctx, id, finished)
+}
 
 type CrawlCallback func(context.Context, json.RawMessage, string) (string, error)
 

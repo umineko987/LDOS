@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/store"
 )
 
@@ -120,6 +121,9 @@ func (s *Service) AttachSource(ctx context.Context, id, source string, origins .
 	return s.AttachRoot(ctx, id, source, "", origin)
 }
 func (s *Service) AttachRoot(ctx context.Context, id, source, relative, origin string) (Record, bool, error) {
+	return s.attachRoot(ctx, id, source, relative, origin, "")
+}
+func (s *Service) attachRoot(ctx context.Context, id, source, relative, origin, crawlBatch string) (Record, bool, error) {
 	if relative != "" && !safeRelative(relative) {
 		return nil, false, failure(422, "dataset_root_path_invalid", "根目录路径不安全")
 	}
@@ -135,29 +139,46 @@ func (s *Service) AttachRoot(ctx context.Context, id, source, relative, origin s
 		if e := requireTx(ctx, tx, id); e != nil {
 			return e
 		}
+		if crawlBatch != "" {
+			link, e := store.QueryRowTx(ctx, tx, `SELECT root_id FROM dataset_crawls WHERE dataset_id=? AND batch_id=?`, id, crawlBatch)
+			if e != nil {
+				return e
+			}
+			// The link retains its root ID even if that root was manually detached.
+			if link == nil || link["root_id"] != nil {
+				rootID = ""
+				return nil
+			}
+		}
 		r, e := store.QueryRowTx(ctx, tx, "SELECT id FROM dataset_roots WHERE dataset_id=? AND source_id=? AND relative_path=?", id, source, relative)
 		if e != nil {
 			return e
 		}
 		if r != nil {
 			rootID = str(r["id"])
-			return nil
+		} else {
+			src, e := store.QueryRowTx(ctx, tx, "SELECT id FROM gallery_sources WHERE id=?", source)
+			if e != nil {
+				return e
+			}
+			if src == nil {
+				return failure(404, "gallery_source_not_found", "图库来源不存在")
+			}
+			_, e = tx.ExecContext(ctx, "INSERT INTO dataset_roots(id,dataset_id,source_id,directory_id,relative_path,origin,created_at) VALUES(?,?,?,?,?,?,?)", rootID, id, source, DirectoryID(source, relative), relative, origin, now())
+			if e != nil {
+				return e
+			}
+			created = true
+			if e = touch(ctx, tx, id); e != nil {
+				return e
+			}
 		}
-		src, e := store.QueryRowTx(ctx, tx, "SELECT id FROM gallery_sources WHERE id=?", source)
-		if e != nil {
-			return e
+		if crawlBatch != "" {
+			_, e = tx.ExecContext(ctx, "UPDATE dataset_crawls SET state='attached',root_id=?,error_code='',updated_at=? WHERE dataset_id=? AND batch_id=?", rootID, now(), id, crawlBatch)
 		}
-		if src == nil {
-			return failure(404, "gallery_source_not_found", "图库来源不存在")
-		}
-		_, e = tx.ExecContext(ctx, "INSERT INTO dataset_roots(id,dataset_id,source_id,directory_id,relative_path,origin,created_at) VALUES(?,?,?,?,?,?,?)", rootID, id, source, DirectoryID(source, relative), relative, origin, now())
-		if e != nil {
-			return e
-		}
-		created = true
-		return touch(ctx, tx, id)
+		return e
 	})
-	if e != nil {
+	if e != nil || rootID == "" {
 		return nil, false, e
 	}
 	r, e := s.deps.Store.QueryRow(ctx, rootSelect+" WHERE r.dataset_id=? AND r.id=?", id, rootID)
@@ -503,7 +524,7 @@ func (s *Service) RegisterCrawl(ctx context.Context, id, batch string) (Record, 
 	return s.deps.Store.QueryRow(ctx, crawlSelect+" WHERE c.dataset_id=? AND c.batch_id=?", id, batch)
 }
 func (s *Service) OnBatchFinished(ctx context.Context, batch string) error {
-	rows, e := s.deps.Store.QueryRows(ctx, crawlSelect+" WHERE c.state IN ('pending','failed') AND c.batch_id=? ORDER BY c.created_at", batch)
+	rows, e := s.deps.Store.QueryRows(ctx, crawlSelect+` WHERE c.batch_id=? AND c.state IN ('pending','failed','attached') ORDER BY c.created_at`, batch)
 	if e != nil {
 		return e
 	}
@@ -516,24 +537,47 @@ func (s *Service) OnBatchFinished(ctx context.Context, batch string) error {
 }
 func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 	id, batch := str(c["dataset_id"]), str(c["batch_id"])
-	mark := func(state, root, code string) error {
-		var r any
-		if root != "" {
-			r = root
-		}
-		return s.exec(ctx, "UPDATE dataset_crawls SET state=?,root_id=?,error_code=?,updated_at=? WHERE dataset_id=? AND batch_id=?", state, r, code, now(), id, batch)
+	markUnrooted := func(state, code string) error {
+		return s.exec(ctx, "UPDATE dataset_crawls SET state=?,error_code=?,updated_at=? WHERE dataset_id=? AND batch_id=? AND root_id IS NULL", state, code, now(), id, batch)
 	}
 	b, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM crawl_batches WHERE id=?", batch)
 	if e != nil {
 		return false, e
 	}
 	if b == nil {
-		return false, mark("failed", "", "crawl_not_found")
+		return false, markUnrooted("failed", "crawl_not_found")
 	}
 	switch str(b["status"]) {
 	case "succeeded", "completed_with_errors", "cancelled":
 	default:
 		return false, nil
+	}
+	finished, _ := b["finished_at"].(float64)
+	if root := str(c["root_id"]); root != "" {
+		if s.deps.Catalog == nil || finished == 0 {
+			return false, nil
+		}
+		// A missing root row means it was detached. Dedicated batch sources
+		// are already refreshed by catalog registration; nested roots aren't.
+		owner, e := s.deps.Store.QueryRow(ctx, `SELECT r.source_id FROM dataset_roots r JOIN gallery_sources g ON g.id=r.source_id WHERE r.dataset_id=? AND r.id=? AND g.batch_id IS NOT ?`, id, root, batch)
+		if e != nil || owner == nil {
+			return false, e
+		}
+		return false, s.deps.Catalog.StartBatchScan(ctx, str(owner["source_id"]), finished)
+	}
+	wasEmpty := str(c["state"]) == "attached"
+	if wasEmpty {
+		if num(b["task_count"]) == 0 {
+			return false, nil
+		}
+		// A failed retry with no published media must not attach unrelated
+		// images already in a reused output directory.
+		if str(b["status"]) != "succeeded" && num(b["succeeded_task_count"]) == 0 {
+			row, err := s.deps.Store.QueryRow(ctx, `SELECT 1 FROM crawl_addresses a JOIN crawl_address_tasks l ON l.address_id=a.id JOIN tasks t ON t.id=l.task_id WHERE a.batch_id=? AND t.artifact_count>0 LIMIT 1`, batch)
+			if err != nil || row == nil {
+				return false, err
+			}
+		}
 	}
 	if str(b["status"]) == "succeeded" && num(b["task_count"]) == 0 {
 		row, err := s.deps.Store.QueryRow(ctx, "SELECT 1 FROM crawl_addresses WHERE batch_id=? AND pre_dedup_skipped_count>0 LIMIT 1", batch)
@@ -542,8 +586,25 @@ func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 		}
 		if row != nil {
 			// All requested images already existed; there is no output root to attach.
-			return true, mark("attached", "", "")
+			return true, markUnrooted("attached", "")
 		}
+	}
+	output, e := filepath.EvalSymlinks(str(b["output_dir"]))
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return false, e
+	}
+	hasImages := false
+	if e == nil {
+		hasImages, e = crawlOutputHasImages(ctx, output)
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			return false, e
+		}
+	}
+	if !hasImages {
+		if wasEmpty {
+			return false, nil
+		}
+		return false, markUnrooted("failed", "crawl_output_missing")
 	}
 	src, e := s.deps.Store.QueryRow(ctx, "SELECT id FROM gallery_sources WHERE batch_id=?", batch)
 	if e != nil {
@@ -553,15 +614,6 @@ func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 	if src != nil {
 		source = str(src["id"])
 	} else {
-		output := str(b["output_dir"])
-		st, e := os.Stat(output)
-		if e != nil || !st.IsDir() {
-			return false, mark("failed", "", "crawl_output_missing")
-		}
-		output, e = filepath.EvalSymlinks(output)
-		if e != nil {
-			return false, e
-		}
 		sources, e := s.deps.Store.QueryRows(ctx, "SELECT id,root_path FROM gallery_sources ORDER BY created_at,id")
 		if e != nil {
 			return false, e
@@ -577,7 +629,7 @@ func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 					relative = ""
 				}
 				if s.deps.Catalog != nil {
-					if e := s.deps.Catalog.StartScan(ctx, source); e != nil {
+					if e := s.deps.Catalog.StartBatchScan(ctx, source, finished); e != nil {
 						return false, e
 					}
 				}
@@ -586,13 +638,47 @@ func (s *Service) attachCrawl(ctx context.Context, c Record) (bool, error) {
 		}
 	}
 	if source == "" {
-		return false, mark("failed", "", "crawl_source_conflict")
+		if wasEmpty {
+			return false, nil
+		}
+		return false, markUnrooted("failed", "crawl_source_conflict")
 	}
-	r, _, e := s.AttachRoot(ctx, id, source, relative, "crawl")
-	if e != nil {
-		return false, e
-	}
-	return true, mark("attached", str(r["root_id"]), "")
+	r, _, e := s.attachRoot(ctx, id, source, relative, "crawl", batch)
+	return r != nil, e
+}
+
+func crawlOutputHasImages(ctx context.Context, output string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(output, func(file string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if file == output {
+			return nil
+		}
+		if excludedPath(entry.Name()) || strings.HasPrefix(entry.Name(), ".ldos-txt-") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || !gallerycatalog.SupportedImage(entry.Name()) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > 0 {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }
 func (s *Service) Reconcile(ctx context.Context) (Record, error) {
 	rows, e := s.deps.Store.QueryRows(ctx, crawlSelect+" WHERE c.state='pending' ORDER BY c.created_at")

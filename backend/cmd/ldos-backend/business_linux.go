@@ -381,6 +381,10 @@ func (a datasetCatalog) StartScan(ctx context.Context, id string) error {
 	return datasetPeerError(e)
 }
 
+func (a datasetCatalog) StartBatchScan(ctx context.Context, id string, finished float64) error {
+	return datasetPeerError(a.catalog.StartBatchScan(ctx, id, finished))
+}
+
 type datasetImages struct{ catalog *gallerycatalog.Service }
 
 func (a datasetImages) LockSource(ctx context.Context, id string) (func(), error) {
