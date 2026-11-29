@@ -1124,6 +1124,7 @@
   "page_datasets_hint": "新建数据集，然后依次推进 采集 → 清洗 → 去重 → 打标 → 导出。",
   "page_library_directory": "目录 {directory}",
   "page_library_source": "来源 {source}",
+  "page_load_failed": "页面加载失败",
   "page_not_found": "页面不存在",
   "page_not_found_back": "回到数据集",
   "page_placeholder": "这个页面会在后续阶段实现。",
