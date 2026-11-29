@@ -43,6 +43,8 @@ type Dependencies struct {
 	// the execution network policy, such as ordered crawl preparation.
 	ValidateTarget func(context.Context, string) error
 	Control        Control
+	// ValidateNativeOptions applies only to new generic task requests, not crawl preparation or retries.
+	ValidateNativeOptions func(string, []string) error
 }
 type Config struct {
 	RuntimeDir, ProjectDir, OutputRoot                         string
@@ -276,8 +278,14 @@ func (plan *EnqueuePlan) EnqueueResolved(ctx context.Context, info SiteInfo) (ma
 	if err != nil {
 		return nil, false, invalid(err.Error())
 	}
-	if _, err = s.deps.ValidateArgs(append(append([]string{}, p.ExtraArgs...), body.ExtraArgs...)); err != nil {
+	args, err := s.deps.ValidateArgs(append(append([]string{}, p.ExtraArgs...), body.ExtraArgs...))
+	if err != nil {
 		return nil, false, invalid(err.Error())
+	}
+	if s.deps.ValidateNativeOptions != nil && len(args) != 0 {
+		if err := s.deps.ValidateNativeOptions(body.URL, args); err != nil {
+			return nil, false, invalid(err.Error())
+		}
 	}
 	id := newID()
 	output, err := s.config.outputDir(text(body.OutputDir), id)

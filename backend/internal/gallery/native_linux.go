@@ -21,6 +21,15 @@ type ArtifactReportError struct{ error }
 
 func (e ArtifactReportError) Unwrap() error { return e.error }
 
+// ValidateNativeOptions checks the same URL-bound expressions as Run, without executing them.
+func ValidateNativeOptions(rawURL string, args []string) error {
+	target, err := classifyNativeURL(rawURL)
+	if err != nil {
+		return err
+	}
+	return nativesites.Options(&nativesites.Input{Site: target.info.Site, URL: target.url}, args)
+}
+
 // Run downloads images for a supported native target. It does not start a subprocess.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	result := RunResult{ProcessResult: ProcessResult{ExitCode: -1}}

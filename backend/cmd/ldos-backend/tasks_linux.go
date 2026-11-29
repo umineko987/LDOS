@@ -51,7 +51,7 @@ func newTaskRuntime(settings config.Settings, db *store.Store, proxy scheduler.P
 		return nil, err
 	}
 	service, err := tasks.New(db, tasks.Dependencies{
-		Control: control, ValidateArgs: runner.ValidateArgs,
+		Control: control, ValidateArgs: runner.ValidateArgs, ValidateNativeOptions: gallery.ValidateNativeOptions,
 		Resolve: func(ctx context.Context, value string) (tasks.SiteInfo, error) {
 			info, err := runner.Resolve(ctx, value)
 			return tasks.SiteInfo{Site: info.Site, Subcategory: info.Subcategory, Extractor: info.Extractor, Supported: info.Supported, Host: info.Host}, err
