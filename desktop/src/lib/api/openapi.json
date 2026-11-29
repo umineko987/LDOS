@@ -10331,6 +10331,28 @@
             "minLength": 1,
             "title": "Operation Id",
             "type": "string"
+          },
+          "sample_names": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Sample Names",
+            "type": "array"
+          },
+          "source_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Names",
+            "type": "array"
+          },
+          "source_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Paths",
+            "type": "array"
           }
         },
         "required": [

@@ -153,6 +153,8 @@ test("回收 2 张 → 撤销；再回收 2 张 → 从回收区恢复", async (
   const rows = page.getByTestId("library-trash").locator("[data-operation]");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("2 项");
+  await expect(rows.first().getByTestId("library-trash-samples")).toContainText("root-001.png");
+  await expect(rows.first().getByTestId("library-trash-source")).toContainText("角色图");
   await expect(rows.first()).toContainText("含 2 个 TXT");
   await rows.first().getByTestId("library-trash-restore").click();
   await expect(page.locator("[data-sonner-toast]", { hasText: "已恢复 2 项到原位置" })).toBeVisible();

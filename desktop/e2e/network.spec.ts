@@ -1,5 +1,6 @@
 import { errorEnvelope, mockApi } from "./fixtures/api";
 import {
+  DOWNLOADS,
   mockLoginStart,
   mockNetworkBackend,
   NODE_ID,
@@ -10,6 +11,7 @@ import {
   SESSION_ID,
   SUB_ID,
   VAULT,
+  type DownloadSettingsView,
   type RecordedRequest,
 } from "./fixtures/settings";
 import { expect, test } from "./fixtures/test";
@@ -310,4 +312,44 @@ test("站点策略：编辑时校验范围，保存和恢复默认", async ({ pa
   await page.getByTestId("network-confirm-action").click();
   await expect(policies.locator('[data-policy="pixiv"]')).toContainText("继承默认");
   expect(writes[1]).toMatchObject({ method: "DELETE", path: "/api/v1/sites/policies/pixiv", view: "policy" });
+});
+
+test("登录代理：就在网络页切换直连/代理池/自定义代理并直接保存", async ({ page }) => {
+  let settings: DownloadSettingsView = { ...DOWNLOADS };
+  const writes: unknown[] = [];
+  await mockNetworkBackend(page, {
+    downloads: () => settings,
+    accounts: () => ({ ...VAULT, authorization_proxy: { ...VAULT.authorization_proxy, restart_pending: settings.proxy_mode === "custom" } }),
+  });
+  await mockApi(page, "put", "/api/v1/settings/downloads", (request) => {
+    const body = request.postDataJSON() as { proxy_mode?: DownloadSettingsView["proxy_mode"]; custom_proxy?: string | null };
+    writes.push(body);
+    settings = {
+      ...settings,
+      proxy_mode: body.proxy_mode ?? settings.proxy_mode,
+      custom_proxy: body.custom_proxy ? "http://***@127.0.0.1:7890" : settings.custom_proxy,
+    };
+    return { body: settings };
+  });
+  await page.goto("/#/settings/network");
+
+  const proxy = page.getByTestId("network-login-proxy");
+  const save = proxy.getByTestId("network-login-proxy-save");
+  await expect(proxy).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await proxy.getByTestId("network-login-proxy-mode").getByRole("button", { name: "代理池" }).click();
+  await save.click();
+  await expect.poll(() => writes).toEqual([{ clear_hf_token: false, proxy_mode: "pool" }]);
+  await expect(page.locator("[data-sonner-toast]")).toContainText("登录代理已保存");
+
+  await proxy.getByTestId("network-login-proxy-mode").getByRole("button", { name: "自定义" }).click();
+  await save.click();
+  await expect(proxy.getByTestId("network-login-proxy-error")).toHaveText("自定义代理需要填写地址");
+
+  await proxy.getByTestId("network-login-proxy-url").fill("http://user:pw@127.0.0.1:7890");
+  await save.click();
+  await expect.poll(() => writes.at(-1)).toEqual({ clear_hf_token: false, proxy_mode: "custom", custom_proxy: "http://user:pw@127.0.0.1:7890" });
+  await expect(proxy.getByTestId("network-login-proxy-current")).toContainText("http://***@127.0.0.1:7890");
+  await expect(proxy.getByTestId("network-login-proxy-restart")).toBeVisible();
 });

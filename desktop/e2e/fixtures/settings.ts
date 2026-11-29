@@ -272,15 +272,23 @@ export interface NetworkMocks {
   proxySources?: () => Schemas["DesktopProxySources"] | Schemas["LegacyProxySources"];
   accounts?: () => Schemas["VaultStatuses"] | Schemas["LegacyAuthStatuses"];
   policies?: () => Schemas["PolicyViewSnapshot"] | Schemas["LegacySitePolicies"];
+  downloads?: () => Schemas["DownloadSettingsView"];
 }
 
-/** 网络页的四个读接口。每次请求都调用对应函数，测试可以在写操作之后换掉返回值。 */
+/** 网络页的读接口（含共用的登录/下载代理设置）。每次请求都调用对应函数，测试可以在写操作之后换掉返回值。 */
 export async function mockNetworkBackend(page: Page, mocks: NetworkMocks = {}): Promise<void> {
-  const { proxyStatus = () => PROXY_STATUS, proxySources = () => PROXY_SOURCES, accounts = () => VAULT, policies = () => POLICIES } = mocks;
+  const {
+    proxyStatus = () => PROXY_STATUS,
+    proxySources = () => PROXY_SOURCES,
+    accounts = () => VAULT,
+    policies = () => POLICIES,
+    downloads = () => DOWNLOADS,
+  } = mocks;
   await mockApi(page, "get", "/api/v1/proxy/status", () => ({ body: proxyStatus() }));
   await mockApi(page, "get", "/api/v1/proxy/sources", () => ({ body: proxySources() }));
   await mockApi(page, "get", "/api/v1/auth", () => ({ body: accounts() }));
   await mockApi(page, "get", "/api/v1/sites/policies", () => ({ body: policies() }));
+  await mockApi(page, "get", "/api/v1/settings/downloads", () => ({ body: downloads() }));
 }
 
 /** 写请求的记录：方法、路径、view 参数和正文。 */

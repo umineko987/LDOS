@@ -235,8 +235,15 @@ describe("accounts", () => {
     expect(view.accounts[1]).toMatchObject({ cookieCount: 4, updatedAt: 1_700_000_000, session: { id: "c".repeat(32), kind: "managed_browser", state: "awaiting_login" } });
     // 已完成的 OAuth 会话不算进行中。
     expect(view.accounts[2]!.session).toBeNull();
+    expect(view.authorizationProxy).toEqual({ proxyUrl: null, browserRunning: false, restartPending: false });
     expect(authorizingSite(view)).toBe("twitter");
     expect(authorizingSite(null)).toBeNull();
+    expect(
+      accountsView({
+        ...VAULT,
+        authorization_proxy: { proxy_url: "http://127.0.0.1:7890", source: "runtime", credentials_redacted: false, browser_running: true, restart_pending: true, updated_at: null },
+      }).authorizationProxy,
+    ).toEqual({ proxyUrl: "http://127.0.0.1:7890", browserRunning: true, restartPending: true });
   });
 
   it("treats a pixiv session waiting for the code as active", () => {

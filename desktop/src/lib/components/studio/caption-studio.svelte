@@ -670,12 +670,12 @@
               </div>
               <p
                 class={cn(
-                  "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-all",
+                  "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-words",
                   item.tags.length ? "text-fg2" : "text-fg3 italic",
                 )}
                 data-caption
               >
-                {item.tags.length ? item.text : m.studio_no_caption()}
+                {item.tags.length ? item.tags.join(", ") : m.studio_no_caption()}
               </p>
             </div>
           {/snippet}

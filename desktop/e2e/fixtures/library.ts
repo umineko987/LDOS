@@ -336,14 +336,29 @@ export class FakeLibrary {
       body: {
         operations: this.trashed()
           .reverse()
-          .map((operation) => ({
-            operation_id: operation.operation_id,
-            created_at: operation.created_at,
-            item_count: operation.asset_ids.length,
-            has_txt_count: operation.txt_paths.length,
-            disk_usage_bytes: operation.asset_ids.length * 120_000,
-            item_error_count: 0,
-          })),
+          .map((operation) => {
+            const items = operation.asset_ids.map((id) => this.assets.get(id)).filter((item): item is Asset => Boolean(item));
+            const sample_names = items.slice(0, 5).map((item) => item.relative_path);
+            const source_names = [
+              ...new Set(
+                items
+                  .map((item) => (item.source_id ? this.sources.get(item.source_id)?.display_name : undefined))
+                  .filter((name): name is string => Boolean(name)),
+              ),
+            ];
+            const source_paths = source_names.map((name) => `/pictures/${name}`);
+            return {
+              operation_id: operation.operation_id,
+              created_at: operation.created_at,
+              item_count: operation.asset_ids.length,
+              has_txt_count: operation.txt_paths.length,
+              disk_usage_bytes: operation.asset_ids.length * 120_000,
+              item_error_count: 0,
+              sample_names,
+              source_names,
+              source_paths,
+            };
+          }),
         next_cursor: null,
       },
     }));

@@ -8,16 +8,19 @@
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { libraryAnnotationQuery, libraryAssetQuery, libraryKeys, saveAnnotation, type LibraryAnnotation } from "#lib/api/queries/library.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
-  import { Kbd } from "#lib/components/ui/kbd/index.ts";
+  import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
+  import { useKeymap } from "#lib/keys/context.ts";
+  import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
   import AssetProvenance from "./asset-provenance.svelte";
 
-  // 查看器右侧的同名 TXT：读出来可以直接改，Ctrl+Enter 或「保存」写回（带版本检查，别处改过时提示并重读）。
+  // 查看器右侧的同名 TXT：读出来可以直接改，Mod+Enter 或「保存」写回（带版本检查，别处改过时提示并重读）。
   let { assetId }: { assetId: string } = $props();
 
   const api = useApi();
   const client = useQueryClient();
+  const keymap = useKeymap();
 
   const annotation = createQuery(() => libraryAnnotationQuery(api, assetId));
   const asset = createQuery(() => libraryAssetQuery(api, assetId));
@@ -97,7 +100,7 @@
     {#if error}<p class="text-xs text-danger" role="alert">{error}</p>{/if}
     <div class="flex items-center gap-2">
       <Button variant="outline" size="sm" onclick={save} disabled={!dirty || readOnly || saving} data-testid="library-annotation-save">
-        {m.library_txt_save()} <Kbd>Ctrl+↵</Kbd>
+        {m.library_txt_save()} <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
       </Button>
       {#if dirty}
         <Button variant="ghost" size="sm" onclick={() => (draft = base.content ?? "")}>{m.library_txt_revert()}</Button>

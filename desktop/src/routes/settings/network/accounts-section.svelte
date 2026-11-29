@@ -14,6 +14,7 @@
 
   import type { ConfirmRequest } from "./confirm-dialog.svelte";
   import CredentialImportDialog, { type ImportTarget } from "./credential-import-dialog.svelte";
+  import LoginProxy from "./login-proxy.svelte";
   import { useWriter } from "./writer.svelte.ts";
 
   // 站点账号：匿名站点只显示状态；需要登录的站点支持日常浏览器导入凭证与无远程控制项目浏览器登录。
@@ -87,10 +88,12 @@
     {#if view?.legacy}<Badge variant="outline" data-testid="network-accounts-legacy">{m.network_legacy()}</Badge>{/if}
   </div>
 
-  <p class="text-xs text-fg3">{m.network_accounts_proxy_hint()}</p>
   {#if query.error}
     <p class="text-sm text-danger" role="alert">{m.network_load_failed({ reason: apiErrorMessage(query.error) })}</p>
   {:else if view}
+    {#if !view.legacy}
+      <LoginProxy {writer} authorizationProxy={view.authorizationProxy} />
+    {/if}
     {#if view.profileResetting}<p class="text-xs text-warn">{m.network_accounts_resetting()}</p>{/if}
     <ul class="flex flex-col border-t border-line">
       {#each view.accounts as item (item.site)}

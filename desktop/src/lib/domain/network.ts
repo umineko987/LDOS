@@ -330,10 +330,17 @@ export interface AccountView {
   readonly session: AccountSession | null;
 }
 
+export interface AuthorizationProxyView {
+  readonly proxyUrl: string | null;
+  readonly browserRunning: boolean;
+  readonly restartPending: boolean;
+}
+
 export interface AccountsView {
   readonly legacy: boolean;
   readonly accounts: readonly AccountView[];
   readonly profileResetting: boolean;
+  readonly authorizationProxy: AuthorizationProxyView;
 }
 
 const MANAGED_ACTIVE: ReadonlySet<string> = new Set(["starting", "awaiting_login"]);
@@ -391,12 +398,23 @@ export function accountsView(value: VaultStatuses | LegacyAuthStatuses): Account
       legacy: false,
       accounts: value.items.flatMap((item) => account(item, false) ?? []),
       profileResetting: value.browser_profile.resetting,
+      authorizationProxy: {
+        proxyUrl: value.authorization_proxy.proxy_url ?? null,
+        browserRunning: value.authorization_proxy.browser_running,
+        restartPending: value.authorization_proxy.restart_pending,
+      },
     };
   }
+  const authProxy = record(value.authorization_proxy);
   return {
     legacy: true,
     accounts: records(value.items).flatMap((item) => account(item, true) ?? []),
     profileResetting: flag(record(value.browser_profile)?.resetting),
+    authorizationProxy: {
+      proxyUrl: text(authProxy?.proxy_url),
+      browserRunning: flag(authProxy?.browser_running),
+      restartPending: flag(authProxy?.restart_pending),
+    },
   };
 }
 

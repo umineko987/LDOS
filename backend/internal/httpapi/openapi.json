@@ -19585,6 +19585,28 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Disk Usage Bytes"
+          },
+          "sample_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Sample Names"
+          },
+          "source_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Names"
+          },
+          "source_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Paths"
           }
         },
         "type": "object",

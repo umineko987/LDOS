@@ -78,6 +78,11 @@
     completeness: m.clean_model_completeness,
     ccip: m.clean_model_ccip,
   };
+  const modelTech = {
+    monochrome: m.clean_model_monochrome_tech,
+    completeness: m.clean_model_completeness_tech,
+    ccip: m.clean_model_ccip_tech,
+  };
   const anyFilter = $derived(filters.filter_monochrome || filters.filter_sketch || filters.filter_character);
   const runIssue = $derived(
     !anyFilter ? m.clean_need_filter() : filters.filter_character && references.length === 0 ? m.clean_need_references() : null,
@@ -198,6 +203,7 @@
 
 {#snippet filterRow(key: Filter, label: string)}
   {@const descriptionId = `${filterId}-${key}`}
+  {@const modelKey = FILTER_MODELS[key]}
   <div class="flex flex-col gap-1">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <label class="flex items-center gap-2 text-sm text-fg">
@@ -218,11 +224,15 @@
     {#if filters[key]}
       <!-- 判定参数对应 dedup/review_filter_models.py 和 review_filters.py。 -->
       <p id={descriptionId} class="ps-6 text-xs leading-5 text-fg2">
-        {modelHelp[FILTER_MODELS[key]]()}
+        {modelHelp[modelKey]()}
         {#if key === "filter_sketch" && filters.filter_monochrome}
           {m.clean_models_combined()}
         {/if}
       </p>
+      <details class="ps-6 text-2xs text-fg3" data-testid={`clean-tech-${key}`}>
+        <summary class="w-fit cursor-pointer select-none hover:text-fg2">{m.clean_tech_summary()}</summary>
+        <p class="mt-0.5 font-mono leading-4 text-fg3">{modelTech[modelKey]()}</p>
+      </details>
     {/if}
   </div>
 {/snippet}

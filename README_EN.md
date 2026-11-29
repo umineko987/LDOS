@@ -2,7 +2,7 @@
 
 # LDOS
 
-**LoRA Dataset Operating System**
+**LoRA Dataset Operating Station**
 
 [简体中文](README.md)
 

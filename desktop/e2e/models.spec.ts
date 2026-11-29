@@ -14,7 +14,10 @@ test("模型表列出状态、大小、许可、用途和同包模型", async ({
   await expect(sscd).toContainText("94.0 MB");
   await expect(sscd).toContainText("MIT");
   await expect(sscd).toContainText("未安装");
-  await expect(models.locator('[data-model="dino"]')).toContainText("地图");
+  await expect(sscd.getByTestId("model-tech-details")).not.toHaveAttribute("open", "");
+  await sscd.getByTestId("model-tech-details").locator("summary").click();
+  await expect(sscd.getByTestId("model-tech-details")).toContainText("sscd_disc_mixup.torchscript.pt");
+  await expect(models.locator('[data-model="dino"]')).toContainText("图谱");
   await expect(models.locator('[data-model="ccip"]')).toContainText("未注明");
   await expect(models.locator('[data-model="ccip"] [data-install]')).toHaveCount(0);
 

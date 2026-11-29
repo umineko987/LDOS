@@ -9,16 +9,20 @@ export type MirrorChoice = "official" | "preset" | "custom";
 /** 预置的国内镜像。 */
 export const HF_MIRROR_PRESET = "https://hf-mirror.com";
 
-export interface DownloadDraft {
-  readonly mirror: MirrorChoice;
-  /** mirror 为 custom 时的地址。 */
-  readonly mirrorUrl: string;
+export interface ProxySelectionDraft {
   readonly proxyMode: DownloadProxyMode;
   /** 新的自定义代理；留空表示沿用已保存的（后端只回打码后的值，不能回填）。 */
   readonly customProxy: string;
 }
 
-export type DraftError = "mirror_required" | "mirror_invalid" | "proxy_required" | "proxy_invalid";
+export interface DownloadDraft extends ProxySelectionDraft {
+  readonly mirror: MirrorChoice;
+  /** mirror 为 custom 时的地址。 */
+  readonly mirrorUrl: string;
+}
+
+export type ProxySelectionError = "proxy_required" | "proxy_invalid";
+export type DraftError = "mirror_required" | "mirror_invalid" | ProxySelectionError;
 
 // 与后端一致：不允许空白和控制字符。
 // eslint-disable-next-line no-control-regex
@@ -56,6 +60,29 @@ export function isProxyUrl(value: string): boolean {
   return value.length <= 300 && !UNSAFE.test(value) && PROXY.test(value);
 }
 
+/** 校验代理模式与自定义代理地址（供模型下载与网络登录代理共用）。 */
+export function validateProxySelection(
+  draft: ProxySelectionDraft,
+  savedCustomProxy: string | null,
+): ProxySelectionError | null {
+  const proxy = draft.customProxy.trim();
+  if (proxy && !isProxyUrl(proxy)) return "proxy_invalid";
+  if (draft.proxyMode === "custom" && !proxy && savedCustomProxy === null) return "proxy_required";
+  return null;
+}
+
+/** 只带代理相关的增量字段；没有改动时返回 null。 */
+export function proxySelectionChanges(
+  view: Pick<DownloadSettings, "proxy_mode">,
+  draft: ProxySelectionDraft,
+): Pick<DownloadSettingsUpdate, "proxy_mode" | "custom_proxy"> | null {
+  const changes: Pick<DownloadSettingsUpdate, "proxy_mode" | "custom_proxy"> = {};
+  if (draft.proxyMode !== view.proxy_mode) changes.proxy_mode = draft.proxyMode;
+  const proxy = draft.customProxy.trim();
+  if (proxy) changes.custom_proxy = proxy;
+  return Object.keys(changes).length ? changes : null;
+}
+
 /** 本地能查出的错误；更细的规则交给后端（错误码 invalid_hf_mirror / invalid_download_proxy）。 */
 export function validateDraft(draft: DownloadDraft, view: DownloadSettings): DraftError | null {
   if (draft.mirror === "custom") {
@@ -63,19 +90,13 @@ export function validateDraft(draft: DownloadDraft, view: DownloadSettings): Dra
     if (!mirror) return "mirror_required";
     if (!isMirrorUrl(mirror)) return "mirror_invalid";
   }
-  const proxy = draft.customProxy.trim();
-  if (proxy && !isProxyUrl(proxy)) return "proxy_invalid";
-  if (draft.proxyMode === "custom" && !proxy && view.custom_proxy === null) return "proxy_required";
-  return null;
+  return validateProxySelection(draft, view.custom_proxy);
 }
 
 /** 只带改动过的字段；没有改动时返回 null。 */
 export function draftChanges(view: DownloadSettings, draft: DownloadDraft): DownloadSettingsUpdate | null {
-  const changes: DownloadSettingsUpdate = {};
+  const changes: DownloadSettingsUpdate = { ...proxySelectionChanges(view, draft) };
   const mirror = mirrorValue(draft);
   if (mirror !== view.hf_mirror) changes.hf_mirror = mirror;
-  if (draft.proxyMode !== view.proxy_mode) changes.proxy_mode = draft.proxyMode;
-  const proxy = draft.customProxy.trim();
-  if (proxy) changes.custom_proxy = proxy;
   return Object.keys(changes).length ? changes : null;
 }

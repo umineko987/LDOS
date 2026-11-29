@@ -5733,6 +5733,12 @@ export interface components {
             item_error_count: number;
             /** Operation Id */
             operation_id: string;
+            /** Sample Names */
+            sample_names?: string[];
+            /** Source Names */
+            source_names?: string[];
+            /** Source Paths */
+            source_paths?: string[];
         };
         /** GalleryTrashPageResponse */
         GalleryTrashPageResponse: {
