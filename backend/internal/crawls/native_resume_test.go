@@ -43,6 +43,14 @@ func TestNativePagePlanKeepsSourceOrdinalsAndOnlyMissingTasks(t *testing.T) {
 			t.Fatalf("units=%+v skipped=%d", units, skipped)
 		}
 	})
+	t.Run("zero budget with present page", func(t *testing.T) {
+		row := map[string]any{"site": "pixiv", "id": workID, "url": target, "native_image_pages": []int{4}}
+		units, skipped, err := plan([]map[string]any{row}, 0, 4)
+		good(t, err)
+		if len(units) != 0 || skipped != 1 {
+			t.Fatalf("units=%+v skipped=%d", units, skipped)
+		}
+	})
 	t.Run("lazy page count", func(t *testing.T) {
 		row := map[string]any{"site": "pixiv", "id": workID, "url": target, "native_page_count": 2}
 		units, skipped, err := plan([]map[string]any{row}, 1, 2)
