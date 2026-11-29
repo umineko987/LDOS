@@ -1,6 +1,5 @@
 <script lang="ts">
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
@@ -24,8 +23,10 @@
 
   const annotation = createQuery(() => libraryAnnotationQuery(api, assetId));
   const asset = createQuery(() => libraryAssetQuery(api, assetId));
-  let draft = $state("");
+  // null 表示没有本地编辑，直接显示当前磁盘基线。换图时父级按 assetId 重建面板。
+  let edit = $state<string | null>(null);
   let saving = $state(false);
+  let conflict = $state(false);
   let error = $state<string | null>(null);
 
   type TxtState = LibraryAnnotation["txt_state"];
@@ -39,34 +40,36 @@
   };
 
   const base = $derived(annotation.data);
+  const diskContent = $derived(base?.content ?? "");
+  const draft = $derived(edit ?? diskContent);
   const readOnly = $derived(base ? READ_ONLY.has(base.txt_state) : true);
-  const dirty = $derived(base !== undefined && draft !== (base.content ?? ""));
+  const dirty = $derived(base !== undefined && draft !== diskContent);
+  const awaitingDisk = $derived(conflict && (annotation.isFetching || annotation.isError));
+  const canSave = $derived(dirty && !readOnly && !saving && !awaitingDisk);
 
-  // 内容变了（换图、保存后、重读）才覆盖草稿；结构共享让内容相同的重读保持同一个对象。
-  $effect.pre(() => {
-    const value = base;
-    untrack(() => {
-      draft = value?.content ?? "";
-      error = null;
-    });
-  });
+  function changeDraft(value: string) {
+    edit = value === diskContent && !saving ? null : value;
+  }
 
   async function save() {
-    if (!base || !dirty || readOnly || saving) return;
+    if (!base || !canSave) return;
+    const submitted = draft;
     saving = true;
     error = null;
     try {
       const next = await saveAnnotation(api, assetId, {
-        content: draft,
+        content: submitted,
         expected_disk_version: base.disk_version,
         expected_txt_version: base.txt_version,
       });
+      if (draft === submitted) edit = null;
       client.setQueryData(libraryKeys.annotation(assetId), next);
+      conflict = false;
       toast.success(m.library_txt_saved());
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
-        error = m.library_txt_conflict();
-        void annotation.refetch();
+        conflict = true;
+        await annotation.refetch();
       } else {
         error = apiErrorMessage(failure);
       }
@@ -80,12 +83,10 @@
   <h2 id="library-annotation-title" class="text-xs font-medium text-fg2">{m.library_txt_title()}</h2>
   {#if annotation.isPending}
     <p class="text-xs text-fg3" role="status">{m.library_loading()}</p>
-  {:else if annotation.isError}
-    <p class="text-xs text-danger" role="alert">{apiErrorMessage(annotation.error)}</p>
   {:else if base}
     {#if STATES[base.txt_state]}<p class="text-2xs text-fg3" data-txt-state={base.txt_state}>{STATES[base.txt_state]!()}</p>{/if}
     <Textarea
-      bind:value={draft}
+      bind:value={() => draft, changeDraft}
       class="min-h-40 font-mono text-xs"
       aria-label={m.library_txt_title()}
       disabled={readOnly}
@@ -97,15 +98,35 @@
         }
       }}
     />
+    {#if conflict}
+      <p class="text-xs text-danger" role="alert">{m.library_txt_conflict()}</p>
+      {#if !awaitingDisk}
+        <details class="text-xs text-fg2">
+          <summary>{m.library_txt_disk_content()}</summary>
+          <pre class="mt-1 whitespace-pre-wrap break-words">{diskContent}</pre>
+        </details>
+      {/if}
+    {/if}
+    {#if annotation.isError}
+      <p class="flex items-center gap-2 text-xs text-danger" role="alert">
+        {apiErrorMessage(annotation.error)}
+        <Button variant="ghost" size="xs" disabled={annotation.isFetching} onclick={() => annotation.refetch()}>{m.common_retry()}</Button>
+      </p>
+    {/if}
     {#if error}<p class="text-xs text-danger" role="alert">{error}</p>{/if}
     <div class="flex items-center gap-2">
-      <Button variant="outline" size="sm" onclick={save} disabled={!dirty || readOnly || saving} data-testid="library-annotation-save">
+      <Button variant="outline" size="sm" onclick={save} disabled={!canSave} data-testid="library-annotation-save">
         {m.library_txt_save()} <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
       </Button>
       {#if dirty}
-        <Button variant="ghost" size="sm" onclick={() => (draft = base.content ?? "")}>{m.library_txt_revert()}</Button>
+        <Button variant="ghost" size="sm" disabled={awaitingDisk} onclick={() => {
+          changeDraft(diskContent);
+          conflict = false;
+        }}>{m.library_txt_revert()}</Button>
       {/if}
     </div>
+  {:else if annotation.isError}
+    <p class="text-xs text-danger" role="alert">{apiErrorMessage(annotation.error)}</p>
   {/if}
 </section>
 
