@@ -17,6 +17,8 @@ import (
 	"ldos/backend/internal/redaction"
 )
 
+const modelSettingsSaveFailed = "model_settings_save_failed"
+
 type dedupEntry struct {
 	key, title, selection, license, source string
 	used                                   []string
@@ -120,14 +122,20 @@ func (s *Service) CheckFilters(ctx context.Context, names []string) (map[string]
 	return out, nil
 }
 func (s *Service) SetupStatus(ctx context.Context) (Record, error) {
+	status, _, err := s.setupStatus(ctx)
+	return status, err
+}
+
+func (s *Service) setupStatus(ctx context.Context) (Record, string, error) {
 	s.mu.Lock()
 	phase, message, enabled, proxy := s.setupPhase, s.setupMessage, s.enabled, s.usingProxy
+	enableFailure := s.dedupEnableFailure
 	selected := append([]string{}, s.selected...)
 	s.mu.Unlock()
 	filters := []string{"completeness", "monochrome", "ccip"}
 	caps, e := s.CheckFilters(ctx, filters)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	sscd, dino := s.basicInstalled("sscd"), s.basicInstalled("dino")
 	if phase == "idle" && sscd && dino && enabled {
@@ -139,10 +147,10 @@ func (s *Service) SetupStatus(ctx context.Context) (Record, error) {
 		d, t := s.modelProgress(key)
 		models[key] = Record{"installed": caps[key].Available, "downloaded_bytes": d, "expected_bytes": t}
 	}
-	return Record{"phase": phase, "enabled": enabled, "installed": sscd && dino, "using_proxy": phase == "installing" && proxy, "downloaded_bytes": done, "expected_bytes": total, "message": message, "requested_models": selected, "review_filters": map[string]Capability{"filter_monochrome": caps["monochrome"], "filter_sketch": caps["completeness"], "filter_character": caps["ccip"]}, "models": models}, nil
+	return Record{"phase": phase, "enabled": enabled, "installed": sscd && dino, "using_proxy": phase == "installing" && proxy, "downloaded_bytes": done, "expected_bytes": total, "message": message, "requested_models": selected, "review_filters": map[string]Capability{"filter_monochrome": caps["monochrome"], "filter_sketch": caps["completeness"], "filter_character": caps["ccip"]}, "models": models}, enableFailure, nil
 }
 func (s *Service) ListModels(ctx context.Context) (Record, error) {
-	status, e := s.SetupStatus(ctx)
+	status, enableFailure, e := s.setupStatus(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -155,8 +163,11 @@ func (s *Service) ListModels(ctx context.Context) (Record, error) {
 		ok := detail["installed"].(bool)
 		state := "missing"
 		involved := contains(selected, entry.selection)
+		enableFailed := entry.selection == "dedup" && enableFailure != ""
 		if phase == "installing" && involved {
 			state = "installing"
+		} else if enableFailed {
+			state = "failed"
 		} else if ok {
 			state = "installed"
 		} else if phase == "failed" && involved {
@@ -179,7 +190,9 @@ func (s *Service) ListModels(ctx context.Context) (Record, error) {
 				progress = Record{"current": detail["downloaded_bytes"], "total": detail["expected_bytes"]}
 			}
 		}
-		if state == "installing" || state == "failed" {
+		if state == "failed" && enableFailed {
+			message = enableFailure
+		} else if state == "installing" || state == "failed" {
 			message = redaction.Text(status["message"].(string), 300)
 		}
 		with := []string{}
@@ -425,17 +438,24 @@ func (s *Service) startSetupLocked(models []string, env downloads.Environment) {
 		if !contains(models, "dedup") {
 			message = "过滤模型已准备并通过 CPU 推理校验"
 		}
+		var api *Error
 		if e != nil {
 			status, phase, message = "failed", "failed", "模型下载或校验失败，请检查去重 ONNX 依赖、网络或本次代理后重试"
 			if ctx.Err() != nil {
 				status, message = "cancelled", "已取消"
 			}
-			var api *Error
 			if errors.As(e, &api) {
 				message = api.Message
 			}
 		}
 		s.mu.Lock()
+		if contains(models, "dedup") {
+			if e == nil {
+				s.dedupEnableFailure = ""
+			} else if !s.enabled && api != nil && api.Code == modelSettingsSaveFailed {
+				s.dedupEnableFailure = message
+			}
+		}
 		s.setupPhase, s.setupMessage, s.usingProxy = phase, message, false
 		s.finishJob(op.job, status, message)
 		s.setup = nil
@@ -534,7 +554,7 @@ func (s *Service) runSetup(ctx context.Context, op *operation, env downloads.Env
 			e = config.UpdateSection(ctx, s.deps.Settings.Path, "dedup", updates)
 		}
 		if e != nil {
-			return failure(500, "model_settings_save_failed", "模型已下载，但启用设置保存失败，请重试")
+			return failure(500, modelSettingsSaveFailed, "模型已下载，但启用设置保存失败，请重试")
 		}
 	}
 	if contains(op.models, "dedup") {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,7 +339,7 @@ func TestSetupHelper(t *testing.T) {
 	os.Exit(0)
 }
 func TestNativeDedupSetupAndSettings(t *testing.T) {
-	for _, mode := range []string{"success", "fail"} {
+	for _, mode := range []string{"success", "fail", "save-fail"} {
 		t.Run(mode, func(t *testing.T) {
 			s := testService(t)
 			self, e := os.Executable()
@@ -352,7 +353,11 @@ func TestNativeDedupSetupAndSettings(t *testing.T) {
 			payload := []byte("weight fixture")
 			sum := sha256.Sum256(payload)
 			hash := hex.EncodeToString(sum[:])
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(payload) }))
+			var downloadsMade atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				downloadsMade.Add(1)
+				_, _ = w.Write(payload)
+			}))
 			defer server.Close()
 			for name, files := range s.dedupFiles {
 				for i, f := range files {
@@ -368,22 +373,30 @@ func TestNativeDedupSetupAndSettings(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(repository, "hubconf.py"), []byte("fixture"), 0600))
 			enabled := false
 			s.deps.OnDedupEnabled = func(context.Context) error { enabled = true; return nil }
-			_, e = s.InstallSetup(context.Background(), "", []string{"dedup", "monochrome"})
-			must(t, e)
-			s.mu.Lock()
-			op := s.setup
-			s.mu.Unlock()
-			if op != nil {
-				select {
-				case <-op.done:
-				case <-time.After(8 * time.Second):
-					t.Fatal("setup did not finish")
+			ctx := context.Background()
+			if mode == "save-fail" {
+				s.deps.SaveDedup = func(context.Context, map[string]any) error { return os.ErrPermission }
+			}
+			waitSetup := func() {
+				t.Helper()
+				s.mu.Lock()
+				op := s.setup
+				s.mu.Unlock()
+				if op != nil {
+					select {
+					case <-op.done:
+					case <-time.After(8 * time.Second):
+						t.Fatal("setup did not finish")
+					}
 				}
 			}
-			status, e := s.SetupStatus(context.Background())
+			_, e = s.InstallSetup(ctx, "", []string{"dedup", "monochrome"})
+			must(t, e)
+			waitSetup()
+			status, e := s.SetupStatus(ctx)
 			must(t, e)
 			caps := status["review_filters"].(map[string]Capability)
-			if caps["filter_monochrome"].Available != (mode == "success") || caps["filter_sketch"] != (Capability{Reason: "缺少 completeness 模型，请先准备模型"}) {
+			if caps["filter_monochrome"].Available != (mode != "fail") || caps["filter_sketch"] != (Capability{Reason: "缺少 completeness 模型，请先准备模型"}) {
 				t.Fatal(caps)
 			}
 			mono := status["models"].(Record)["monochrome"].(Record)
@@ -401,8 +414,49 @@ func TestNativeDedupSetupAndSettings(t *testing.T) {
 				}
 			} else {
 				if status["phase"] != "failed" || enabled || s.Settings().Dedup.Enabled || saved["dedup"].(map[string]any)["enabled"] != false {
-					t.Fatal("enabled before all inference checks succeeded", status, saved)
+					t.Fatal("enabled before setup succeeded", status, saved)
 				}
+			}
+			if mode != "save-fail" {
+				return
+			}
+			if status["installed"] != true || status["enabled"] != false || !strings.Contains(text(status["message"]), "启用设置保存失败") {
+				t.Fatal(status)
+			}
+			assertBasic := func(svc *Service, want string) {
+				t.Helper()
+				listing, e := svc.ListModels(ctx)
+				must(t, e)
+				for _, row := range listing["items"].([]Record)[:2] {
+					if row["status"] != want || row["installed_bytes"].(int64) == 0 ||
+						(want == "failed") != strings.Contains(text(row["message"]), "启用设置保存失败") {
+						t.Fatal(row)
+					}
+				}
+			}
+			assertBasic(s, "failed")
+			// A service started with these cached weights and an intentionally
+			// disabled feature has no enable failure to report.
+			disabled, e := New(ctx, Dependencies{Settings: s.Settings()})
+			must(t, e)
+			defer disabled.Stop()
+			disabled.dedupFiles = s.dedupFiles
+			assertBasic(disabled, "installed")
+
+			beforeRetry := downloadsMade.Load()
+			_, e = s.Install(ctx, []string{"monochrome"}, false)
+			must(t, e)
+			waitSetup()
+			assertBasic(s, "failed") // An unrelated filter setup cannot clear it.
+
+			s.deps.SaveDedup = nil
+			_, e = s.Install(ctx, []string{"sscd", "dino"}, false)
+			must(t, e)
+			waitSetup()
+			assertBasic(s, "installed")
+			must(t, readJSON(s.deps.Settings.Path, &saved))
+			if downloadsMade.Load() != beforeRetry || !enabled || !s.Settings().Dedup.Enabled || saved["dedup"].(map[string]any)["enabled"] != true {
+				t.Fatal("retry did not reuse weights and persist enablement", downloadsMade.Load(), beforeRetry, saved)
 			}
 		})
 	}

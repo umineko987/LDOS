@@ -89,6 +89,27 @@ test("「安装缺失模型」装所有能装的；本地表过期时按后端�
   await expect(page.locator("header").getByRole("button", { name: "安装中…" })).toBeDisabled();
 });
 
+test("权重已在但启用保存失败：显示原因，并保留单项与批量重试入口", async ({ page }) => {
+  const message = "模型已下载，但启用设置保存失败，请重试";
+  const table: ModelItem[] = MODELS.map((item) => item.key === "sscd" || item.key === "dino"
+    ? { ...item, status: "failed", installed_bytes: item.size_bytes ?? 1, message }
+    : { ...item, status: "disabled" });
+  const bodies: unknown[] = [];
+  await mockModelsBackend(page, { models: () => table });
+  await mockInstall(page, (body) => {
+    bodies.push(body);
+    return { body: { items: installing(table, ["sscd", "dino"]), started: [] } };
+  });
+  await page.goto("/#/settings/models");
+  const sscd = page.locator('[data-model="sscd"]');
+  await expect(sscd).toHaveAttribute("data-status", "failed");
+  await expect(sscd).toContainText(message);
+  await expect(page.locator("header").getByRole("button", { name: "安装缺失模型" })).toBeEnabled();
+  await sscd.getByRole("button", { name: "重试" }).click();
+  await expect.poll(() => bodies).toEqual([{ keys: ["sscd"], accept_license: false }]);
+  await expect(sscd).toHaveAttribute("data-status", "installing");
+});
+
 test("安装失败时显示后端原因", async ({ page }) => {
   await mockModelsBackend(page);
   await mockInstall(page, () => ({ status: 409, body: errorEnvelope("models_busy", "已有模型在安装") }));
