@@ -12,7 +12,7 @@
 //   session.dispatch({ type: "toggle", index }) // 本地操作
 //   session.adopt()                             // Enter：定夺当前组并提交
 //   session.undo()                              // Z：本地编辑就地撤销；定夺按批次请求后端撤销
-//   session.external(decisions, label)          // 卡组外的定夺（恢复自动组里的一张），也进 Z 的历史
+//   session.external(resolve, label)            // 卡组外的定夺（恢复自动组里的一张），也进 Z 的历史
 //
 // 提交按顺序排队，一次一个；撤销等前面的提交都回来再发，只撤最近一批（后端也只允许撤最近一批）。
 // 只能在组件初始化时创建（内部有 $effect）。
@@ -142,22 +142,24 @@ export class TriageSession {
   }
 
   /** 卡组外的定夺：压一个 mark 条目，让 Z 的顺序和后端批次一致。 */
-  external(decisions: TriageGroupDecision[], label?: string): Promise<void> {
+  external(resolve: (run: string) => Promise<TriageGroupDecision[]>, label?: string): Promise<void> {
+    if (this.undoing) return Promise.resolve();
     this.dispatch({ type: "mark", label });
-    return this.#submit(lastEntry(this.state)!.id, decisions, false);
+    return this.#submit(lastEntry(this.state)!.id, resolve, false);
   }
 
-  #submit(entry: number, groups: TriageGroupDecision[], revertible: boolean): Promise<void> {
+  #submit(entry: number, decisions: TriageGroupDecision[] | ((run: string) => Promise<TriageGroupDecision[]>), revertible: boolean): Promise<void> {
     const { api, client, id, stage, runId } = this.#options;
     const dataset = id();
+    const run = runId();
     const drop = () => this.dispatch(revertible ? { type: "revert", entry } : { type: "forget", entry });
     return this.#enqueue(async () => {
-      const run = runId();
-      if (!run) {
+      if (!run || runId() !== run || id() !== dataset) {
         drop();
         return;
       }
       try {
+        const groups = typeof decisions === "function" ? await decisions(run) : decisions;
         const result = await applyTriage(api, dataset, stage, { run_id: run, groups });
         this.#storeSummary(result.summary);
         if (result.batch_id) {

@@ -7,6 +7,8 @@
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { modelsQuery } from "#lib/api/queries/models.ts";
+  import { diagnosticsConfigQuery } from "#lib/api/queries/system.ts";
   import { useTriageEvents, useTriageSettled } from "#lib/api/queries/triage-live.svelte.ts";
   import {
     dedupGroupsQuery,
@@ -50,6 +52,20 @@
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
   let deck = $state<ReturnType<typeof CompareDeck>>();
+
+  const models = createQuery(() => modelsQuery(api));
+  const diagnostics = createQuery(() => diagnosticsConfigQuery(api));
+  const sscdInstalled = $derived(models.data?.items.some((model) => model.key === "sscd" && model.status === "installed"));
+  const dinoInstalled = $derived(models.data?.items.some((model) => model.key === "dino" && model.status === "installed"));
+  const sscdIssue = $derived(
+    diagnostics.data?.sscdEnabled === false ? m.dedup_sscd_disabled()
+      : sscdInstalled === false ? m.dedup_sscd_missing()
+      : !diagnostics.data || sscdInstalled === undefined ? m.dedup_model_status_unknown() : null,
+  );
+  const dinoIssue = $derived(
+    dinoInstalled === false ? m.dedup_run_basic_only()
+      : diagnostics.data?.dinoEnabled === false ? m.dedup_dino_disabled() : null,
+  );
 
   const summary = createQuery(() => triageSummaryQuery(api, id, "dedup"));
   useTriageEvents(() => id, "dedup");
@@ -125,8 +141,16 @@
     viewerOpen = true;
   }
 
-  function restore(target: DedupGroup, assetId: string) {
-    void session.external([restoreDecision(target, assetId)], assetId);
+  function restore(groupId: string, assetId: string) {
+    const query = dedupGroupsQuery(api, id, { automatic: true });
+    void session.external(async (run) => {
+      // An unrefreshed (or failed-to-refresh) cache must not supply a full keep set.
+      const { pages } = await client.fetchInfiniteQuery({ ...query, staleTime: 0 });
+      const target = pages.filter((page) => page.run_id === run)
+        .flatMap((page) => page.items).find((group) => group.group_id === groupId && group.automatic);
+      if (!target) throw new Error("Automatic group no longer belongs to the current run");
+      return [restoreDecision(target, assetId)];
+    }, assetId);
   }
 
   useTriageKeys(session, {
@@ -142,11 +166,19 @@
 </script>
 
 {#snippet runOptions()}
-  <p class="text-xs text-fg3">{similarityReady ? m.dedup_run_similarity() : m.dedup_run_basic_only()}</p>
+  {#if !sscdIssue && !dinoIssue && similarityReady}
+    <p class="text-xs text-fg3">{m.dedup_run_similarity()}</p>
+  {/if}
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="dedup">
   <ModelGate keys={SIMILARITY_MODELS} block={false} bind:ready={similarityReady} title={m.dedup_models_title()} class="mx-7 mt-3" />
+  {#if sscdIssue || dinoIssue}
+    <div class="mx-7 mt-2 text-xs text-warn" role="status" data-testid="dedup-model-capabilities">
+      {#if sscdIssue}<p>{sscdIssue}</p>{/if}
+      {#if dinoIssue}<p>{dinoIssue}</p>{/if}
+    </div>
+  {/if}
 
   {#if !ready || summary.isError}
     <TriageStatus
@@ -218,7 +250,7 @@
                     {#if restored}
                       <span class="text-2xs text-fg2">{m.dedup_auto_restored()}</span>
                     {:else}
-                      <Button variant="ghost" size="xs" onclick={() => restore(auto, member.asset_id)} data-testid="dedup-auto-restore">
+                      <Button variant="ghost" size="xs" onclick={() => restore(auto.group_id, member.asset_id)} data-testid="dedup-auto-restore">
                         {m.dedup_auto_restore()}
                       </Button>
                     {/if}
