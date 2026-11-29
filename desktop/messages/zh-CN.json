@@ -155,6 +155,7 @@
   "captions_undo_incomplete": "已恢复 {restored} 张，{failed} 张暂时没能恢复（来源离线或读写出错），可以重试",
   "captions_undo_partial": "已恢复 {restored} 张，{skipped} 张之后又被改过，没有恢复",
   "captions_undone": "已撤销，恢复了 {count} 张",
+  "captions_write_failed": "{count} 张写入失败",
   "clean_batch_hint": "每批 {count} 张：数字键切换保留，Enter 提交这一批。",
   "clean_character_unavailable": "角色筛选需要参考图；数据集里还没有图片可选。",
   "clean_counts": "标记 {flagged} 张 · 待定 {pending} 张",

@@ -155,6 +155,7 @@
   "captions_undo_incomplete": "Restored {restored}; {failed} couldn't be restored yet (source offline or a read/write error), you can retry",
   "captions_undo_partial": "Restored {restored}; {skipped} were edited since and left as is",
   "captions_undone": "Undone, restored {count}",
+  "captions_write_failed": "{count} could not be written",
   "clean_batch_hint": "{count} per batch: number keys toggle keep, Enter applies the batch.",
   "clean_character_unavailable": "The character filter needs reference images; this dataset has no images to pick from yet.",
   "clean_counts": "{flagged} flagged · {pending} pending",
