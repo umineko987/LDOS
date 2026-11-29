@@ -135,10 +135,10 @@ describe("collect-range engine", () => {
     ];
     expect(detectNewItemsBoundary(works)).toBe(2);
 
-    const onlyNew = selectOnlyNewItems(defaultSelectionForSource(pixivSource, true), works);
+    const onlyNew = selectOnlyNewItems(pixivSource, defaultSelectionForSource(pixivSource, true), works);
     expect(onlyNew).toMatchObject({ enabled: true, mode: "top_n", topN: 2 });
 
-    const allInDataset = selectOnlyNewItems(onlyNew, [makeItem(0, { local_state: "in_dataset" })]);
+    const allInDataset = selectOnlyNewItems(pixivSource, onlyNew, [makeItem(0, { local_state: "in_dataset" })]);
     expect(allInDataset).toMatchObject({ enabled: false, mode: "explicit" });
 
     const until = selectUntilItem(pixivSource, defaultSelectionForSource(pixivSource, false), works, 2);
@@ -163,6 +163,35 @@ describe("collect-range engine", () => {
 
     const untilPage = selectUntilItem(ehSource, ehState, ehItems, 3);
     expect(untilPage).toMatchObject({ mode: "pages", pageStart: 1, pageEnd: 4 });
+  });
+
+  it("omits an excluded single work without turning an excluded timeline page into an empty source", () => {
+    for (const [site, id] of [["pixiv", "91"], ["twitter", "92"], ["pawchive", "patreon:12:93"]]) {
+      const source = { ...pixivSource, site, kind: "single_work", total: 1 };
+      const item = makeItem(0, { id });
+      const all = defaultSelectionForSource(source, true);
+      expect(compileSourceRange(source, all)).toEqual({ mode: "all" });
+      const excluded = clickCollectItem(source, all, [item], 0);
+      expect(compileSourceRange(source, excluded)).toBeNull();
+      expect(compileSourceRange({ ...source, kind: "timeline" }, excluded)).toEqual({ mode: "all", excluded_ids: [id] });
+    }
+  });
+
+  it("compiles only-new EH pages before a member without narrowing whole-gallery mode", () => {
+    const state = defaultSelectionForSource(ehSource, true);
+    const items = Array.from({ length: 5 }, (_, i) => makeItem(i, { page: i + 1, local_state: i === 2 ? "in_dataset" : "none" }));
+    const range = compileSourceRange(ehSource, selectOnlyNewItems(ehSource, state, items));
+    expect(range?.mode).toBe("explicit");
+    expect(range?.items?.map((item: { page?: number | null }) => item.page)).toEqual([1, 2]);
+    expect(compileSourceRange(ehSource, state)).toEqual({ mode: "all" });
+  });
+
+  it("distinguishes known selection size, an upper estimate, and an unknown total", () => {
+    const top = setTopN(defaultSelectionForSource(danbooruPool, true), 50);
+    expect(estimateSelectedCount({ unit_kind: "post", total: 3 }, top)).toEqual({ count: 3, approximate: false });
+    expect(estimateSelectedCount({ unit_kind: "post", total: 0 }, top)).toEqual({ count: 0, approximate: false });
+    expect(estimateSelectedCount({ unit_kind: "post", total: null }, top)).toEqual({ count: 50, approximate: true });
+    expect(estimateSelectedCount({ unit_kind: "post", total: null }, { ...top, mode: "all" })).toEqual({ count: null, approximate: true });
   });
 
   it("handles mode transitions, danbooru filter patching, merging, and compileSubmitSources", () => {

@@ -147,8 +147,8 @@ type SubmitRequest struct {
 
 type SubmitResponse struct {
 	BatchID       *string `json:"batch_id"`
-	QueuedSources int     `json:"queued_sources"`
-	QueuedCount   int     `json:"queued_count"`
+	QueuedSources int     `json:"queued_sources"` // submitted crawl addresses
+	QueuedCount   int     `json:"queued_count"`   // enumerated units only; download planning happens later
 	ReusedCount   int     `json:"reused_count"`
 	SkippedCount  int     `json:"skipped_count"`
 }

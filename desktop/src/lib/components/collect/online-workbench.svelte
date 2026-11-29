@@ -268,26 +268,26 @@
   const footerTotals = $derived.by(() => {
     let exactSum = 0;
     let approximate = false;
+    let unknown = false;
     let sourceCount = 0;
-    for (const source of sources) {
+    for (const { source } of compiledSubmit) {
       const state = selections[source.id];
-      if (!state?.enabled) continue;
       const est = estimateSelectedCount(source, state);
       if (est.count === 0 && !est.approximate) continue;
       sourceCount += 1;
       if (est.count === null) {
-        approximate = true;
+        unknown = true;
       } else {
         exactSum += est.count;
         if (est.approximate) approximate = true;
       }
     }
-    return { sourceCount, count: exactSum, approximate };
+    return { sourceCount, count: exactSum, approximate, unknown };
   });
 
   const footerCountLabel = $derived.by(() => {
     if (footerTotals.sourceCount === 0) return "";
-    if (footerTotals.approximate && footerTotals.count === 0) {
+    if (footerTotals.unknown) {
       return m.collect_v2_count_unknown();
     }
     if (footerTotals.approximate) {
@@ -560,12 +560,13 @@
         reason: "roots",
       });
 
-      const baseMsg =
-        res.queued_count > 0 && res.reused_count > 0
-          ? m.collect_v2_result_reused({ reused: res.reused_count, queued: res.queued_count })
-          : res.queued_count > 0
-            ? m.collect_v2_result_queued({ queued: res.queued_count })
-            : m.collect_v2_result_reused_only({ reused: res.reused_count });
+      const baseMsg = res.batch_id
+        ? res.reused_count > 0
+          ? m.collect_v2_result_reused({ reused: res.reused_count, queued: res.queued_sources })
+          : m.collect_v2_result_queued({ queued: res.queued_sources })
+        : res.reused_count > 0
+          ? m.collect_v2_result_reused_only({ reused: res.reused_count })
+          : m.collect_v2_result_none();
       const skipSuffix =
         res.skipped_count > 0 ? m.collect_v2_result_skipped({ skipped: res.skipped_count }) : "";
 
@@ -850,7 +851,7 @@
             patchSelection(activeSource.id, (cur) => setPageRange(activeSource, cur, start, end))}
           ononlynew={() =>
             patchSelection(activeSource.id, (cur) =>
-              selectOnlyNewItems(cur, activeCache?.items ?? []),
+              selectOnlyNewItems(activeSource, cur, activeCache?.items ?? []),
             )}
           onchangedanboorufilters={updateDanbooruFilters}
         />

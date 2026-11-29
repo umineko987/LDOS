@@ -23,8 +23,9 @@ type submitPlan struct {
 	ReuseAssetIDs []string                 `json:"reuse_asset_ids,omitempty"`
 	DanbooruPosts []discovery.DanbooruPost `json:"danbooru_posts,omitempty"`
 	QueuedSources int                      `json:"queued_sources"`
-	QueuedCount   int                      `json:"queued_count"`
-	SkippedCount  int                      `json:"skipped_count"`
+	// QueuedCount counts only enumerated submission units, not estimated expansion of addresses.
+	QueuedCount  int `json:"queued_count"`
+	SkippedCount int `json:"skipped_count"`
 }
 
 var sitePriority = map[string]int{
@@ -294,7 +295,6 @@ func (s *Service) compileDanbooruSource(
 		}, est); err != nil {
 			return err
 		}
-		plan.QueuedCount += est
 		if len(rng.Items) > 0 {
 			extra, err := s.fetchDanbooruPostsByIDs(ctx, submitItemIDs(rng.Items))
 			if err != nil {
@@ -550,8 +550,12 @@ func (s *Service) compileTimelineSource(
 ) error {
 	if src.Kind == "single_work" || rng.Mode == "explicit" {
 		items := rng.Items
-		if src.Kind == "single_work" && len(items) == 0 {
-			items = []SubmitItem{{ID: src.WorkID, URL: src.URL, Title: src.Label, MediaCount: 1}}
+		var excluded map[string]bool
+		if src.Kind == "single_work" {
+			excluded = toStringSet(rng.ExcludedIDs)
+			if len(items) == 0 {
+				items = []SubmitItem{{ID: src.WorkID, URL: src.URL, Title: src.Label, MediaCount: 1}}
+			}
 		}
 		seen := map[string]bool{}
 		for _, item := range items {
@@ -563,6 +567,10 @@ func (s *Service) compileTimelineSource(
 				continue
 			}
 			seen[target] = true
+			if len(excluded) > 0 && excluded[timelineWorkID(src.Site, item.URL)] {
+				plan.SkippedCount++
+				continue
+			}
 			if key := crawls.CandidateSourceKey(src.Site, item.ID, target); key != nil {
 				if datasetKeys[*key] || plannedSourceKeys[*key] {
 					plan.SkippedCount++
@@ -617,8 +625,6 @@ func (s *Service) compileTimelineSource(
 	}, est); err != nil {
 		return err
 	}
-	plan.QueuedCount += est
-
 	// Any extra items explicitly included outside the base range are added as individual works.
 	for _, item := range rng.Items {
 		workURL, err := canonicalWorkTarget(src.Site, item.URL)
@@ -679,7 +685,6 @@ func (s *Service) compileEHSource(
 			if err := appendAddr("exhentai", crawls.Address{URL: target, Label: &label, AddressType: &kind}, 50); err != nil {
 				return err
 			}
-			plan.QueuedCount += 50
 			return nil
 		}
 		total := 0
@@ -782,6 +787,19 @@ func canonicalSourceTarget(site, raw string) (string, error) {
 		return "", problem(422, "invalid_collect_source", err.Error())
 	}
 	return canonical, nil
+}
+
+func timelineWorkID(site, target string) string {
+	path := urlPath(target)
+	switch site {
+	case "pawchive":
+		m := pawPostPathRe.FindStringSubmatch(path)
+		return strings.ToLower(m[1]) + ":" + m[2] + ":" + m[3]
+	case "pixiv":
+		return pixivWorkPathRe.FindStringSubmatch(path)[1]
+	default: // twitter
+		return xStatusPathRe.FindStringSubmatch(path)[2]
+	}
 }
 
 func canonicalWorkTarget(site, raw string) (string, error) {
