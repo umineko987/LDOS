@@ -365,6 +365,20 @@ func (s *Service) fetchEH(ctx context.Context, client *http.Client, target, endp
 	}
 	return string(b), nil
 }
+func parseNetscapeCookieValue(raw string) (value string, quoted bool, ok bool) {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+		quoted = true
+	}
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == ';' || b == '\\' {
+			return "", false, false
+		}
+	}
+	return raw, quoted, true
+}
+
 func loadCookies(filename string) (http.CookieJar, error) {
 	jar, _ := cookiejar.New(nil)
 	for _, host := range []string{"e-hentai.org", "exhentai.org"} {
@@ -403,10 +417,15 @@ func loadCookies(filename string) (http.CookieJar, error) {
 		if err != nil {
 			return nil, err
 		}
-		cookie := &http.Cookie{Name: parts[5], Value: parts[6], Path: parts[2], Secure: parts[3] == "TRUE"}
-		if cookie.Name == "" {
-			cookie.Name, cookie.Value = cookie.Value, ""
+		name, rawValue := parts[5], parts[6]
+		if name == "" {
+			name, rawValue = rawValue, ""
 		}
+		value, quoted, ok := parseNetscapeCookieValue(rawValue)
+		if !ok {
+			continue
+		}
+		cookie := &http.Cookie{Name: name, Value: value, Quoted: quoted, Path: parts[2], Secure: parts[3] == "TRUE"}
 		if parts[1] == "TRUE" {
 			cookie.Domain = parts[0]
 		}

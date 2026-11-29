@@ -1,10 +1,14 @@
 package crawls
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -240,5 +244,50 @@ func TestEHPlanScopeAndLegacyLimit(t *testing.T) {
 	_, _, err = s.planEHPages(ctx, ehGalleryFixtureURL, p, "direct", "", 1, []int{5001})
 	if !errors.As(err, &upstream) || upstream.Code != "invalid_eh_pages" || calls != 3 {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestLoadCookiesQuotedAndInvalidNetscapeValues(t *testing.T) {
+	cookieFile := filepath.Join(t.TempDir(), "eh.cookies.txt")
+	content := "# Netscape HTTP Cookie File\n" +
+		".exhentai.org\tTRUE\t/\tTRUE\t2147483647\tipb_member_id\t42\n" +
+		".exhentai.org\tTRUE\t/\tTRUE\t2147483647\tquoted_pref\t\"abc\"\n" +
+		".exhentai.org\tTRUE\t/\tTRUE\t2147483647\tg_state\t{\"i_l\":0}\n"
+	if err := os.WriteFile(cookieFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jar, err := loadCookies(cookieFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(prev)
+
+	var sentHeader string
+	hc := &http.Client{
+		Jar: jar,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			sentHeader = req.Header.Get("Cookie")
+			return response(200, "ok"), nil
+		}),
+	}
+	resp, err := hc.Get(ehGalleryFixtureURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if logs.Len() != 0 {
+		t.Fatalf("unexpected net/http log warning: %q", logs.String())
+	}
+	for _, want := range []string{"nw=1", "ipb_member_id=42", `quoted_pref="abc"`} {
+		if !strings.Contains(sentHeader, want) {
+			t.Fatalf("Cookie header %q missing %q", sentHeader, want)
+		}
+	}
+	if strings.Contains(sentHeader, "g_state") {
+		t.Fatalf("Cookie header %q should omit invalid cookie g_state", sentHeader)
 	}
 }
