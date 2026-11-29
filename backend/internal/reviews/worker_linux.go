@@ -79,7 +79,12 @@ func (s *Service) runWorker(ctx context.Context, input WorkerInput) (Manifest, s
 		return manifest, "", fmt.Errorf("invalid review artifact identity")
 	}
 	cfg := s.deps.Dedup
-	python, e := filepath.Abs(s.pythonExecutable())
+	python, e := exec.LookPath(s.pythonExecutable())
+	if e != nil {
+		return manifest, "", e
+	}
+	// The worker changes directory, so resolve even relative PATH hits first.
+	python, e = filepath.Abs(python)
 	if e != nil {
 		return manifest, "", e
 	}
