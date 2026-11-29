@@ -91,6 +91,21 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
   await expect(next).toHaveCount(0);
 });
 
+test("确认框说明预览不冻结，反馈以实际写入数为准", async ({ page }) => {
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-write").click();
+  const dialog = page.getByTestId("tag-write-dialog");
+  await expect(dialog).toContainText("可能覆盖预览后保存的标注");
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveText("预览时，12 张中预计改动 9 张");
+  captions.set(assetId(11), "sks, 1girl, solo, hat");
+  await dialog.getByRole("button", { name: "确认写入" }).click();
+  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张 caption");
+  expect(captions.requests.filter((request) => request.path === "from-tagger").map((request) => request.body)).toMatchObject([
+    { dry_run: true },
+    { dry_run: false },
+  ]);
+});
+
 test("待打标的图先开始打标；写入方式和类别影响预览", async ({ page }) => {
   for (let index = 0; index < 4; index += 1) tagger.unscored.add(assetId(index));
   // 上次运行被应用退出打断（后端启动时标成 failed / interrupted）。
