@@ -418,6 +418,30 @@ func TestTriageRunGroupsApplyUndoFunnelAndActualFailures(t *testing.T) {
 	_, e = f.s.Undo(context.Background(), "d", "dedup", "")
 	must(t, e)
 }
+func TestCleanRerunPreservesConfirmedApprovalInFunnel(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	run := object(f.run("clean")["run"])
+	_, e := f.s.Apply(ctx, "d", "clean", text(run["run_id"]), []GroupDecision{{GroupID: "auto", Keep: []string{"c"}}})
+	must(t, e)
+	before, e := f.s.decisions(ctx, "d", "clean")
+	must(t, e)
+	summary := f.run("clean")
+	if summary["counts"].(map[string]int)["automatic_excluded"] != 0 {
+		t.Fatal(summary)
+	}
+	after, e := f.s.decisions(ctx, "d", "clean")
+	must(t, e)
+	if before["c"]["decision"] != "approve" || !reflect.DeepEqual(before, after) {
+		t.Fatal(before, after)
+	}
+	next, e := f.ds.StageInput(ctx, "d", "dedup")
+	must(t, e)
+	if !slices.ContainsFunc(next, func(row Row) bool { return row["asset_id"] == "c" }) {
+		t.Fatal(next)
+	}
+}
+
 func TestCleanFiltersAutomaticRestoreAndExpiredRuns(t *testing.T) {
 	f := newFixture(t)
 	_, e := f.s.Run(context.Background(), "d", "clean", RunOptions{Options: Row{"filter_monochrome": false, "filter_sketch": false}})

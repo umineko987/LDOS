@@ -823,9 +823,13 @@ def quality_sort_key(info):
     )
 
 
+def logical_path_sort_key(info):
+    return os.path.normcase(info.get('logical_path', info['path']))
+
+
 def choose_quality_winner(members):
     # 先按路径排好，稳定排序保证质量完全相同时保留字典序靠前的文件。
-    ordered = sorted(members, key=lambda info: os.path.normcase(info['path']))
+    ordered = sorted(members, key=logical_path_sort_key)
     ordered.sort(key=quality_sort_key, reverse=True)
     winner = ordered[0]
     if len(ordered) == 1:
@@ -956,7 +960,7 @@ def build_exact_units(image_infos):
             'kind': 'exact' if len(members) > 1 else 'single',
             'reason': reason,
         })
-    units.sort(key=lambda unit: os.path.normcase(unit['winner']['path']))
+    units.sort(key=lambda unit: logical_path_sort_key(unit['winner']))
     return units
 
 
@@ -1205,7 +1209,7 @@ def analyze_images(image_infos, args, *, basic_dedup=True, similarity_groups=Tru
                 display['review_metrics'] = display_metrics
             display_members.append(display)
         display_members.sort(
-            key=lambda item: (item['path'] != anchor['path'], os.path.normcase(item['path']))
+            key=lambda item: (item['path'] != anchor['path'], logical_path_sort_key(item))
         )
         review_groups.append(display_members)
 

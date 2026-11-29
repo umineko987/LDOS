@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"ldos/backend/internal/captions"
+	"ldos/backend/internal/store"
 )
 
 type RunOptions struct {
@@ -216,15 +217,41 @@ func (s *Service) finalize(ctx context.Context, run Row, interrupted bool) (Row,
 		if e != nil {
 			return nil, e
 		}
+		datasetID, stage, reviewID := text(current["dataset_id"]), text(current["stage"]), text(current["ref_id"])
 		e = s.write(ctx, func(tx *sql.Tx) error {
+			preservedApproval := false
 			for _, r := range rows {
+				aid := text(r["id"])
+				if stage == "clean" {
+					old, e := store.QueryRowTx(ctx, tx, `SELECT decision FROM dataset_decisions
+						WHERE dataset_id=? AND stage=? AND asset_id=? AND (decision='approve' OR reason='triage')`, datasetID, stage, aid)
+					if e != nil {
+						return e
+					}
+					if old != nil {
+						// Keep an explicit approval visible in the new automatic group as well as in the funnel.
+						if text(old["decision"]) == "approve" {
+							if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_images SET disposition='kept',selected=1,updated_at=? WHERE review_id=? AND id=?", now(), reviewID, aid); e != nil {
+								return e
+							}
+							preservedApproval = true
+						}
+						continue
+					}
+				}
 				reason := text(r["kind"])
 				if reason == "auto_filtered" {
 					reason = "filter_character"
 				}
-				if e := setDecision(ctx, tx, text(current["dataset_id"]), text(current["stage"]), text(r["id"]), "exclude", reason); e != nil {
+				if e := setDecision(ctx, tx, datasetID, stage, aid, "exclude", reason); e != nil {
 					return e
 				}
+			}
+			if preservedApproval {
+				_, e := tx.ExecContext(ctx, `UPDATE gallery_reviews SET (kept_image_count,rejected_image_count) = (
+					SELECT COALESCE(SUM(disposition='kept'),0),COALESCE(SUM(disposition='rejected'),0)
+					FROM gallery_review_images WHERE review_id=?) WHERE review_id=?`, reviewID, reviewID)
+				return e
 			}
 			return nil
 		})
