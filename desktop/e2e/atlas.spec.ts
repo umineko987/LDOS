@@ -11,6 +11,7 @@ import {
   noAtlas,
   readyAtlas,
   runningAtlas,
+  solidPng,
   SPRITE_RGB,
 } from "./fixtures/atlas";
 import { FakeDatasets } from "./fixtures/datasets";
@@ -21,6 +22,7 @@ import { expect, test } from "./fixtures/test";
 
 const ATLAS_PATH = "/api/v1/datasets/{dataset_id}/atlas";
 const TOTAL = 23;
+const DROP_RGB = [228, 108, 92] as const;
 
 function stage(page: Page) {
   return page.getByTestId("atlas-stage");
@@ -219,6 +221,32 @@ test.describe("Canvas2D", () => {
     for (const assetId of backend.requests[0]!.ids) expect(clusterIds(0)).toContain(assetId);
   });
 
+  test("重叠时点模式保留最近点规则，缩略图的方形角落命中顶层实际绘制的图", async ({ page }) => {
+    const ready = readyAtlas();
+    const [a, b] = ready.items!;
+    const items = [a!, { ...b!, x: a!.x, y: a!.y, sprite: [1, 0] }];
+    await mockReadyBackend(page);
+    await mockApi(page, "get", ATLAS_PATH, { ...ready, items });
+    await page.route(/\/atlas\/sprites\/1\?/, (route) => route.fulfill({
+      contentType: "image/png", body: solidPng(128, [20, 140, 240]),
+    }));
+    await openAtlas(page);
+    await expect(stage(page)).toHaveAttribute("data-mode", "points");
+    const [x, y] = await toScreen(page, [a!.x, a!.y]);
+    await page.mouse.move(x, y);
+    await expect(page.getByTestId("atlas-tooltip")).toHaveAttribute("data-asset", a!.asset_id);
+    await page.mouse.wheel(0, -400);
+    await page.mouse.wheel(0, -400);
+    await expect(stage(page)).toHaveAttribute("data-mode", "sprites");
+    await expect.poll(() => countPixels(page, [20, 140, 240])).toBeGreaterThan(500);
+    await page.mouse.move(x + 15, y + 15);
+    await expect(page.getByTestId("atlas-tooltip")).toHaveAttribute("data-asset", b!.asset_id);
+    await page.mouse.click(x + 15, y + 15);
+    const request = page.waitForRequest((value) => value.url().endsWith("/atlas/remove"));
+    await page.getByTestId("atlas-remove").click();
+    expect((await request).postDataJSON()).toEqual({ asset_ids: [b!.asset_id] });
+  });
+
   test("没有地图时生成，运行中显示阶段和进度，可以取消", async ({ page }) => {
     let state: "none" | "running" = "none";
     const runs: unknown[] = [];
@@ -321,3 +349,21 @@ test("强制 WebGL2 时用实例化绘制画出同一张图", async ({ page }) =
   await expect(stage(page)).toHaveAttribute("data-mode", "sprites");
   await expect.poll(() => countPixels(page, SPRITE_RGB)).toBeGreaterThan(1000);
 });
+
+for (const renderer of ["canvas2d", "webgl2"] as const) {
+  test(`${renderer} 的缩略图显示保留预览红圈，即使待移除项仍然选中`, async ({ page }) => {
+    await forceRenderer(page, renderer);
+    await mockReadyBackend(page);
+    await openAtlas(page);
+    await expect(page.getByTestId("atlas-renderer")).toHaveAttribute("data-kind", renderer);
+    const a0 = await toScreen(page, itemPosition("a0"));
+    await page.mouse.move(...a0);
+    await page.mouse.wheel(0, -400);
+    await page.mouse.wheel(0, -400);
+    await expect(stage(page)).toHaveAttribute("data-mode", "sprites");
+    await page.getByTestId("atlas-hint-cluster").getByRole("button").click();
+    expect(await countPixels(page, DROP_RGB)).toBe(0);
+    await page.getByTestId("atlas-keep-preview").click();
+    await expect.poll(() => countPixels(page, DROP_RGB)).toBeGreaterThan(10);
+  });
+}

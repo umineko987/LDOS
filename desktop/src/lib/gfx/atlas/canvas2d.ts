@@ -151,7 +151,7 @@ export function createCanvas2DAtlas(context: CanvasRenderingContext2D, canvas: H
     for (const index of outlined) {
       const x = originX + model.positions[index * 2]! * scale - half;
       const y = originY + model.positions[index * 2 + 1]! * scale - half;
-      context.strokeStyle = rgbCss(flags[index]! & FLAG_SELECTED ? colors.selected : colors.drop);
+      context.strokeStyle = rgbCss(flags[index]! & FLAG_DROP ? colors.drop : colors.selected);
       context.strokeRect(x - 1, y - 1, size + 2, size + 2);
     }
   }
