@@ -155,7 +155,7 @@ func TestPixivOAuthCacheAndArtistPagination(t *testing.T) {
 		t.Fatalf("artist browse: %v, %v; requests: OAuth %d, app %d", items, err, tokenRequests, listRequests)
 	}
 	if items[0].ID != "904" || items[0].MediaCount != 2 || !strings.HasSuffix(items[0].PreviewURL, "904_p0_master1200.jpg") ||
-		items[1].ID != "901" || items[1].MediaCount != 1 || items[2].ID != "900" || items[2].MediaCount != 0 || items[2].PreviewURL != "" {
+		items[1].ID != "901" || items[1].MediaCount != 1 || items[1].Restricted || items[2].ID != "900" || items[2].MediaCount != 0 || !items[2].Restricted || items[2].PreviewURL != "" {
 		t.Fatalf("unexpected artist work projection: %v", items)
 	}
 }
@@ -211,6 +211,8 @@ func TestPixivCDNDenialAndAnimation(t *testing.T) {
 			return pixivTestResponse(r, 200, `{"error":false,"body":{"id":"904","pageCount":1,"urls":{"original":"https://i.pximg.net/img-original/img/2025/04/07/03/02/01/904_p0.jpg","regular":"https://i.pximg.net/img-master/img/2025/04/07/03/02/01/904_p0_master1200.jpg"}}}`), nil
 		case "www.pixiv.net/ajax/illust/901":
 			return pixivTestResponse(r, 200, `{"error":false,"body":{"id":"901","pageCount":1,"illustType":2,"urls":{"original":"https://i.pximg.net/img-original/img/2025/04/07/03/02/01/901_ugoira0.jpg"}}}`), nil
+		case "www.pixiv.net/ajax/illust/902":
+			return pixivTestResponse(r, 200, `{"error":false,"body":{"id":"902","pageCount":4,"isMasked":true}}`), nil
 		case "i.pximg.net/img-original/img/2025/04/07/03/02/01/904_p0.jpg":
 			return pixivTestResponse(r, 403, ""), nil
 		}
@@ -227,6 +229,11 @@ func TestPixivCDNDenialAndAnimation(t *testing.T) {
 	items, err = pixivTestCollect(t.Context(), client, in)
 	if err != nil || len(items) != 1 || len(items[0].Media) != 1 || items[0].Media[0].Extension != "zip" || items[0].Media[0].URL != "" {
 		t.Fatalf("animation should only report a skip marker: %v, %v", items, err)
+	}
+	in.URL, in.Mode = "https://www.pixiv.net/artworks/902", "browse"
+	items, err = pixivTestCollect(t.Context(), client, in)
+	if err != nil || len(items) != 1 || !items[0].Restricted || items[0].MediaCount != 0 || items[0].PreviewURL != "" {
+		t.Fatalf("masked work should keep metadata without a downloadable image: %v, %v", items, err)
 	}
 }
 

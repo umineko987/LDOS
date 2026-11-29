@@ -430,7 +430,11 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 		workURL, _ = row["url"].(string)
 	}
 	thumb, _ := row["thumbnail_url"].(string)
-	count := max(1, toInt(row["media_count"]))
+	downloadable := rowDownloadable(row, workURL)
+	count := toInt(row["media_count"])
+	if site != "pixiv" {
+		count = max(1, count)
+	}
 	localState := "none"
 	if key := crawls.CandidateSourceKey(site, id, workURL); key != nil && sourceKeys[*key] {
 		localState = "in_dataset"
@@ -442,7 +446,7 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 		PreviewURL:        s.signMedia(site, thumb, nil),
 		MediaCount:        count,
 		URL:               workURL,
-		Downloadable:      rowDownloadable(row, workURL),
+		Downloadable:      downloadable,
 		UnavailableReason: rowString(row, "download_unavailable_reason"),
 		nativePages:       rowImagePages(row),
 		nativePageCount:   toInt(row["native_page_count"]),

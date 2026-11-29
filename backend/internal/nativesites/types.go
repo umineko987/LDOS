@@ -26,6 +26,7 @@ type Item struct {
 	PreviewURL, Date            string
 	Tags                        []string
 	MediaCount                  int
+	Restricted                  bool // known unavailable, not an unknown page count
 	Media                       []Media
 	Meta                        map[string]any
 }

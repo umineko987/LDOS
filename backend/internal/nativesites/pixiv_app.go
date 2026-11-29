@@ -267,6 +267,7 @@ func (p *pixivReader) appWork(ctx context.Context, work pixivAppWork) (bool, err
 	item := pixivWorkItem(id, work.Title, work.User.Name, work.User.ID.String(), work.Date, tags, work.Pages, work.Type)
 	if (work.Visible != nil && !*work.Visible) || pixivLimitURL(work.Single.Original) || pixivLimitURL(work.Images.Large) {
 		item.MediaCount = 0
+		item.Restricted = true
 		return p.emit(ctx, item)
 	}
 	if work.Type == "ugoira" {
