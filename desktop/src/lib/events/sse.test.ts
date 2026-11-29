@@ -4,6 +4,7 @@ import { createApi } from "#lib/api/client.ts";
 import type { Job, JobSnapshot } from "#lib/api/queries/jobs.ts";
 
 import { createEventBus, type DomainEventKind } from "./bus.ts";
+import { JobTable } from "./jobs.ts";
 import {
   backoffDelay,
   DOMAIN_EVENT_KINDS,
@@ -228,17 +229,42 @@ describe("startRealtime", () => {
     expect(h.realtime.lastEventId).toBe("e-1");
   });
 
-  it("resync：转发给总线、采用新游标、重拉快照", async () => {
-    const h = harness();
+  it("resync：补取失败会退避重试，成功后从快照游标补上新终态", async () => {
+    const jobs = new JobTable();
+    const running = parseDomainEvent("job.updated", JSON.stringify({ job: RAW_JOB }))!.job;
+    const terminal = { ...RAW_JOB, status: "succeeded", updated_at: 112, finished_at: 112 };
+    const h = harness({ onSnapshot: (items) => jobs.replace(items) }, async () => ({ items: [running], lastEventId: "e-5" }));
+    let resolve!: (value: JobSnapshot) => void;
+    h.loadSnapshot.mockRejectedValueOnce(new Error("503"));
+    h.loadSnapshot.mockImplementationOnce(() => new Promise<JobSnapshot>((done) => (resolve = done)));
     const resync = vi.fn();
     h.bus.subscribe("resync", resync);
+    h.bus.subscribe("job.updated", ({ job }) => jobs.apply(job));
     await h.flush();
-    h.last().emit("resync", { last_event_id: "f-0", reason: "unknown_cursor" }, "f-0");
+
+    const stale = h.last();
+    const marker = { last_event_id: "f-0", reason: "unknown_cursor" };
+    stale.emit("resync", marker, "f-0");
     await h.flush();
-    expect(resync).toHaveBeenCalledExactlyOnceWith({ last_event_id: "f-0", reason: "unknown_cursor" });
-    expect(h.loadSnapshot).toHaveBeenCalledTimes(2);
-    expect(h.snapshots).toHaveLength(2);
-    expect(h.realtime.lastEventId).toBe("f-0");
+    expect(stale.closed).toBe(true);
+    expect(h.realtime.state).toBe("retrying");
+    expect(h.timers.map((timer) => timer.ms)).toEqual([1000]);
+    expect(h.sources).toHaveLength(1);
+    expect(resync).not.toHaveBeenCalled();
+
+    h.timers[0]!.run();
+    stale.emit("job.updated", { job: terminal }, "f-3");
+    stale.emit("hello", {}, "f-9");
+    expect(jobs.get(running.id)?.status).toBe("running");
+    expect(h.realtime.lastEventId).toBe("e-5");
+    resolve({ items: [running], lastEventId: "f-2" });
+    await h.flush();
+    expect(resync).toHaveBeenCalledExactlyOnceWith(marker);
+    expect(h.loadSnapshot).toHaveBeenCalledTimes(3);
+    expect(h.last().url).toBe(`${ORIGIN}/api/v1/events?last_event_id=f-2`);
+    h.last().emit("job.updated", { job: terminal }, "f-3");
+    expect(jobs.get(running.id)?.status).toBe("succeeded");
+    expect(h.realtime.lastEventId).toBe("f-3");
   });
 
   it("断线后关闭旧连接，按退避重连并带上最后的游标", async () => {
