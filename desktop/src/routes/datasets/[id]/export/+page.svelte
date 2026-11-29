@@ -2,19 +2,18 @@
   import FolderSearchIcon from "@lucide/svelte/icons/folder-search";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
-  import { data } from "#lib/api/client.ts";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { captionsQuery } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
-  import { datasetKeys, MEMBER_PAGE_SIZE, type DatasetMember, type DatasetMemberPage } from "#lib/api/queries/datasets.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
   import {
     cancelExport,
     datasetExportsQuery,
+    exportPreflightQuery,
     isActiveExport,
     previewExport,
     resumeExport,
@@ -25,7 +24,6 @@
     type ExportPlan,
     type ExportRename,
   } from "#lib/api/queries/exports.ts";
-  import { librarySourcesQuery } from "#lib/api/queries/library.ts";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
@@ -46,7 +44,7 @@
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
-  import { buildPreflightReport, PREFLIGHT_MEMBER_CAP } from "#lib/domain/preflight.ts";
+  import { buildPreflightReport } from "#lib/domain/preflight.ts";
   import { storedBlacklist } from "#lib/domain/studio.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
@@ -62,48 +60,22 @@
   const jobs = useJobs();
   const dataset = useDataset();
   const id = $derived(dataset.id);
+  // A -> B -> A is a new visit even if the first A request is still pending.
+  const scope = $derived({ id });
+  let owner = $state.raw<typeof scope | null>(null);
+  let mounted = true;
+  onDestroy(() => (mounted = false));
+  const isCurrent = (visit: typeof scope) => mounted && visit === scope;
 
   type Form = { -readonly [K in keyof ExportForm]: ExportForm[K] };
 
   const history = createQuery(() => datasetExportsQuery(api, id));
-  const sources = createQuery(() => librarySourcesQuery(api));
   const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
-  const preflightMembers = createQuery(() => ({
-    ...({ notifyOnChangeProps: "all" as const }),
-    queryKey: [...datasetKeys.membersAll(id), "preflight", { stage: "export", decision: "kept", cap: PREFLIGHT_MEMBER_CAP }] as const,
-    queryFn: async ({ signal }) => {
-      const items: DatasetMember[] = [];
-      let cursor: string | null = null;
-      let total = 0;
-      let hasMore = false;
-      while (items.length < PREFLIGHT_MEMBER_CAP) {
-        const page: DatasetMemberPage = await data(
-          api.client.GET("/api/v1/datasets/{dataset_id}/members", {
-            params: {
-              path: { dataset_id: id },
-              query: { stage: "export", decision: "kept", cursor, limit: MEMBER_PAGE_SIZE },
-            },
-            signal,
-          }),
-        );
-        total = page.total;
-        items.push(...page.items);
-        if (!page.next_cursor) {
-          hasMore = false;
-          break;
-        }
-        hasMore = true;
-        cursor = page.next_cursor;
-      }
-      const sliced = items.slice(0, PREFLIGHT_MEMBER_CAP);
-      return {
-        items: sliced,
-        total,
-        capped: total > PREFLIGHT_MEMBER_CAP || (hasMore && items.length >= PREFLIGHT_MEMBER_CAP),
-      };
-    },
-  }));
-  useExportEvents(() => id);
+  const preflightMembers = createQuery(() => exportPreflightQuery(api, id));
+  let inputRevision = $state(0);
+  useExportEvents(() => id, (captionsOnly) => {
+    if (!captionsOnly || form.captions) inputRevision += 1;
+  });
   useCaptionEvents(() => id);
 
   let form = $state<Form>(exportFormDefaults(""));
@@ -119,10 +91,25 @@
   let acting = $state(false);
   let currentId = $state<string | null>(null);
 
-  // 选项默认沿用上一次导出；历史读回来（或读失败）之后只初始化一次。
   $effect(() => {
-    if (initialized || history.isPending || dataset.loading) return;
-    const last = history.data?.[0]?.options ?? null;
+    owner = scope;
+    form = exportFormDefaults("");
+    initialized = false;
+    blacklistEdited = false;
+    plan = null;
+    planKey = null;
+    planError = null;
+    planning = false;
+    starting = false;
+    acting = false;
+    currentId = null;
+  });
+
+  // 选项默认沿用本数据集的上一次导出；只初始化一次。
+  $effect(() => {
+    if (owner !== scope || initialized || history.isPending || dataset.loading) return;
+    if (dataset.detail && dataset.detail.dataset_id !== id) return;
+    const last = history.data?.find((record) => record.dataset_id === id)?.options ?? null;
     untrack(() => {
       form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist) };
       initialized = true;
@@ -136,11 +123,15 @@
   });
 
   const request = $derived(exportRequest(form));
-  const requestKey = $derived(JSON.stringify(request));
   const issue = $derived(exportFormIssue(form));
-  const fresh = $derived(plan !== null && planKey === requestKey);
   const hint = $derived(folderHint(form, dataset.name));
-  const records = $derived(history.data ?? []);
+  const exportStage = $derived(dataset.funnel.find(({ stage }) => stage === "export"));
+  const previewKey = $derived(JSON.stringify([
+    request, inputRevision, exportStage?.input_digest, exportStage?.output, preflightMembers.data?.total,
+    form.captions ? captions.data?.etag : null, hint,
+  ]));
+  const fresh = $derived(plan !== null && planKey === previewKey);
+  const records = $derived((history.data ?? []).filter((record) => record.dataset_id === id));
   const current = $derived(
     records.find((record) => record.export_id === currentId) ?? records.find((record) => isActiveExport(record.status)) ?? null,
   );
@@ -148,7 +139,7 @@
   const pinned = $derived(current ?? resumable);
   const past = $derived(records.filter((record) => record.export_id !== pinned?.export_id));
   const exporting = $derived(records.some((record) => isActiveExport(record.status)));
-  const canPreview = $derived(initialized && issue === null && !planning && !starting);
+  const canPreview = $derived(owner === scope && initialized && issue === null && !planning && !starting);
   const canStart = $derived(
     canPreview && !acting && !exporting &&
       (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
@@ -178,64 +169,73 @@
 
   // 宿主的失败都报成 PlatformCapabilityError（取消选择是 null，不算失败）。
   async function pickTarget() {
+    const visit = scope;
     try {
       const path = await platform.selectDirectory("export_target");
-      if (path) form.target = path;
+      if (path && isCurrent(visit)) form.target = path;
     } catch {
-      toast.error(m.export_target_pick_failed());
+      if (isCurrent(visit)) toast.error(m.export_target_pick_failed());
     }
   }
 
   async function preview() {
     if (!canPreview) return;
+    const visit = scope;
     planning = true;
     planError = null;
-    const key = requestKey;
+    const key = previewKey;
     try {
-      plan = await previewExport(api, id, request);
+      const result = await previewExport(api, visit.id, request);
+      if (!isCurrent(visit)) return;
+      plan = result;
       planKey = key;
     } catch (error) {
+      if (!isCurrent(visit)) return;
       planError = apiErrorMessage(error);
       plan = null;
       planKey = null;
     } finally {
-      planning = false;
+      if (isCurrent(visit)) planning = false;
     }
   }
 
   async function start() {
     if (!canStart) return;
+    const visit = scope;
     starting = true;
     planError = null;
     try {
-      const record = await startExport(api, id, request);
+      const record = await startExport(api, visit.id, request);
       // 页面自己给反馈：成功时不再弹通用的任务完成提示。
       jobs.silence(record.job_id);
       upsertExport(client, record);
+      if (!isCurrent(visit)) return;
       currentId = record.export_id;
       plan = null;
       planKey = null;
       toast(m.export_started());
     } catch (error) {
+      if (!isCurrent(visit)) return;
       toast.error(m.export_start_failed({ reason: apiErrorMessage(error) }));
       // 导出开始时已重算；之前的预览不再代表当前状态。
       planKey = null;
     } finally {
-      starting = false;
+      if (isCurrent(visit)) starting = false;
     }
   }
 
   async function act(action: () => Promise<DatasetExport>, failure: (reason: string) => string) {
-    if (acting) return;
+    if (owner !== scope || acting) return;
+    const visit = scope;
     acting = true;
     try {
       const record = await action();
       upsertExport(client, record);
-      return record;
+      return isCurrent(visit) ? record : undefined;
     } catch (error) {
-      toast.error(failure(apiErrorMessage(error)));
+      if (isCurrent(visit)) toast.error(failure(apiErrorMessage(error)));
     } finally {
-      acting = false;
+      if (isCurrent(visit)) acting = false;
     }
   }
 
@@ -253,24 +253,18 @@
   }
 
   async function reveal(record: DatasetExport) {
+    const visit = scope;
     try {
       await platform.revealInFileManager(record.output_path);
     } catch {
-      toast.error(m.export_reveal_failed());
+      if (isCurrent(visit)) toast.error(m.export_reveal_failed());
     }
   }
 
   function reviewHrefFor(record: DatasetExport): string | null {
-    if (record.status !== "succeeded" || !sources.data?.length) return null;
-    const matches = sources.data.filter((source) => source.display_name === record.folder_name);
-    if (!matches.length) return null;
-    const best = matches.reduce((latest, candidate) => {
-      const latestScan = latest.last_scanned_at ?? -1;
-      const candidateScan = candidate.last_scanned_at ?? -1;
-      if (candidateScan !== latestScan) return candidateScan > latestScan ? candidate : latest;
-      return candidate.updated_at > latest.updated_at ? candidate : latest;
-    });
-    return `#${galleryStudioPath(best.source_id)}`;
+    const location = record.gallery_location;
+    if (record.status !== "succeeded" || !location?.source_id || !location.directory_id) return null;
+    return `#${galleryStudioPath(location.source_id, location.directory_id)}`;
   }
 
   const layouts = [
@@ -376,6 +370,7 @@
   </div>
 {/snippet}
 
+{#if owner === scope}
 <div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] overflow-hidden" data-testid="export">
   <form
     class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
@@ -483,3 +478,4 @@
     {/if}
   </div>
 </div>
+{/if}

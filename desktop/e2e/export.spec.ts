@@ -1,8 +1,10 @@
 import type { Page } from "@playwright/test";
 
+import { mockApi } from "./fixtures/api";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { FakeExports, fakeDesktopHost, hostCalls } from "./fixtures/exports";
+import { job, mockJobs, sseBody } from "./fixtures/jobs";
 import { expect, test } from "./fixtures/test";
 
 async function setup(page: Page, prepare?: (exports: FakeExports) => void, config?: Record<string, unknown>) {
@@ -132,6 +134,141 @@ test("浏览器模式：手填目录，没有选目录和在文件管理器中�
   expect(exports.records[0]?.status).toBe("succeeded");
   // 浏览器里打不开文件管理器，不显示这个按钮。
   await expect(current.getByTestId("export-reveal")).toHaveCount(0);
+});
+
+test("D02 同路由切换只用 B 的历史默认值，忽略 A 的迟到预览", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const a = datasets.add({ name: "角色 A", trigger_word: "alice", members: 2 });
+  const b = datasets.add({ name: "角色 B", trigger_word: "bob", members: 2 });
+  const first = new FakeExports(datasets, a);
+  const second = new FakeExports(datasets, b);
+  const last = second.add({ body: { target_path: "/output/b", trigger_word: "b_previous" }, status: "succeeded" });
+  await datasets.install(page);
+  await mockJobs(page, [job({ id: last.job_id, kind: "dataset.export", title: "B 导出", ref: { dataset_id: b } })]);
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/exports", (request) => ({
+    body: { items: new URL(request.url()).pathname.includes(`/${b}/`) ? [last] : [] },
+  }));
+  const pending = Promise.withResolvers<void>();
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/exports", async (request) => {
+    const body = request.postDataJSON();
+    if (new URL(request.url()).pathname.includes(`/${a}/`)) {
+      first.requests.push(body);
+      await pending.promise;
+      return { body: { dry_run: true, plan: first.plan(body), job: null } };
+    }
+    second.requests.push(body);
+    return { status: 202, body: { dry_run: false, plan: null, job: second.add({ body, status: "running" }) } };
+  });
+  await page.goto(`/#/datasets/${a}/export`);
+  await expect(page.getByTestId("export-trigger")).toHaveValue("alice");
+  await page.getByTestId("export-target").fill("/output/a-draft");
+  await page.getByTestId("export-trigger").fill("a_draft");
+  await page.getByTestId("export-preview").click();
+  await expect.poll(() => first.requests.length).toBe(1);
+
+  // Open B from the task drawer without unloading the export route.
+  await page.keyboard.press("Control+j");
+  await page.getByTestId("activity-drawer").getByTestId("job-open").click();
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${b}/export$`));
+  await expect(page.getByTestId("export-target")).toHaveValue("/output/b");
+  await expect(page.getByTestId("export-trigger")).toHaveValue("bob");
+  const received = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes(`/${a}/exports`));
+  pending.resolve();
+  await (await received).finished();
+  await expect(page.getByTestId("export-plan")).toHaveCount(0);
+  await page.getByTestId("export-start").click();
+  await expect(page.getByTestId("export-current")).toBeVisible();
+  expect(second.requests).toEqual([expect.objectContaining({ dry_run: false, target_path: "/output/b", trigger_word: "bob" })]);
+});
+
+test("D03 同名成品分别指向自己的目录，历史记录缺少定位时不跳", async ({ page }) => {
+  const { id } = await setup(page, (fake) => {
+    fake.add({ body: { target_path: "/one" }, status: "succeeded", gallery_location: { source_id: "source-1", directory_id: "root-1" } });
+    fake.add({ body: { target_path: "/two" }, status: "succeeded", gallery_location: { source_id: "source-2", directory_id: "root-2" } });
+    fake.add({ body: { target_path: "/parent" }, status: "succeeded", gallery_location: { source_id: "parent", directory_id: "actual-child" } });
+    fake.add({ body: { target_path: "/legacy" }, status: "succeeded" });
+  });
+  await page.goto(`/#/datasets/${id}/export`);
+  const links = page.getByTestId("export-review-copy");
+  await expect(links).toHaveCount(3);
+  expect(await links.evaluateAll((items) => items.map((item) => item.getAttribute("href")))).toEqual([
+    "#/library/parent/review?directory=actual-child",
+    "#/library/source-2/review?directory=root-2",
+    "#/library/source-1/review?directory=root-1",
+  ]);
+});
+
+test("D04 看过体检后，采集 X 排除和恢复都实际发送请求", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "成员缓存", trigger_word: "test", members: 2 });
+  await datasets.install(page);
+  await new FakeExports(datasets, id).install(page);
+  await page.goto(`/#/datasets/${id}/export`);
+  await expect(page.getByTestId("export-preflight")).toBeVisible();
+  await expect(page.getByTestId("export-preflight")).not.toHaveAttribute("data-status", "loading");
+  await page.evaluate((value) => { location.hash = `/datasets/${value}/collect`; }, id);
+  const image = page.getByTestId("virtual-grid").locator('[data-index="0"]');
+  await image.click();
+  await page.keyboard.press("x");
+  await expect(image.locator("[data-stamp]")).toHaveText("已排除");
+  await page.keyboard.press("x");
+  await expect.poll(() => datasets.decisions.map(({ decision }) => decision)).toEqual(["exclude", "clear"]);
+  await expect(image.locator("[data-stamp]")).toHaveCount(0);
+});
+
+test("D05 成员与标注变化后旧预览过期，仍可直接按当前成员导出", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "变化", trigger_word: "test", members: 2 });
+  const dataset = datasets.datasets.get(id)!;
+  const assetId = dataset.members[0]!.asset_id;
+  await datasets.install(page);
+  const fake = new FakeExports(datasets, id);
+  await fake.install(page);
+  const captions = new FakeCaptions(datasets);
+  captions.set(assetId, "test, before");
+  await captions.install(page);
+  const changes = [
+    { event: "captions.updated", id: "e-1", data: { dataset_id: id, batch_id: "edit", reason: "edit", changed: 1 } },
+    { event: "dataset.updated", id: "e-2", data: { dataset_id: id, reason: "roots" } },
+    { event: "dataset.updated", id: "e-3", data: { dataset_id: id, reason: "decisions" } },
+  ];
+  const gates = changes.map(() => Promise.withResolvers<void>());
+  let connections = 0;
+  await page.route((url) => url.pathname === "/api/v1/events", async (route) => {
+    const connection = connections++;
+    const event = changes[connection];
+    if (event) await gates[connection]!.promise;
+    await route.fulfill({ headers: { "Content-Type": "text/event-stream" }, body: sseBody(event ? [event] : []) });
+  });
+  await page.goto(`/#/datasets/${id}/export`);
+  await page.getByTestId("export-target").fill("/output");
+  const plan = page.getByTestId("export-plan");
+  const preview = page.getByTestId("export-preview");
+  await expect(page.getByTestId("export-preflight")).not.toHaveAttribute("data-status", "loading");
+  await preview.click();
+  await expect(plan.getByTestId("export-plan-stats")).toContainText("2 张图");
+  await expect(plan).not.toHaveAttribute("data-stale", "true");
+  const captionReload = page.waitForResponse((response) => response.url().endsWith(`/${id}/captions`));
+  captions.set(assetId, "test, after");
+  gates[0]!.resolve();
+  await (await captionReload).finished();
+  await expect(plan).toHaveAttribute("data-stale", "true");
+  await preview.click();
+  await expect(plan).not.toHaveAttribute("data-stale", "true");
+  datasets.attachFolder(id, "/input/new", 1);
+  gates[1]!.resolve();
+  await expect(page.locator('[data-stage="export"] [data-count]')).toHaveText("3");
+  await expect(plan).toHaveAttribute("data-stale", "true");
+  await preview.click();
+  await expect(plan.getByTestId("export-plan-stats")).toContainText("3 张图");
+  dataset.excluded.add(assetId);
+  gates[2]!.resolve();
+  await expect(page.locator('[data-stage="export"] [data-count]')).toHaveText("2");
+  await expect(plan).toHaveAttribute("data-stale", "true");
+  await page.getByTestId("export-start").click();
+  await expect(page.getByTestId("export-current")).toBeVisible();
+  expect(fake.requests.map(({ dry_run }) => dry_run)).toEqual([true, true, true, false]);
+  expect(fake.records[0]?.total_items).toBe(2);
 });
 
 test("导出前体检雷达：分辨率/CLIP 75-Token/脏标签一键加黑名单/推荐 repeats", async ({ page }) => {
