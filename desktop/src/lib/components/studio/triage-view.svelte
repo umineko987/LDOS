@@ -21,7 +21,7 @@
     item,
     position,
     total,
-    approved,
+    approved = false,
     triggerWord,
     categoryOf,
     src,
@@ -36,14 +36,14 @@
     /** 当前是结果里的第几张（从 0 开始）。 */
     position: number;
     total: number;
-    approved: boolean;
+    approved?: boolean;
     triggerWord: string;
     categoryOf: CategoryLookup | undefined;
     src: string;
     saving: boolean;
     addInput?: HTMLInputElement | null;
     onedit: (tags: string[]) => Promise<boolean> | void;
-    onapprove: () => void;
+    onapprove?: () => void;
     ontrash?: () => void;
     onstep: (delta: number) => void;
   } = $props();
@@ -156,9 +156,11 @@
           <Trash2Icon data-icon="inline-start" />{m.studio_gallery_trash()} <Kbd>Del</Kbd>
         </Button>
       {/if}
-      <Button variant="primary" size="sm" disabled={saving} onclick={onapprove} data-testid="studio-triage-approve">
-        <CheckIcon data-icon="inline-start" />{ontrash ? m.studio_gallery_keep_next() : m.studio_triage_approve()} <Kbd>Enter</Kbd>
-      </Button>
+      {#if onapprove}
+        <Button variant="primary" size="sm" disabled={saving} onclick={onapprove} data-testid="studio-triage-approve">
+          <CheckIcon data-icon="inline-start" />{ontrash ? m.studio_gallery_keep_next() : m.studio_triage_approve()} <Kbd>Enter</Kbd>
+        </Button>
+      {/if}
     </div>
   </div>
 </div>

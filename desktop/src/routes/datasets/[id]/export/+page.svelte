@@ -64,7 +64,7 @@
 
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
-  // 黑名单默认跟着标签工作室（数据集 config）走，用户在这里改过以后就不再跟。
+  // 黑名单默认同步打标阶段「标签工作室」（dataset.config.tag_blacklist），用户在这里改过以后仅作用于本次导出。
   const studioBlacklist = $derived(storedBlacklist(dataset.detail?.config));
   let blacklistEdited = $state(false);
   let plan = $state.raw<ExportPlan | null>(null);
@@ -311,6 +311,7 @@
           placeholder={m.export_blacklist_placeholder()}
           data-testid="export-blacklist"
         />
+        <span class="text-2xs text-fg3" data-testid="export-blacklist-hint">{m.export_blacklist_sync_hint()}</span>
       </label>
     {/if}
   </div>

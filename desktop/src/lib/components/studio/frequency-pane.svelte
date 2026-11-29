@@ -133,6 +133,9 @@
 
   <section class="flex flex-none flex-col gap-1.5 border-t border-line px-3 py-2.5" data-testid="studio-blacklist">
     <h3 class="px-2 text-2xs font-medium text-fg3">{gallery ? m.studio_gallery_blacklist() : m.studio_blacklist()}</h3>
+    {#if !gallery}
+      <p class="px-2 text-2xs text-fg3" data-testid="studio-blacklist-sync">{m.studio_blacklist_sync()}</p>
+    {/if}
     {#if blacklist.length}
       <ul class="flex flex-wrap gap-1 px-1">
         {#each blacklist as tag (tag)}

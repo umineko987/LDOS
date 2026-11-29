@@ -1,6 +1,6 @@
 // 标签工作室的纯逻辑：caption 索引和过滤、批量操作的表单、黑名单、校对游标、栏宽。
 
-import { dedupe, parseTagInput, type CaptionOp, type CaptionOpKind } from "./captions.ts";
+import { categoryIndex, dedupe, isTagCategory, parseTagInput, type CaptionOp, type CaptionOpKind, type CategoryLookup } from "./captions.ts";
 import { matchQuery, queryTags, type ParsedQuery, type QueryContext } from "./tag-query.ts";
 
 // ---- caption 索引和过滤 ----
@@ -144,4 +144,14 @@ export interface PaneLimits {
 
 export function clampPane(width: number, { min, max }: PaneLimits): number {
   return Math.round(Math.min(max, Math.max(min, width)));
+}
+
+// ---- 打标词表类别继承 ----
+
+/** 从打标候选模型词表生成 6 色类别查表；没有任何有效标签词表时返回 undefined（优雅降级）。 */
+export function candidateCategoryLookup(
+  models: readonly { readonly tags: readonly (readonly [string, string])[] }[] | undefined,
+): CategoryLookup | undefined {
+  if (!models?.some((model) => model.tags.some(([, category]) => isTagCategory(category)))) return undefined;
+  return categoryIndex(models.map((model) => model.tags));
 }

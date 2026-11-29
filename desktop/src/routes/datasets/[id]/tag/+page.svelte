@@ -31,6 +31,7 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
+  import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -38,6 +39,7 @@
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { categoryIndex, type CaptionMode } from "#lib/domain/captions.ts";
+  import { candidateCategoryLookup } from "#lib/domain/studio.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -93,6 +95,7 @@
   let chosenCategories = $state.raw<readonly string[] | null>(null);
   let format = $state.raw<TagFormat>(DEFAULT_TAG_FORMAT);
   let mode = $state<CaptionMode>("merge");
+  let view = $state<"tagger" | "studio">("tagger");
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
@@ -103,6 +106,7 @@
     const models = taggerModels.data;
     if (initializedFor === id || !models || batches.isPending) return;
     initializedFor = id;
+    view = "tagger";
     const known = new Set(models.map((model) => model.key));
     const latest = latestTagBatch(batches.data);
     const saved = latest ? savedTagSettings(latest.params) : null;
@@ -120,9 +124,13 @@
     format = DEFAULT_TAG_FORMAT;
   });
 
+  const installedKeys = $derived((taggerModels.data ?? []).filter((model) => model.installed).map((model) => model.key));
+  const selectedInstalled = $derived(selected.filter((key) => installedKeys.includes(key)));
+  const candidateModels = $derived(view === "studio" ? (selectedInstalled.length > 0 ? selectedInstalled : installedKeys) : selected);
+  const candidatesEnabled = $derived(view === "studio" ? candidateModels.length > 0 : ready && selected.length > 0);
   const candidates = createQuery(() => ({
-    ...candidatesQuery(api, id, selected),
-    enabled: ready && selected.length > 0,
+    ...candidatesQuery(api, id, candidateModels),
+    enabled: candidatesEnabled,
   }));
 
   const index = $derived(candidates.data ? indexCandidates(candidates.data.candidates) : null);
@@ -132,6 +140,7 @@
   const stats = $derived(candidates.data?.candidates.stats);
   const floor = $derived(index?.floor ?? 0.01);
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
+  const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
   const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
@@ -236,7 +245,7 @@
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
 
-  const canWrite = () => request !== null && plan !== null && !writeOpen;
+  const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
   const group = m.keys_group_tag;
   useBindings("page", () => [
     {
@@ -255,11 +264,15 @@
       label: m.tag_key_run,
       group,
       palette: true,
-      when: () => ready && selected.length > 0 && !tagging,
+      when: () => view === "tagger" && ready && selected.length > 0 && !tagging,
       run: () => void runTagger(),
     },
   ]);
 
+  const viewOptions = $derived([
+    { value: "tagger" as const, label: m.tag_view_tagger() },
+    { value: "studio" as const, label: m.tag_view_studio() },
+  ]);
   const modes = [
     { value: "merge" as const, label: m.tag_mode_merge() },
     { value: "overwrite" as const, label: m.tag_mode_overwrite() },
@@ -273,8 +286,31 @@
   <h3 class="text-2xs font-medium tracking-wide text-fg3 uppercase">{title}</h3>
 {/snippet}
 
-<div class="flex min-h-0 flex-1 overflow-hidden" data-testid="tag-page">
-  <aside class="flex min-h-0 w-[304px] flex-none flex-col overflow-hidden border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
+<div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
+  <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-bg1/40 px-7 py-2" data-testid="tag-subbar">
+    <Segmented
+      options={viewOptions}
+      value={view}
+      onchange={(next) => (view = next)}
+      label={m.tag_view_label()}
+      size="sm"
+      data-testid="tag-view-mode"
+    />
+    {#if view === "studio"}
+      {#if dataset.triggerWord}
+        <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
+          {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
+        </span>
+      {/if}
+      <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
+        {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+      </Button>
+    {/if}
+  </div>
+
+  {#if view === "tagger"}
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside class="flex min-h-0 w-[304px] flex-none flex-col overflow-hidden border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
     <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
       <section class="flex flex-col gap-2">
         {@render section(m.tag_models())}
@@ -387,6 +423,9 @@
         <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
       </p>
       {#if latestTagBatch(batches.data)}
+        <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
+          {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
+        </Button>
         <Button variant="outline" href={resolve("/datasets/[id]/export", { id })}>
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
@@ -544,7 +583,20 @@
         <p class="text-xs text-danger" role="alert">{apiErrorMessage(captions.error)}</p>
       {/if}
     {/if}
-  </div>
+      </div>
+    </div>
+  {:else}
+    {#key id}
+      <DatasetStudio
+        datasetId={id}
+        triggerWord={dataset.triggerWord}
+        datasetConfig={dataset.detail?.config}
+        {captions}
+        {batches}
+        categoryOf={studioCategoryOf}
+      />
+    {/key}
+  {/if}
 </div>
 
 <WriteDialog bind:open={writeOpen} {request} {nameOf} preview={previewWrite} apply={applyWrite} />

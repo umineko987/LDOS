@@ -41,7 +41,7 @@ export function useCaptionFeedback(
   async function undo(batchId: string, { lockHeld = false } = {}): Promise<boolean> {
     if (pendingUndo.has(batchId)) return false;
     if (!lockHeld && options.runUndo) return (await options.runUndo(() => undoBatch(batchId, true))) ?? false;
-    return undoBatch(batchId, !lockHeld);
+    return undoBatch(batchId, true);
   }
 
   async function undoBatch(batchId: string, offerRetry: boolean): Promise<boolean> {

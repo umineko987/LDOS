@@ -4,6 +4,7 @@ import {
   blacklistOf,
   storedBlacklist,
   BLACKLIST_KEY,
+  candidateCategoryLookup,
   clampPane,
   draftOp,
   EMPTY_DRAFT,
@@ -114,5 +115,34 @@ describe("triageCursor / clampPane", () => {
     expect(clampPane(100.4, { min: 200, max: 400 })).toBe(200);
     expect(clampPane(512, { min: 200, max: 400 })).toBe(400);
     expect(clampPane(300.6, { min: 200, max: 400 })).toBe(301);
+  });
+});
+
+describe("candidateCategoryLookup", () => {
+  it("从候选词表构建 6 色类别查表，空词表时优雅降级为 undefined", () => {
+    expect(candidateCategoryLookup(undefined)).toBeUndefined();
+    expect(candidateCategoryLookup([])).toBeUndefined();
+    expect(candidateCategoryLookup([{ tags: [] }, { tags: [["foo", "unknown"]] }])).toBeUndefined();
+
+    const lookup = candidateCategoryLookup([
+      {
+        tags: [
+          ["hatsune_miku", "character"],
+          ["touhou", "copyright"],
+          ["ask_(askzy)", "artist"],
+          ["1girl", "general"],
+          ["highres", "meta"],
+          ["sensitive", "rating"],
+        ],
+      },
+    ]);
+    expect(lookup).toBeDefined();
+    expect(lookup?.("hatsune miku")).toBe("character");
+    expect(lookup?.("touhou")).toBe("copyright");
+    expect(lookup?.("ask (askzy)")).toBe("artist");
+    expect(lookup?.("1girl")).toBe("general");
+    expect(lookup?.("highres")).toBe("meta");
+    expect(lookup?.("sensitive")).toBe("rating");
+    expect(lookup?.("unseen_tag")).toBeUndefined();
   });
 });

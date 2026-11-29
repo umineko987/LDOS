@@ -24,7 +24,7 @@
     summary,
     scope,
     categoryOf,
-    approved,
+    approved = 0,
     batches,
     quickAdd = true,
     locked = false,
@@ -39,7 +39,7 @@
     scope: "selection" | "results" | "current";
     categoryOf: CategoryLookup | undefined;
     /** 选中的图里已校对的张数。 */
-    approved: number;
+    approved?: number;
     batches: readonly CaptionBatchSummary[] | undefined;
     /** 顶上的加标签输入框（逐张校对时由校对视图自己的输入框代替）。 */
     quickAdd?: boolean;
@@ -47,7 +47,7 @@
     historyLabel?: string;
     addInput?: HTMLInputElement | null;
     onop: (draft: Partial<OpDraft>) => void;
-    onapprove: (approve: boolean) => void;
+    onapprove?: (approve: boolean) => void;
     onundo: (batchId: string) => Promise<unknown>;
   } = $props();
 
@@ -109,9 +109,11 @@
               ? m.studio_inspector_results({ count: summary.total })
               : m.studio_inspector_current()}
         </h3>
-        <span class="rounded-full border border-line2 bg-bg2 px-2 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
-          {m.studio_inspector_approved({ count: approved, total: summary.total })}
-        </span>
+        {#if onapprove}
+          <span class="rounded-full border border-line2 bg-bg2 px-2 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
+            {m.studio_inspector_approved({ count: approved, total: summary.total })}
+          </span>
+        {/if}
       </div>
       {#if quickAdd}
         <form onsubmit={submit} class="flex items-center gap-2">
@@ -157,14 +159,16 @@
       <div class="flex flex-wrap gap-1.5">
         <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "replace" })}>{m.studio_op_replace()}…</Button>
         <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "merge" })}>{m.studio_op_merge()}…</Button>
-        {#if approved < summary.total}
-          <Button variant="outline" size="sm" disabled={locked} onclick={() => onapprove(true)} data-testid="studio-approve">
-            {m.studio_approve()} <Kbd>A</Kbd>
-          </Button>
-        {:else}
-          <Button variant="ghost" size="sm" disabled={locked} onclick={() => onapprove(false)} data-testid="studio-unapprove">
-            {m.studio_unapprove()}
-          </Button>
+        {#if onapprove}
+          {#if approved < summary.total}
+            <Button variant="outline" size="sm" disabled={locked} onclick={() => onapprove(true)} data-testid="studio-approve">
+              {m.studio_approve()} <Kbd>A</Kbd>
+            </Button>
+          {:else}
+            <Button variant="ghost" size="sm" disabled={locked} onclick={() => onapprove(false)} data-testid="studio-unapprove">
+              {m.studio_unapprove()}
+            </Button>
+          {/if}
         {/if}
       </div>
     {/if}
