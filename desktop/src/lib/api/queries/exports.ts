@@ -15,11 +15,7 @@ import { invalidateLibrary, libraryKeys } from "./library.ts";
 
 type Schemas = components["schemas"];
 
-// Runtime field from the native dataset export response. The OpenAPI snapshot
-// does not yet describe it; older servers/exports can omit it.
-export type DatasetExport = Schemas["DatasetExportJobResponse"] & {
-  readonly gallery_location?: { readonly source_id: string; readonly directory_id: string } | null;
-};
+export type DatasetExport = Schemas["DatasetExportJobResponse"];
 export type ExportStatus = DatasetExport["status"];
 export type ExportPlan = Schemas["DatasetExportPlanResponse"];
 export type ExportPlanItem = Schemas["DatasetExportPlanItemResponse"];

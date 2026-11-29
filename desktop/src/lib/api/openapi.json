@@ -101,6 +101,29 @@
         "title": "AtlasCluster",
         "type": "object"
       },
+      "AtlasDecisionResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DatasetDecisionResponse"
+          },
+          {
+            "properties": {
+              "updated_asset_ids": {
+                "description": "Asset IDs whose decisions were actually changed by the remove or restore.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "updated_asset_ids"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "AtlasDecisionResponse"
+      },
       "AtlasDelta": {
         "description": "当前打标输入相对结果的变化；added/changed 任一大于 0 即 stale。",
         "properties": {
@@ -192,6 +215,10 @@
           "asset_id": {
             "title": "Asset Id",
             "type": "string"
+          },
+          "caption_writable": {
+            "description": "Whether the asset is eligible as input to the export stage; this does not guarantee that a caption can be written.",
+            "type": "boolean"
           },
           "cluster": {
             "title": "Cluster",
@@ -2495,9 +2522,11 @@
             ]
           },
           "queued_count": {
+            "description": "Number of units already enumerated at submission time; excludes units discovered later by expanding crawl addresses.",
             "type": "integer"
           },
           "queued_sources": {
+            "description": "Number of crawl addresses queued by this submission.",
             "type": "integer"
           },
           "reused_count": {
@@ -4873,6 +4902,24 @@
           "folder_name": {
             "title": "Folder Name",
             "type": "string"
+          },
+          "gallery_location": {
+            "properties": {
+              "directory_id": {
+                "type": "string"
+              },
+              "source_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source_id",
+              "directory_id"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "gallery_warning": {
             "description": "Gallery registration or indexing warning after a successful file export.",
@@ -9636,6 +9683,78 @@
         "title": "GalleryImportRequest",
         "type": "object"
       },
+      "GalleryPurgeAllTrashErrorResponse": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "details": {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "failed_operation_id": {
+                        "description": "ID of the first trash operation group that failed.",
+                        "type": "string"
+                      },
+                      "purged_items": {
+                        "description": "Number of items in successfully purged groups.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "purged_operations": {
+                        "description": "Number of trash operation groups successfully purged.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "unattempted_operations": {
+                        "description": "Number of groups not attempted after the failure; excludes the failed group.",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "purged_operations",
+                      "purged_items",
+                      "failed_operation_id",
+                      "unattempted_operations"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "not": {
+                      "required": [
+                        "failed_operation_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "const": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "GalleryPurgeAllTrashResponse": {
         "properties": {
           "purged_items": {
@@ -10641,6 +10760,11 @@
               }
             ],
             "title": "Credentials Redacted"
+          },
+          "legacy_selection_required": {
+            "const": true,
+            "description": "Present when a legacy proxy is configured but no shared proxy has been selected.",
+            "type": "boolean"
           },
           "proxy_url": {
             "anyOf": [
@@ -16240,6 +16364,11 @@
             "title": "Credentials Redacted",
             "type": "boolean"
           },
+          "legacy_selection_required": {
+            "const": true,
+            "description": "Present when a legacy proxy is configured but no shared proxy has been selected.",
+            "type": "boolean"
+          },
           "proxy_url": {
             "anyOf": [
               {
@@ -19438,7 +19567,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                  "$ref": "#/components/schemas/AtlasDecisionResponse"
                 }
               }
             },
@@ -19487,7 +19616,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                  "$ref": "#/components/schemas/AtlasDecisionResponse"
                 }
               }
             },
@@ -23888,12 +24017,19 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "changed_asset_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "updated": {
                       "type": "integer"
                     }
                   },
                   "required": [
-                    "updated"
+                    "updated",
+                    "changed_asset_ids"
                   ],
                   "type": "object"
                 }
@@ -24174,11 +24310,28 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GalleryPurgeAllTrashErrorResponse"
                 }
               }
             },
             "description": "Validation Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GalleryPurgeAllTrashErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Purge failed. A group failure includes progress; other failures use the ordinary error envelope."
           }
         },
         "summary": "Purge All Trash"
@@ -25864,6 +26017,19 @@
     "/api/v1/tagger/cancel": {
       "post": {
         "operationId": "cancel_api_v1_tagger_cancel_post",
+        "parameters": [
+          {
+            "description": "Cancel only this job. Omit to cancel globally. Supply at most one value.",
+            "in": "query",
+            "name": "job_id",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -25876,6 +26042,45 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "validation_error",
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "null"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "details",
+                        "request_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid query parameters"
           }
         },
         "summary": "Cancel"

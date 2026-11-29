@@ -2580,6 +2580,11 @@ export interface components {
             /** Y */
             y: number;
         };
+        /** AtlasDecisionResponse */
+        AtlasDecisionResponse: components["schemas"]["DatasetDecisionResponse"] & {
+            /** @description Asset IDs whose decisions were actually changed by the remove or restore. */
+            updated_asset_ids: string[];
+        };
         /**
          * AtlasDelta
          * @description 当前打标输入相对结果的变化；added/changed 任一大于 0 即 stale。
@@ -2616,6 +2621,8 @@ export interface components {
         AtlasItem: {
             /** Asset Id */
             asset_id: string;
+            /** @description Whether the asset is eligible as input to the export stage; this does not guarantee that a caption can be written. */
+            caption_writable?: boolean;
             /** Cluster */
             cluster: number;
             /** Name */
@@ -3355,7 +3362,9 @@ export interface components {
         /** CollectSubmitResponse */
         CollectSubmitResponse: {
             batch_id: string | null;
+            /** @description Number of units already enumerated at submission time; excludes units discovered later by expanding crawl addresses. */
             queued_count: number;
+            /** @description Number of crawl addresses queued by this submission. */
             queued_sources: number;
             reused_count: number;
             skipped_count: number;
@@ -3943,6 +3952,10 @@ export interface components {
             finished_at: number | null;
             /** Folder Name */
             folder_name: string;
+            gallery_location?: {
+                directory_id: string;
+                source_id: string;
+            } | null;
             /** @description Gallery registration or indexing warning after a successful file export. */
             gallery_warning?: string | null;
             /** Image Bytes */
@@ -5512,6 +5525,26 @@ export interface components {
             /** Root Path */
             root_path: string;
         };
+        GalleryPurgeAllTrashErrorResponse: {
+            error: {
+                code: string;
+                details: {
+                    /** @description ID of the first trash operation group that failed. */
+                    failed_operation_id: string;
+                    /** @description Number of items in successfully purged groups. */
+                    purged_items: number;
+                    /** @description Number of trash operation groups successfully purged. */
+                    purged_operations: number;
+                    /** @description Number of groups not attempted after the failure; excludes the failed group. */
+                    unattempted_operations: number;
+                } | {
+                    [key: string]: unknown;
+                };
+                message: string;
+                /** @constant */
+                retryable: false;
+            };
+        };
         /** GalleryPurgeAllTrashResponse */
         GalleryPurgeAllTrashResponse: {
             /** Purged Items */
@@ -5837,6 +5870,11 @@ export interface components {
             config_proxy_url?: string | null;
             /** Credentials Redacted */
             credentials_redacted?: boolean | null;
+            /**
+             * @description Present when a legacy proxy is configured but no shared proxy has been selected.
+             * @constant
+             */
+            legacy_selection_required?: true;
             /** Proxy Url */
             proxy_url?: string | null;
             /** Restart Pending */
@@ -7435,6 +7473,11 @@ export interface components {
             browser_running: boolean;
             /** Credentials Redacted */
             credentials_redacted: boolean;
+            /**
+             * @description Present when a legacy proxy is configured but no shared proxy has been selected.
+             * @constant
+             */
+            legacy_selection_required?: true;
             /** Proxy Url */
             proxy_url?: string | null;
             /** Restart Pending */
@@ -9138,7 +9181,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DatasetDecisionResponse"];
+                    "application/json": components["schemas"]["AtlasDecisionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9173,7 +9216,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DatasetDecisionResponse"];
+                    "application/json": components["schemas"]["AtlasDecisionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11809,6 +11852,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        changed_asset_ids: string[];
                         updated: number;
                     };
                 };
@@ -12019,7 +12063,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["GalleryPurgeAllTrashErrorResponse"];
+                };
+            };
+            /** @description Purge failed. A group failure includes progress; other failures use the ordinary error envelope. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryPurgeAllTrashErrorResponse"] | components["schemas"]["WorkbenchErrorResponse"];
                 };
             };
         };
@@ -13032,7 +13085,10 @@ export interface operations {
     };
     cancel_api_v1_tagger_cancel_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cancel only this job. Omit to cancel globally. Supply at most one value. */
+                job_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13047,6 +13103,23 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Invalid query parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            /** @constant */
+                            code: "validation_error";
+                            details: null;
+                            message: string;
+                            request_id: string;
+                        };
                     };
                 };
             };

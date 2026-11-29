@@ -89,7 +89,7 @@ export async function saveGalleryKept(api: Api, client: QueryClient, sourceId: s
   const queryKey = galleryStudioKeys.kept(sourceId);
   const result = await data(api.client.PUT("/api/v1/gallery/sources/{source_id}/kept", {
     params: sourcePath(sourceId), body: { asset_ids: [...assetIds], kept },
-  })) as { updated: number; changed_asset_ids: string[] };
+  }));
   await client.cancelQueries({ queryKey });
   client.setQueryData<ReadonlySet<string>>(queryKey, (current) => {
     if (!current) return current;

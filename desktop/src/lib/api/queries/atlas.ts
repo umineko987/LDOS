@@ -11,11 +11,9 @@ import { data, type Api } from "../client.ts";
 import { isApiError } from "../errors.ts";
 
 type Schemas = components["schemas"];
-export type AtlasResponse = Schemas["AtlasResponse"] & { items?: AtlasItem[] };
-type AtlasItem = Schemas["AtlasItem"] & { caption_writable?: boolean };
+export type AtlasResponse = Schemas["AtlasResponse"];
 export type AtlasStateResponse = Schemas["AtlasStateResponse"];
 export type AtlasRunRequest = Schemas["AtlasRunRequest"];
-type AtlasDecisionResponse = Schemas["DatasetDecisionResponse"] & { updated_asset_ids?: string[] };
 
 export interface AtlasDecisionResult {
   readonly updated: number;
@@ -108,7 +106,7 @@ async function decideInBatches(
   let processed = 0;
   for (const batch of chunk(ids, ATLAS_ASSET_BATCH)) {
     try {
-      const result: AtlasDecisionResponse = await data(
+      const result = await data(
         api.client.POST(path, { params: { path: { dataset_id: datasetId } }, body: { asset_ids: batch } }),
       );
       updated += result.updated;

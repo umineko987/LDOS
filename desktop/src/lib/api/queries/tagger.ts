@@ -120,7 +120,7 @@ export function runTagStage(api: Api, datasetId: string, body: TagStageRunReques
 
 export async function cancelTagger(api: Api, jobId: string): Promise<void> {
   await data(api.client.POST("/api/v1/tagger/cancel", {
-    querySerializer: () => new URLSearchParams({ job_id: jobId }).toString(),
+    params: { query: { job_id: jobId } },
   }));
 }
 
