@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { mockApi } from "./fixtures/api";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
+import { job, mockJobs } from "./fixtures/jobs";
 import { FakeTagger, WD_MODEL } from "./fixtures/tagger";
 import { expect, test } from "./fixtures/test";
 
@@ -104,6 +105,25 @@ test("确认框说明预览不冻结，反馈以实际写入数为准", async ({
     { dry_run: true },
     { dry_run: false },
   ]);
+});
+
+test("阶段停止请求只带本页显示的推理任务 ID", async ({ page }) => {
+  const shown = job({ id: "tagger:shown", kind: "tagger.tag", ref: { dataset_id: "ds1" }, current: 2, total: 12 });
+  await mockJobs(page, [
+    job({ id: "tagger:prepare", kind: "tagger.prepare", ref: { dataset_id: "ds1" }, current: 7, total: 10 }),
+    job({ id: "tagger:other", kind: "tagger.tag", ref: { dataset_id: "ds2" }, current: 3, total: 8 }),
+    shown,
+  ]);
+  const stopped: (string | null)[] = [];
+  await mockApi(page, "post", "/api/v1/tagger/cancel", (request) => {
+    stopped.push(new URL(request.url()).searchParams.get("job_id"));
+    return { body: { phase: "failed" } };
+  });
+  await page.goto("/#/datasets/ds1/tag");
+  const scores = page.getByTestId("tag-scores");
+  await expect(scores).toContainText("正在打标 2 / 12");
+  await scores.getByRole("button", { name: "停止" }).click();
+  await expect.poll(() => stopped).toEqual([shown.id]);
 });
 
 test("待打标的图先开始打标；写入方式和类别影响预览", async ({ page }) => {

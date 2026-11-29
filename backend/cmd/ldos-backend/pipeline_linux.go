@@ -125,10 +125,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 				return valueString(row["job_id"]), nil
 			},
 			Cancel: func(ctx context.Context, id string) error {
-				if p.models.CurrentJobID() != id {
-					return nil
-				}
-				_, err := p.models.Cancel(ctx)
+				_, err := p.models.CancelJob(ctx, id)
 				return pipelinePeerError(err)
 			},
 			CacheGeneration: p.models.CacheGeneration, CurrentJobID: p.models.CurrentJobID,

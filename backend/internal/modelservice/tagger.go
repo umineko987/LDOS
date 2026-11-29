@@ -150,13 +150,13 @@ func (s *Service) finishTag(ctx context.Context, op *operation, e error, tail, s
 		}
 		message = redaction.Text(message, 500, secret)
 	}
-	if ctx.Err() != nil {
-		phase, status, message = "failed", "cancelled", "已取消"
-	}
 	if inference {
 		s.generation.Add(1)
 	}
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		phase, status, message = "failed", "cancelled", "已取消"
+	}
 	s.state.Phase, s.state.Message = phase, message
 	s.tag = nil
 	result := clone(s.state.LastResult)
@@ -166,13 +166,28 @@ func (s *Service) finishTag(ctx context.Context, op *operation, e error, tail, s
 		_ = finished(context.WithoutCancel(ctx), Record{"status": status, "message": message, "last_result": result})
 	}
 }
+
+// Cancel preserves the global stop action for both inference and model preparation.
 func (s *Service) Cancel(ctx context.Context) (Record, error) {
+	return s.cancelTag(ctx, nil)
+}
+
+// CancelJob is a no-op once the requested job has left the shared tagger slot.
+func (s *Service) CancelJob(ctx context.Context, id string) (Record, error) {
+	return s.cancelTag(ctx, &id)
+}
+
+func (s *Service) cancelTag(ctx context.Context, id *string) (Record, error) {
 	s.mu.Lock()
 	op := s.tag
-	if op == nil {
+	if op == nil || id != nil && op.job != *id {
 		phase := s.state.Phase
 		s.mu.Unlock()
-		return Record{"phase": phase, "message": "没有运行中的任务"}, nil
+		message := "没有运行中的任务"
+		if id != nil {
+			message = "指定任务已不在运行"
+		}
+		return Record{"phase": phase, "message": message}, nil
 	}
 	op.cancel()
 	s.mu.Unlock()

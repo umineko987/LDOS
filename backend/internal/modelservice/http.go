@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"unicode/utf8"
 )
 
@@ -56,7 +57,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 		}
 		respond(w, 200, s.ModelCatalog(), nil)
 	})
-	mux.HandleFunc("POST /api/v1/tagger/cancel", func(w http.ResponseWriter, r *http.Request) { v, e := s.Cancel(r.Context()); respond(w, 200, v, e) })
+	mux.HandleFunc("POST /api/v1/tagger/cancel", func(w http.ResponseWriter, r *http.Request) {
+		query, e := url.ParseQuery(r.URL.RawQuery)
+		ids, scoped := query["job_id"]
+		if e != nil || scoped && !validIDs(ids, 1, 128) {
+			respond(w, 422, nil, validation())
+			return
+		}
+		var v Record
+		if scoped {
+			v, e = s.CancelJob(r.Context(), ids[0])
+		} else {
+			v, e = s.Cancel(r.Context())
+		}
+		respond(w, 200, v, e)
+	})
 }
 func validation() error { return failure(422, "validation_error", "请求参数校验失败") }
 func validIDs(values []string, maxCount, maxLength int) bool {

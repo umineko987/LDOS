@@ -215,11 +215,8 @@
 
   let runJobId = $state<string | null>(null);
   let starting = $state(false);
-  const tagJob = $derived(
-    (runJobId ? jobs.get(runJobId) : undefined) ??
-      jobs.active.find((job) => job.kind === "tagger.tag" && job.ref.dataset_id === id),
-  );
-  const tagging = $derived(tagJob !== undefined && isActiveJob(tagJob));
+  const tagJob = $derived(jobs.active.find((job) => job.kind === "tagger.tag" && job.ref.dataset_id === id));
+  const tagging = $derived(tagJob !== undefined);
   const progress = $derived(tagJob ? jobProgress(tagJob) : null);
   const tagRuns = createQuery(() => datasetStageRunsQuery(api, id, "tag"));
   const interrupted = $derived(lastRunInterrupted(tagRuns.data));
@@ -244,9 +241,9 @@
     }
   }
 
-  async function cancelRun() {
+  async function cancelRun(jobId: string) {
     try {
-      await cancelTagger(api);
+      await cancelTagger(api, jobId);
     } catch (error) {
       toast.error(m.tag_cancel_failed({ reason: apiErrorMessage(error) }));
     }
@@ -501,7 +498,8 @@
       <p class="text-sm text-fg2" data-testid="tag-no-model">{m.tag_pick_model()}</p>
     {:else if ready}
       <section class="flex items-center gap-3 rounded-lg border border-line bg-bg1 px-4 py-2.5" data-testid="tag-scores">
-        {#if tagging && tagJob}
+        {#if tagJob}
+          {@const jobId = tagJob.id}
           <LoaderCircleIcon class="size-3.5 flex-none animate-spin text-fg3" />
           <div class="flex min-w-0 flex-1 flex-col gap-1.5">
             <span class="text-xs text-fg2">
@@ -509,7 +507,9 @@
             </span>
             <Progress value={(progress ?? 0) * 100} max={100} />
           </div>
-          <Button variant="ghost" size="sm" onclick={cancelRun}>{m.tag_cancel()}</Button>
+          {#key jobId}
+            <Button variant="ghost" size="sm" onclick={() => void cancelRun(jobId)}>{m.tag_cancel()}</Button>
+          {/key}
         {:else}
           <span class="min-w-0 flex-1 text-xs text-fg2">
             {#if candidates.isError}

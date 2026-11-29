@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +212,17 @@ func TestNativeInstallMirrorTokenLeaseAndGated(t *testing.T) {
 		t.Fatal("token leaked")
 	}
 }
+func requestTaggerCancel(t *testing.T, s *Service, query string, want int) {
+	t.Helper()
+	mux := http.NewServeMux()
+	s.Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/tagger/cancel"+query, nil))
+	if w.Code != want {
+		t.Fatalf("cancel%s: status %d, want %d: %s", query, w.Code, want, w.Body)
+	}
+}
+
 func TestDownloadCancellationAndAtomicPublish(t *testing.T) {
 	s := testService(t)
 	started := make(chan struct{})
@@ -222,11 +234,19 @@ func TestDownloadCancellationAndAtomicPublish(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
+	defer s.Stop()
 	_, e := s.Prepare(context.Background(), []string{"wd-vit-v3"}, false, downloads.Overrides{HFMirror: downloads.String(server.URL)})
 	must(t, e)
 	<-started
-	_, e = s.Cancel(context.Background())
-	must(t, e)
+	prepareID := s.CurrentJobID()
+	requestTaggerCancel(t, s, "?job_id=tagger%3Aprevious", 200)
+	for _, query := range []string{"?job_id=", "?job_id=%FF", "?job_id=first&job_id=second"} {
+		requestTaggerCancel(t, s, query, 422)
+	}
+	if prepareID == "" || s.CurrentJobID() != prepareID || s.deps.Jobs.Get(prepareID).Status.Terminal() || s.State().Phase != "preparing" {
+		t.Fatalf("scoped cancellation interrupted prepare: %v", s.State())
+	}
+	requestTaggerCancel(t, s, "", 200)
 	if s.State().Message != "已取消" || installed(s.deps.Settings.Tagger.ModelDir, s.specs[0]) {
 		t.Fatal(s.State())
 	}
@@ -277,8 +297,12 @@ func TestTagLifecycleAndCancellation(t *testing.T) {
 			result, e := s.Tag(context.Background(), TagRequest{Models: []string{spec.Key}, Inputs: []string{"/fixture/one.png", "/fixture/two.png"}, OnFinished: func(_ context.Context, r Record) error { finished <- r; return nil }})
 			must(t, e)
 			if mode == "wait" {
-				_, e = s.Cancel(context.Background())
-				must(t, e)
+				id := text(result["job_id"])
+				requestTaggerCancel(t, s, "?job_id=tagger%3Aprevious", 200)
+				if s.CurrentJobID() != id || s.deps.Jobs.Get(id).Status.Terminal() {
+					t.Fatal("stale job ID cancelled the newer inference", s.State())
+				}
+				requestTaggerCancel(t, s, "?job_id="+url.QueryEscape(id), 200)
 			}
 			select {
 			case summary := <-finished:
