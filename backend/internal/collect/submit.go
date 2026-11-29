@@ -226,6 +226,21 @@ func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitR
 	return plan, nil
 }
 
+func closedDanbooruSearch(query string) bool {
+	terms := strings.Fields(query)
+	if len(terms) == 0 || !danPostIDsRe.MatchString(terms[0]) {
+		return false
+	}
+	for _, term := range terms[1:] {
+		switch term {
+		case "order:score", "order:favcount", "rating:g", "-rating:e,q":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) compileDanbooruSource(
 	ctx context.Context,
 	datasetID string,
@@ -241,6 +256,7 @@ func (s *Service) compileDanbooruSource(
 ) error {
 	useExplicitPosts := rng.Mode == "explicit" ||
 		src.Kind == "pool" || src.Kind == "favorite_group" ||
+		(src.Kind == "search" && closedDanbooruSearch(src.Query)) ||
 		(rng.Mode == "top_n" && rng.TopN > 0 && rng.TopN <= 200)
 
 	var posts []discovery.DanbooruPost
