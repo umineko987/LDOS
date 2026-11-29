@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -12,6 +13,60 @@ import (
 	"ldos/backend/internal/pixivauth"
 	"ldos/backend/internal/search"
 )
+
+func TestPixivClearPreventsStartupBackfillButAllowsImport(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	base := filepath.Join(root, "default-cache")
+	t.Setenv("XDG_CACHE_HOME", base)
+	sourcePath := filepath.Join(base, "gallery-dl", "cache.sqlite3")
+	source, err := pixivauth.NewCache(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.SaveToken(ctx, "fixture-source-token"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := config.Settings{
+		AllowedCookieRoots: []string{filepath.Join(root, "cookies")},
+		Gallery:            config.Gallery{CacheFile: filepath.Join(root, "cache.sqlite3"), MigrateDefaultAuth: true},
+	}
+	downloadSettings := downloads.New(filepath.Join(root, "runtime"))
+	auth, _, err := newAuthorizationRuntime(ctx, settings, downloadSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := auth.Status(ctx, "pixiv"); err != nil || status["authorized"] != true {
+		t.Fatalf("first migration: %v, %v", status, err)
+	}
+	if _, err := auth.ImportPixivToken(ctx, "fixture-manual-token"); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := auth.Clear(ctx, "pixiv"); err != nil || status["authorized"] != false {
+		t.Fatalf("clear: %v, %v", status, err)
+	}
+	if err := auth.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	auth, _, err = newAuthorizationRuntime(ctx, settings, downloadSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.Stop()
+	if status, err := auth.Status(ctx, "pixiv"); err != nil || status["authorized"] != false {
+		t.Fatalf("unexpected backfill after restart: %v, %v", status, err)
+	}
+	if status, err := auth.ImportPixivToken(ctx, "fixture-reimport-token"); err != nil || status["authorized"] != true {
+		t.Fatalf("explicit re-import: %v, %v", status, err)
+	}
+	if after, err := os.ReadFile(sourcePath); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("external fixture changed: %v", err)
+	}
+}
 
 func TestAuthorizationImportAndSearchCredentialWiring(t *testing.T) {
 	for _, mode := range []string{"valid", "corrupt", "disabled"} {
