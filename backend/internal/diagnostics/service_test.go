@@ -111,16 +111,19 @@ func TestProjectProxyUsesEffectiveSources(t *testing.T) {
 			for _, autoStart := range []bool{false, true} {
 				s.Proxy.AutoStart = autoStart
 				for _, live := range []map[string]any{nil, {"running": false}, pool.Status(), running} {
-					wantStatus, wantSummary := "ok", "项目抓取代理池已配置"
+					wantStatus, wantSummary, wantRequired := "ok", "项目抓取代理池已配置", true
 					if tc.want == 0 {
 						wantStatus, wantSummary = "error", "项目抓取代理池已启用，但没有配置节点源"
+						if !autoStart {
+							wantStatus, wantRequired = "optional_missing", false
+						}
 					} else if autoStart && live != nil && live["running"] != true {
 						wantStatus, wantSummary = "error", "项目抓取代理池自动启动后未运行"
 					}
 					result := service.Readiness(context.Background(), true, live, nil, nil, nil)
 					got := result["components"].(Snapshot)["project_proxy"]
-					if got["source_count"] != tc.want || got["status"] != wantStatus || got["summary"] != wantSummary {
-						t.Fatalf("auto_start=%t live=%t running=%t: count=%v status=%v summary=%v", autoStart, live != nil, live["running"] == true, got["source_count"], got["status"], got["summary"])
+					if got["source_count"] != tc.want || got["status"] != wantStatus || got["summary"] != wantSummary || got["required"] != wantRequired {
+						t.Fatalf("auto_start=%t live=%t running=%t: got %v", autoStart, live != nil, live["running"] == true, got)
 					}
 				}
 			}
@@ -134,6 +137,31 @@ func TestProjectProxyUsesEffectiveSources(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManualProjectProxyDoesNotMaskRequiredFailures(t *testing.T) {
+	s := settingsForTest(t)
+	s.Proxy.Enabled = true
+	assertError := func(got Component) {
+		t.Helper()
+		if got["status"] != "error" || got["required"] != true {
+			t.Fatalf("expected a required error: %v", got)
+		}
+	}
+	s.DefaultSitePolicy["proxy_mode"] = "required"
+	assertError(ProjectProxy(s, nil, nil))
+	s.DefaultSitePolicy["proxy_mode"] = "prefer"
+	assertError(ProjectProxy(s, map[string]any{"source_count": 0}, map[string]any{"state": "unexpected_exit"}))
+	s.Proxy.TransportCoreBinary = filepath.Join(t.TempDir(), "missing-mihomo")
+	assertError(Core(s))
+	sources, err := proxysources.New(s.Proxy.SourceSettings(), s.RuntimeDir, s.ProjectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sources.Path(), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertError(ProjectProxy(s, nil, nil))
 }
 
 func TestReadinessUsesLiveDependencies(t *testing.T) {
