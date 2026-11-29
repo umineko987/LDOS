@@ -116,7 +116,7 @@ func (f *fixture) createReview(ctx context.Context, ids []string, cfg Row) (Row,
 	id := uuid.NewString()
 	clean := !truth(object(cfg["options"])["basic_dedup"]) && !truth(object(cfg["options"])["similarity_groups"])
 	e := f.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, "INSERT INTO gallery_reviews(review_id,status,total_image_count,created_at,updated_at) VALUES(?,?,?,1,1)", id, f.createStatus, len(ids))
+		_, e := tx.ExecContext(ctx, "INSERT INTO gallery_reviews(review_id,non_destructive,status,total_image_count,created_at,updated_at) VALUES(?,1,?,?,1,1)", id, f.createStatus, len(ids))
 		if e != nil {
 			return e
 		}
@@ -180,19 +180,13 @@ func (f *fixture) adopt(ctx context.Context, id, group string, keep []string, ve
 		for _, image := range images {
 			aid := text(image["id"])
 			disposition := "rejected"
-			lifecycle := "trashed"
 			if slices.Contains(keep, aid) {
 				disposition = "kept"
-				lifecycle = "active"
 			}
 			if f.failAsset == aid {
 				disposition = "failed"
-				lifecycle = "active"
 			}
 			if _, e = tx.ExecContext(ctx, "UPDATE gallery_review_images SET selected=?,disposition=?,error=? WHERE review_id=? AND id=?", slices.Contains(keep, aid), disposition, map[bool]string{true: "file_failed", false: ""}[f.failAsset == aid], id, aid); e != nil {
-				return e
-			}
-			if _, e = tx.ExecContext(ctx, "UPDATE gallery_assets SET lifecycle_state=? WHERE id=?", lifecycle, aid); e != nil {
 				return e
 			}
 		}
@@ -550,5 +544,73 @@ func TestCanceledStagesCannotCommitAndConcurrentSummary(t *testing.T) {
 	must(t, e)
 	if text(r["status"]) != "cancelled" {
 		t.Fatal(r)
+	}
+}
+
+func TestUndoPersistsAcrossServiceRestart(t *testing.T) {
+	f := newFixture(t)
+	summary := f.run("dedup")
+	run := object(summary["run"])
+	runID := text(run["run_id"])
+
+	// Batch 1: manual group adopt (keep a, reject b).
+	b1, e := f.s.Apply(context.Background(), "d", "dedup", runID, []GroupDecision{{GroupID: "g", Keep: []string{"a"}}})
+	must(t, e)
+	// Batch 2: restore auto-rejected item c.
+	b2, e := f.s.Apply(context.Background(), "d", "dedup", runID, []GroupDecision{{GroupID: "auto", Keep: []string{"c"}}})
+	must(t, e)
+
+	// Simulate full service restart against the same SQLite database.
+	must(t, f.s.Stop())
+	must(t, f.ds.Stop())
+	must(t, f.db.Close())
+
+	f.db, e = store.Open(f.dbPath)
+	must(t, e)
+	f.ds, e = datasets.New(context.Background(), datasets.Dependencies{Store: f.db})
+	must(t, e)
+	f.s = f.service()
+	must(t, f.s.Start())
+
+	afterRestart, e := f.s.Summary(context.Background(), "d", "dedup")
+	must(t, e)
+	if afterRestart["undo_depth"] != 2 || afterRestart["last_batch_id"] != b2["batch_id"] {
+		t.Fatalf("undo stack did not survive restart: %v", afterRestart)
+	}
+
+	// Undo Batch 2 (auto restore) after restart.
+	u2, e := f.s.Undo(context.Background(), "d", "dedup", text(b2["batch_id"]))
+	must(t, e)
+	if u2["undone_groups"] != 1 {
+		t.Fatal(u2)
+	}
+	d, e := f.s.decisions(context.Background(), "d", "dedup")
+	must(t, e)
+	if text(d["c"]["decision"]) != "exclude" || text(d["c"]["reason"]) != "auto_exact" {
+		t.Fatalf("auto-excluded decision not restored: %v", d["c"])
+	}
+
+	// Undo Batch 1 (manual group) after restart.
+	u1, e := f.s.Undo(context.Background(), "d", "dedup", text(b1["batch_id"]))
+	must(t, e)
+	if u1["undone_groups"] != 1 {
+		t.Fatal(u1)
+	}
+	d, e = f.s.decisions(context.Background(), "d", "dedup")
+	must(t, e)
+	if d["a"] != nil || d["b"] != nil {
+		t.Fatalf("manual decisions not cleared after restart undo: %v", d)
+	}
+	afterAll, e := f.s.Summary(context.Background(), "d", "dedup")
+	must(t, e)
+	if afterAll["undo_depth"] != 0 || afterAll["last_batch_id"] != nil {
+		t.Fatalf("expected empty undo stack after undoing all batches: %v", afterAll)
+	}
+	assets, e := f.db.QueryRows(context.Background(), "SELECT id,lifecycle_state FROM gallery_assets ORDER BY id")
+	must(t, e)
+	for _, a := range assets {
+		if text(a["lifecycle_state"]) != "active" {
+			t.Fatalf("expected active gallery asset, got %v", a)
+		}
 	}
 }

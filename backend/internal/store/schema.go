@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 19
+const CurrentSchemaVersion = 20
 const captionOwnerSchemaVersion = 19
 
 //go:embed schema.sql
@@ -34,6 +34,7 @@ var additiveColumns = []struct{ table, name, definition string }{
 	{"gallery_file_operation_items", "review_snapshot_json", "TEXT NOT NULL DEFAULT '{}'"},
 	{"gallery_reviews", "filter_config_json", "TEXT"},
 	{"gallery_reviews", "reference_snapshot_json", "TEXT NOT NULL DEFAULT '[]'"},
+	{"gallery_reviews", "non_destructive", "INTEGER NOT NULL DEFAULT 0"},
 	{"caption_batches", "state", "TEXT NOT NULL DEFAULT 'complete'"},
 	{"caption_batch_items", "write_state", "TEXT NOT NULL DEFAULT 'written'"},
 	{"caption_batch_items", "undo_state", "TEXT"},

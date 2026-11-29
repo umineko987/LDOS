@@ -484,11 +484,27 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	wantLayout := expected["layout"].(map[string]any)
 	// Native tables are additive. Caption batch ownership intentionally changes
 	// in v19 and is checked separately by the caption migration test.
-	for _, name := range []string{"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps"} {
+	for _, name := range []string{"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches"} {
 		if _, ok := layout[name]; !ok {
 			t.Fatalf("missing native table %s", name)
 		}
 		delete(layout, name)
+	}
+	if gr, ok := layout["gallery_reviews"].(map[string]any); ok {
+		cols, _ := gr["columns"].([]map[string]any)
+		filtered := make([]map[string]any, 0, len(cols))
+		found := false
+		for _, c := range cols {
+			if c["name"] == "non_destructive" {
+				found = true
+				continue
+			}
+			filtered = append(filtered, c)
+		}
+		if !found {
+			t.Fatal("missing additive column gallery_reviews.non_destructive")
+		}
+		gr["columns"] = filtered
 	}
 	delete(layout, "caption_batches")
 	delete(wantLayout, "caption_batches")

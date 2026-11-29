@@ -167,7 +167,9 @@ func (s *Service) Run(ctx context.Context, id, stage string, o RunOptions) (Row,
 	s.owners[rid] = Row{"dataset_id": id, "stage": stage, "run_id": run["run_id"]}
 	s.mu.Unlock()
 	s.reviewBinding.Unlock()
-	delete(s.undo, id+":"+stage)
+	if e = s.clearUndoBatches(ctx, id, stage); e != nil {
+		return nil, e
+	}
 	if previous != nil && text(previous["ref_id"]) != "" && s.deps.Reviews.Finish != nil {
 		old := text(previous["ref_id"])
 		if e = s.deps.Reviews.Finish(ctx, old); e == nil {
@@ -309,7 +311,6 @@ func (s *Service) summaryLocked(ctx context.Context, id, stage string) (Row, err
 	var reviewID, status, last any
 	errText := ""
 	counts := emptyCounts()
-	stack := s.undo[id+":"+stage]
 	if run != nil {
 		if text(run["status"]) == "running" {
 			run, e = s.finalize(ctx, run, false)
@@ -343,10 +344,14 @@ func (s *Service) summaryLocked(ctx context.Context, id, stage string) (Row, err
 		}
 	}
 	depth := 0
-	for _, b := range stack {
-		if run != nil && b.runID == text(run["run_id"]) {
-			depth++
-			last = b.id
+	if run != nil {
+		batches, e := s.undoBatchIDs(ctx, id, stage, text(run["run_id"]))
+		if e != nil {
+			return nil, e
+		}
+		depth = len(batches)
+		if depth > 0 {
+			last = batches[depth-1]
 		}
 	}
 	return Row{"dataset_id": id, "stage": stage, "run": run, "review_id": reviewID, "review_status": status, "review_error": errText, "counts": counts, "undo_depth": depth, "last_batch_id": last}, nil
@@ -435,11 +440,15 @@ func (s *Service) decisions(ctx context.Context, id, stage string) (map[string]R
 func (s *Service) groupImages(ctx context.Context, reviewID, groupID string) ([]Row, error) {
 	return s.deps.Store.QueryRows(ctx, "SELECT * FROM gallery_review_images WHERE review_id=? AND group_id=? ORDER BY ordinal", reviewID, groupID)
 }
-func restoreDecision(ctx context.Context, tx *sql.Tx, id, stage, asset string, old Row) error {
+func restoreDecision(ctx context.Context, tx *sql.Tx, id, stage, asset string, old *undoDecision) error {
 	if old == nil {
 		_, e := tx.ExecContext(ctx, "DELETE FROM dataset_decisions WHERE dataset_id=? AND stage=? AND asset_id=?", id, stage, asset)
 		return e
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,previous_decision,previous_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,previous_decision=excluded.previous_decision,previous_reason=excluded.previous_reason,created_at=excluded.created_at,updated_at=excluded.updated_at`, id, stage, asset, old["decision"], old["reason"], old["previous_decision"], old["previous_reason"], old["created_at"], old["updated_at"])
+	var prev any
+	if old.PreviousDecision != nil {
+		prev = *old.PreviousDecision
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,previous_decision,previous_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,previous_decision=excluded.previous_decision,previous_reason=excluded.previous_reason,created_at=excluded.created_at,updated_at=excluded.updated_at`, id, stage, asset, old.Decision, old.Reason, prev, old.PreviousReason, old.CreatedAt, old.UpdatedAt)
 	return e
 }

@@ -906,3 +906,158 @@ func TestInvalidManifestAndWorkerFailureCannotReplaceDecisions(t *testing.T) {
 		})
 	}
 }
+
+func TestDatasetNonDestructiveReviewAndStandaloneGalleryIsolation(t *testing.T) {
+	f := newFixture(t, true)
+	f.source("src", "a.jpg", "b.jpg", "c.jpg", "d.jpg")
+	// Write a valid 1x1 PNG to a.jpg so reference validation succeeds for FilterCharacter.
+	refFile, err := os.Create(filepath.Join(f.root, "a.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	im.SetNRGBA(0, 0, color.NRGBA{R: 120, G: 80, B: 40, A: 255})
+	if err := png.Encode(refFile, im); err != nil {
+		t.Fatal(err)
+	}
+	if err := refFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.file("b.txt")
+	f.file("c.txt")
+
+	var trashCalls atomic.Int32
+	var restoreCalls atomic.Int32
+	origTrash := f.s.deps.Gallery.TrashAsset
+	origRestore := f.s.deps.Gallery.RestoreTrash
+	f.s.deps.Gallery.TrashAsset = func(ctx context.Context, assetID, op string, snapshot Snapshot) error {
+		trashCalls.Add(1)
+		return origTrash(ctx, assetID, op, snapshot)
+	}
+	f.s.deps.Gallery.RestoreTrash = func(ctx context.Context, op string) error {
+		restoreCalls.Add(1)
+		return origRestore(ctx, op)
+	}
+
+	f.s.deps.Runner = func(ctx context.Context, input WorkerInput) (Manifest, string, error) {
+		m := Manifest{
+			SchemaVersion: 3,
+			ReviewID:      input.ReviewID,
+			FilterConfig:  input.FilterConfig,
+			Counts:        map[string]int{"images": len(input.Images)},
+			Groups:        []ManifestGroup{},
+			AutoGroups:    []ManifestGroup{},
+			FilteredItems: []ManifestImage{},
+		}
+		items := make([]ManifestImage, 0, len(input.Images))
+		for n, v := range input.Images {
+			items = append(items, ManifestImage{ID: v.AssetID, Ordinal: n + 1, RelativePath: v.SourceID + "/" + v.RelativePath, Recommended: n == 0, Metadata: Row{"w": 640, "h": 480}})
+		}
+		if len(items) >= 4 {
+			m.AutoGroups = append(m.AutoGroups, ManifestGroup{ID: "auto-exact", Kind: "exact", Winner: items[0], RejectedItems: []ManifestImage{items[1]}})
+			items[2].Reason = "filter_character"
+			m.FilteredItems = append(m.FilteredItems, items[2])
+			m.Groups = append(m.Groups, ManifestGroup{ID: "manual-group", Ordinal: 1, Kind: "duplicate", Items: []ManifestImage{items[0], items[3]}})
+		}
+		return m, "", nil
+	}
+
+	cfg := &FilterConfig{
+		PresetName: "dataset-dedup",
+		Options:    FilterOptions{BasicDedup: true, SimilarityGroups: true, FilterCharacter: true, ReferenceAssetIDs: []string{"src-1"}},
+	}
+	created, e := f.s.CreateDataset(f.ctx, []string{"src-1", "src-2", "src-3", "src-4"}, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dsReviewID := text(created["review_id"])
+	if !truth(created["non_destructive"]) {
+		t.Fatalf("expected non_destructive=true on dataset review: %v", created)
+	}
+	f.run()
+
+	// Should settle straight to ready without entering auto_applying or trashing.
+	v, e := f.s.GetGallery(f.ctx, dsReviewID)
+	assertStatus(t, v, "ready", e)
+	if trashCalls.Load() != 0 || restoreCalls.Load() != 0 {
+		t.Fatalf("dataset review called physical trash/restore: trash=%d restore=%d", trashCalls.Load(), restoreCalls.Load())
+	}
+	if number(v["automatic_rejected_image_count"]) != 2 || number(v["rejected_image_count"]) != 2 {
+		t.Fatalf("unexpected auto counts: %v", v)
+	}
+	autoImgs, e := f.s.GalleryGroupImages(f.ctx, dsReviewID, "auto-exact")
+	if e != nil || len(autoImgs) != 1 || text(autoImgs[0]["disposition"]) != "rejected" || truth(autoImgs[0]["selected"]) {
+		t.Fatalf("expected auto-exact image settled as rejected: %v %v", autoImgs, e)
+	}
+	filtImgs, e := f.s.GalleryGroupImages(f.ctx, dsReviewID, "filtered:src-3")
+	if e != nil || len(filtImgs) != 1 || text(filtImgs[0]["disposition"]) != "rejected" || truth(filtImgs[0]["selected"]) {
+		t.Fatalf("expected auto-filtered image settled as rejected: %v %v", filtImgs, e)
+	}
+
+	// Adopt manual group and restore auto-rejected item purely in SQLite.
+	v, e = f.s.AdoptGroup(f.ctx, dsReviewID, "manual-group", []string{"src-1"}, number(v["version"]), false)
+	assertStatus(t, v, "ready", e)
+	if number(v["kept_image_count"]) != 1 || number(v["rejected_image_count"]) != 3 {
+		t.Fatalf("unexpected counts after manual adopt: %v", v)
+	}
+	v, e = f.s.AdoptGroup(f.ctx, dsReviewID, "auto-exact", []string{"src-2"}, number(v["version"]), true)
+	assertStatus(t, v, "ready", e)
+	if number(v["kept_image_count"]) != 2 || number(v["rejected_image_count"]) != 2 {
+		t.Fatalf("unexpected counts after auto restore: %v", v)
+	}
+	if trashCalls.Load() != 0 || restoreCalls.Load() != 0 {
+		t.Fatalf("adopt on dataset review called trash/restore: trash=%d restore=%d", trashCalls.Load(), restoreCalls.Load())
+	}
+	if _, e = os.Stat(filepath.Join(f.root, ".ldos/trash")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("expected no .ldos/trash directory, got err=%v", e)
+	}
+	for _, rel := range []string{"a.jpg", "b.jpg", "b.txt", "c.jpg", "c.txt", "d.jpg"} {
+		if _, e = os.Stat(filepath.Join(f.root, rel)); e != nil {
+			t.Fatalf("expected %s to remain on disk: %v", rel, e)
+		}
+	}
+	assets, e := f.db.QueryRows(f.ctx, "SELECT id,lifecycle_state FROM gallery_assets WHERE source_id='src' ORDER BY id")
+	if e != nil || len(assets) != 4 {
+		t.Fatal(assets, e)
+	}
+	for _, a := range assets {
+		if text(a["lifecycle_state"]) != "active" {
+			t.Fatalf("expected active asset, got %v", a)
+		}
+	}
+
+	// Standalone gallery review on the exact same assets still physically trashes and restores.
+	standalone, e := f.s.CreateGallery(f.ctx, nil, []string{"src-1", "src-2", "src-3", "src-4"}, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	standaloneID := text(standalone["review_id"])
+	if truth(standalone["non_destructive"]) {
+		t.Fatalf("expected non_destructive=false on standalone review: %v", standalone)
+	}
+	f.run()
+	sv, e := f.s.GetGallery(f.ctx, standaloneID)
+	assertStatus(t, sv, "ready", e)
+	if trashCalls.Load() != 2 {
+		t.Fatalf("expected standalone auto cleanup to call TrashAsset 2 times, got %d", trashCalls.Load())
+	}
+	if _, e = os.Stat(filepath.Join(f.root, "b.jpg")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("expected standalone auto_exact rejected b.jpg to be trashed, got %v", e)
+	}
+	sv, e = f.s.AdoptGroup(f.ctx, standaloneID, "manual-group", []string{"src-1"}, number(sv["version"]), false)
+	assertStatus(t, sv, "ready", e)
+	if trashCalls.Load() != 3 {
+		t.Fatalf("expected standalone manual adopt to call TrashAsset, got %d", trashCalls.Load())
+	}
+	if _, e = os.Stat(filepath.Join(f.root, "d.jpg")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("expected d.jpg to be trashed, got %v", e)
+	}
+	sv, e = f.s.AdoptGroup(f.ctx, standaloneID, "manual-group", []string{"src-1", "src-4"}, number(sv["version"]), false)
+	assertStatus(t, sv, "ready", e)
+	if restoreCalls.Load() != 1 {
+		t.Fatalf("expected standalone restore to call RestoreTrash, got %d", restoreCalls.Load())
+	}
+	if _, e = os.Stat(filepath.Join(f.root, "d.jpg")); e != nil {
+		t.Fatalf("expected d.jpg restored to disk, got %v", e)
+	}
+}
