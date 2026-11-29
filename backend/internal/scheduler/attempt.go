@@ -52,6 +52,9 @@ func (s *Scheduler) execute(ctx, lifecycle context.Context, id string) error {
 		result.decision = Decision{"cancelled", false, false, "任务已取消"}
 	} else if lifecycle.Err() != nil {
 		result.decision = Decision{"backend_shutdown", true, false, "后端停止，任务将重新排队"}
+		if latest != nil && Transition(result.decision, false, intField(attempt, "attempt_no"), intField(latest, "max_attempts")) == "failed" {
+			result.decision.Message = "后端停止，任务已用尽重试次数"
+		}
 	} else if err != nil {
 		var configuration ConfigurationError
 		if errors.As(err, &configuration) || errors.Is(err, os.ErrNotExist) {

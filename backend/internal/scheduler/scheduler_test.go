@@ -229,7 +229,7 @@ func TestCancelAndShutdownDrainWorkers(t *testing.T) {
 					t.Fatal(err)
 				}
 				row := waitTask(t, db, "task", func(r map[string]any) bool { return r["status"] == "queued" })
-				if row["last_error_class"] != "backend_shutdown" {
+				if row["last_error_class"] != "backend_shutdown" || row["last_error"] != "后端停止，任务将重新排队" {
 					t.Fatal(row)
 				}
 			}
@@ -257,6 +257,32 @@ func TestCredentialBlockedTasksResume(t *testing.T) {
 	allowed.Store(true)
 	s.Notify()
 	waitTask(t, db, "task", succeeded)
+}
+
+func TestShutdownAtFinalAttemptDoesNotPromiseRequeue(t *testing.T) {
+	started := make(chan struct{})
+	s, db := setup(t, runnerFunc(func(ctx context.Context, _ string, _ RunRequest) (RunResult, error) {
+		close(started)
+		<-ctx.Done()
+		return RunResult{}, ctx.Err()
+	}), nil, nil)
+	createTask(t, db, "task", "twitter", "direct", 1, map[string]any{})
+	startScheduler(t, s)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("not started")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row := waitTask(t, db, "task", func(r map[string]any) bool { return r["status"] == "failed" })
+	attempt := row["latest_attempt"].(map[string]any)
+	if row["attempt_count"] != int64(1) || row["last_error_class"] != "backend_shutdown" || row["last_error"] != "后端停止，任务已用尽重试次数" || attempt["error_message"] != row["last_error"] {
+		t.Fatal(row)
+	}
 }
 
 func TestGlobalAndPerSiteConcurrency(t *testing.T) {
