@@ -26,12 +26,18 @@ type fakeBrowser struct {
 	unmanaged        bool
 	exit             chan struct{}
 	proxy            string
+	ensure           func(context.Context) error
 	cookies          func(context.Context, string) ([]authbrowser.Cookie, error)
 	callback         func(context.Context) (string, error)
 	stops            int
 }
 
 func (b *fakeBrowser) Ensure(ctx context.Context, _, proxy string) error {
+	if b.ensure != nil {
+		if err := b.ensure(ctx); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.running, b.present, b.proxy = true, true, proxy
@@ -352,6 +358,68 @@ func TestTimeoutAndOpaqueBrowserFailures(t *testing.T) {
 		}
 	}
 }
+func TestLoginAcceptedBeforeOpaqueLaunchFailure(t *testing.T) {
+	ctx := context.Background()
+	launch := make(chan struct{})
+	browser := &fakeBrowser{ensure: func(ctx context.Context) error {
+		select {
+		case <-launch:
+			return errors.New("https://example.test/?token=private-fixture")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	s, _ := fixture(t, browser)
+	handler := s.Handler()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/auth/twitter/login/start?view=vault", nil))
+	var started map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != http.StatusAccepted || object(started["session"])["state"] != "starting" {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	status, err := s.Status(ctx, "twitter")
+	if err != nil || strings.Contains(text(status["summary"]), "已打开") || browser.Running() {
+		t.Fatal(status, err)
+	}
+	x := sessionFor(t, s, "twitter")
+	close(launch)
+	waitDone(t, x.done)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/auth/twitter?view=vault", nil))
+	var finished map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &finished); err != nil || w.Code != 200 || object(finished["login"])["session_id"] != x.id || object(finished["login"])["state"] != "failed" || strings.Contains(w.Body.String(), "private-fixture") {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	if s.activeID != "" || browser.Running() {
+		t.Fatal("terminal login kept the shared browser claim")
+	}
+}
+
+func TestPixivBrowserProjectsItsShortWorkerDeadline(t *testing.T) {
+	workerDeadline := make(chan time.Time, 1)
+	browser := &fakeBrowser{ensure: func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		workerDeadline <- deadline
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	s, _ := fixture(t, browser)
+	s.settings.BrowserLoginTimeoutSeconds = .15
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/auth/pixiv/oauth/start?view=vault", nil))
+	var started map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	x := sessionFor(t, s, "pixiv")
+	waitDone(t, x.done)
+	expires, ok := started["expires_at"].(float64)
+	created, _ := started["created_at"].(float64)
+	if !ok || expires != timestamp(<-workerDeadline) || expires-created < .149 || expires-created > .151 || x.state != "timed_out" {
+		t.Fatal("public and worker deadlines diverged", started, x.state)
+	}
+}
+
 func TestSelectFirefoxForAuthorization(t *testing.T) {
 	s, _ := fixture(t, &fakeBrowser{})
 	path := filepath.Join(t.TempDir(), "firefox-esr")

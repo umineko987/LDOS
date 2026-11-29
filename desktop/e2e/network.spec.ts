@@ -196,6 +196,44 @@ test("站点账号：发起授权、等待登录、取消、清除凭证", async
   expect(writes[2]).toMatchObject({ method: "DELETE", path: "/api/v1/auth/exhentai", view: "vault" });
 });
 
+test("站点账号：受理不是打开，轮询保留登录失败终态", async ({ page }) => {
+  const twitter = VAULT.items.find((item) => item.site === "twitter")!;
+  const initial = { session_id: SESSION_ID, state: "starting" as const, created_at: 1, expires_at: 2 };
+  let phase: "idle" | "starting" | "awaiting_login" | "failed" = "idle";
+  await mockNetworkBackend(page, {
+    accounts: () => ({
+      ...VAULT,
+      items: VAULT.items.map((item) => {
+        if (item.site !== "twitter" || phase === "idle") return item;
+        const login = { ...initial, state: phase, error: "private-error-fixture", authorization_url: "https://example.test/private-fixture" };
+        return { ...item, state: phase === "failed" ? "required" : "authorizing", login };
+      }),
+    }),
+  });
+  await mockLoginStart(page, () => {
+    phase = "starting";
+    return { session: initial, status: twitter };
+  });
+  await page.goto("/#/settings/network");
+  const accounts = page.getByTestId("network-accounts");
+  const twitterRow = accounts.locator('[data-account="twitter"]');
+  const ehRow = accounts.locator('[data-account="exhentai"]');
+  await expect(ehRow).toContainText("已保存本地凭证，未验证远端登录状态");
+  await twitterRow.locator('[data-account-action="authorize"]').click();
+  await expect(page.getByText("登录请求已受理", { exact: true })).toBeVisible();
+  await expect(twitterRow).toContainText("正在启动授权浏览器…");
+  await expect(twitterRow.locator('[data-account-action="complete"]')).toHaveCount(0);
+  await expect(ehRow.locator('[data-account-action="authorize"]')).toBeDisabled();
+
+  phase = "awaiting_login";
+  await expect(twitterRow).toContainText("等待在浏览器中完成登录…");
+  phase = "failed";
+  await expect(twitterRow).toContainText("本次登录授权失败，请重试。");
+  await expect(twitterRow).not.toContainText(/private-(error-)?fixture/);
+  await expect(twitterRow.locator('[data-account-action="cancel"]')).toHaveCount(0);
+  await expect(ehRow.locator('[data-account-action="authorize"]')).toBeEnabled();
+});
+
 test("站点账号：已完成登录结算、日常浏览器 Cookie 导入与 Pixiv 手动 PKCE", async ({ page }) => {
   let vault = VAULT;
   const writes: RecordedRequest[] = [];

@@ -103,7 +103,11 @@ func vaultProxy(row map[string]any) map[string]any {
 	if source != "runtime" && source != "config" {
 		source = "none"
 	}
-	return map[string]any{"proxy_url": maskedProxy(text(row["proxy_url"])), "source": source, "credentials_redacted": row["credentials_redacted"] == true, "browser_running": row["browser_running"] == true, "restart_pending": row["restart_pending"] == true, "updated_at": safeTime(row["updated_at"])}
+	result := map[string]any{"proxy_url": maskedProxy(text(row["proxy_url"])), "source": source, "credentials_redacted": row["credentials_redacted"] == true, "browser_running": row["browser_running"] == true, "restart_pending": row["restart_pending"] == true, "updated_at": safeTime(row["updated_at"])}
+	if row["legacy_selection_required"] == true {
+		result["legacy_selection_required"] = true
+	}
+	return result
 }
 func vaultProfile(row map[string]any) map[string]any {
 	return map[string]any{"shared": row["shared"] == true, "present": row["present"] == true, "running": row["running"] == true, "resetting": row["resetting"] == true, "sites": []string{"twitter", "pixiv", "exhentai"}}

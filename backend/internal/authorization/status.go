@@ -44,7 +44,7 @@ func (s *Service) Status(ctx context.Context, input string) (map[string]any, err
 		if x != nil && active(x.state) {
 			state, summary = "authorizing", x.message
 		} else if token {
-			state, summary = "authorized", "Pixiv 授权已保存；采集时会使用托管 Token。"
+			state, summary = "authorized", "已保存本地 Pixiv Token，未验证远端登录状态。"
 		} else if x != nil && x.failure != "" {
 			summary = x.failure
 		}
@@ -55,16 +55,9 @@ func (s *Service) Status(ctx context.Context, input string) (map[string]any, err
 	authorized := cookie.Valid && !invalidated
 	state, summary := "required", "在共享授权浏览器中完成登录后会自动导出凭证，也可直接导入日常浏览器 Cookie。"
 	if x != nil && active(x.state) {
-		state, summary = "authorizing", "共享授权浏览器已打开；请在标签页内完成登录。"
-		if s.browser.Unmanaged() {
-			summary = "授权浏览器已打开；登录完成后请关闭窗口或点击「已完成登录」。"
-		}
+		state, summary = "authorizing", x.message
 	} else if authorized {
-		label := "X 导出凭证"
-		if site == "exhentai" {
-			label = "EH 导出凭证"
-		}
-		state, summary = "authorized", label+"已保存；可用于后续浏览与采集。"
+		state, summary = "authorized", "已保存本地导出凭证，未验证远端登录状态。"
 	} else if invalidated {
 		summary = "登录凭证在实际访问中失效，请重新授权。"
 	}

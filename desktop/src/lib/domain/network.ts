@@ -311,6 +311,8 @@ export interface AccountSession {
   readonly state: VaultSession["state"];
 }
 
+export type AccountSessionOutcome = "authorized" | "cancelled" | "timed_out" | "failed" | "token_ready";
+
 export interface AccountView {
   readonly site: string;
   readonly label: string;
@@ -328,6 +330,7 @@ export interface AccountView {
   readonly clear: boolean;
   /** 正在进行的授权会话（等待用户在浏览器里登录）。 */
   readonly session: AccountSession | null;
+  readonly sessionOutcome: AccountSessionOutcome | null;
 }
 
 export interface AuthorizationProxyView {
@@ -362,6 +365,21 @@ function activeSession(method: string, login: Loose | null, oauth: Loose | null)
   return { id, kind: method === "oauth" ? "oauth" : "managed_browser", state: state as VaultSession["state"] };
 }
 
+function sessionOutcome(session: Loose | null): AccountSessionOutcome | null {
+  if (!text(session?.session_id)) return null;
+  const state = session?.state;
+  switch (state) {
+    case "authorized":
+    case "cancelled":
+    case "timed_out":
+    case "failed":
+    case "token_ready":
+      return state;
+    default:
+      return null;
+  }
+}
+
 function account(item: Loose, legacy: boolean): AccountView | null {
   const site = text(item.site);
   if (!site) return null;
@@ -390,6 +408,7 @@ function account(item: Loose, legacy: boolean): AccountView | null {
     importable: !legacy && actions.includes("import"),
     clear: !legacy && actions.includes("clear"),
     session: activeSession(knownMethod, record(item.login), record(item.oauth)),
+    sessionOutcome: legacy ? null : sessionOutcome(record(knownMethod === "oauth" ? item.oauth : item.login)),
   };
 }
 

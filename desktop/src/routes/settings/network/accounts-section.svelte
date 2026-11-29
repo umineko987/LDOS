@@ -8,7 +8,7 @@
   import StatusDot from "#lib/components/status-dot.svelte";
   import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
-  import { accountsView, authorizingSite, type AccountView, type VaultStatuses } from "#lib/domain/network.ts";
+  import { accountsView, authorizingSite, type AccountSessionOutcome, type AccountView, type VaultStatuses } from "#lib/domain/network.ts";
   import { i18n } from "#lib/i18n/locale.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
@@ -44,6 +44,14 @@
     unknown: m.network_account_unknown,
   };
 
+  const OUTCOMES: Record<AccountSessionOutcome, () => string> = {
+    authorized: m.network_account_completed,
+    cancelled: m.network_account_session_cancelled,
+    failed: m.network_account_session_failed,
+    timed_out: m.network_account_session_timed_out,
+    token_ready: m.network_account_session_token_ready,
+  };
+
   function tone(item: AccountView): ComponentStatus {
     if (item.session) return "warning";
     if (item.state === "required") return "warning";
@@ -60,11 +68,21 @@
   const site = (item: AccountView) => item.site as Site;
 
   function summaryText(item: AccountView, legacy: boolean): string {
-    if (item.session) return m.network_account_waiting();
+    switch (item.session?.state) {
+      case "starting":
+      case "starting_browser":
+        return m.network_account_starting();
+      case "awaiting_login":
+        return m.network_account_waiting();
+      case "awaiting_code":
+        return m.network_account_waiting_code();
+      case "exchanging":
+        return m.network_account_exchanging();
+    }
     if (legacy || item.method === "unknown" || item.state === "unknown") return item.summary;
     if (item.method === "anonymous") return m.network_account_summary_anonymous();
     if (item.state === "authorized" || item.state === "ready" || item.authorized) return m.network_account_summary_authorized();
-    if (item.state === "authorizing") return m.network_account_waiting();
+    if (item.state === "authorizing") return m.network_account_request_accepted();
     if (item.state === "required") {
       return item.invalidatedAt !== null ? m.network_account_summary_invalidated() : m.network_account_summary_required();
     }
@@ -113,6 +131,9 @@
             <span class="truncate text-xs text-fg2" title={statusSummary}>
               {statusSummary}
             </span>
+            {#if item.sessionOutcome}
+              <span class="text-2xs text-fg3" role="status">{OUTCOMES[item.sessionOutcome]()}</span>
+            {/if}
             {#if updated || item.cookieCount}
               <span class="truncate text-2xs text-fg3">
                 {#if updated}{m.network_account_updated({ time: updated })}{/if}
@@ -123,7 +144,7 @@
           <div class="flex items-center gap-1.5">
             {#if item.session}
               {@const session = item.session}
-              {#if session.kind === "managed_browser"}
+              {#if session.kind === "managed_browser" && session.state === "awaiting_login"}
                 <Button
                   variant="outline"
                   size="sm"
@@ -133,12 +154,11 @@
                     void writer.run(
                       `complete:${item.site}`,
                       () => accounts.completeLogin(api, site(item), session.id),
-                      m.network_account_completed,
                     )}
                 >
                   {m.network_account_complete()}
                 </Button>
-              {:else if item.site === "pixiv"}
+              {:else if item.site === "pixiv" && session.state === "awaiting_code"}
                 <Button
                   variant="outline"
                   size="sm"
@@ -178,7 +198,7 @@
                   disabled={writer.busy !== null || view.profileResetting || (active !== null && active !== item.site)}
                   title={active && active !== item.site ? m.network_account_busy() : undefined}
                   data-account-action="authorize"
-                  onclick={() => void writer.run(`authorize:${item.site}`, () => accounts.authorize(api, site(item), kind), m.network_account_opened)}
+                  onclick={() => void writer.run(`authorize:${item.site}`, () => accounts.authorize(api, site(item), kind), m.network_account_request_accepted)}
                 >
                   {item.authorized ? m.network_account_reauthorize() : m.network_account_authorize()}
                 </Button>

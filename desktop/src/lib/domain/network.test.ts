@@ -234,7 +234,7 @@ describe("accounts", () => {
     ]);
     expect(view.accounts[1]).toMatchObject({ cookieCount: 4, updatedAt: 1_700_000_000, session: { id: "c".repeat(32), kind: "managed_browser", state: "awaiting_login" } });
     // 已完成的 OAuth 会话不算进行中。
-    expect(view.accounts[2]!.session).toBeNull();
+    expect(view.accounts[2]).toMatchObject({ session: null, sessionOutcome: "authorized" });
     expect(view.authorizationProxy).toEqual({ proxyUrl: null, browserRunning: false, restartPending: false, legacySelectionRequired: false });
     expect(authorizingSite(view)).toBe("twitter");
     expect(authorizingSite(null)).toBeNull();
@@ -244,6 +244,21 @@ describe("accounts", () => {
         authorization_proxy: { proxy_url: "http://127.0.0.1:7890", source: "runtime", credentials_redacted: false, browser_running: true, restart_pending: true, updated_at: null },
       }).authorizationProxy,
     ).toEqual({ proxyUrl: "http://127.0.0.1:7890", browserRunning: true, restartPending: true, legacySelectionRequired: false });
+  });
+
+  it("keeps the projected login outcome without treating it as an active session or dropping stored credentials", () => {
+    const items = VAULT.items.map((item) => item.site === "twitter"
+      ? { ...item, state: "authorized" as const, authorized: true, login: { ...item.login!, state: "timed_out" as const, error: "fixture-not-for-display" } }
+      : item);
+    const view = accountsView({
+      ...VAULT,
+      items,
+      authorization_proxy: { ...VAULT.authorization_proxy, legacy_selection_required: true },
+    });
+    expect(view.accounts[1]).toMatchObject({ authorized: true, session: null, sessionOutcome: "timed_out" });
+    expect(authorizingSite(view)).toBeNull();
+    expect(JSON.stringify(view)).not.toContain("fixture-not-for-display");
+    expect(view.authorizationProxy.legacySelectionRequired).toBe(true);
   });
 
   it("treats a pixiv session waiting for the code as active", () => {

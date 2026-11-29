@@ -181,10 +181,7 @@ func (s *Service) Start(ctx context.Context, input string) (map[string]any, erro
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")
 	proxy, err := s.resolveLoginProxy(ctx, id)
 	if err != nil {
-		if errors.Is(err, downloads.ErrProxyUnavailable) {
-			return nil, problem("authorization_proxy_unavailable", "登录与模型下载共用的代理池不可用，请先启动代理池或修改代理设置")
-		}
-		return nil, problem("authorization_proxy_unavailable", "无法读取登录与模型下载的代理设置")
+		return nil, err
 	}
 	now := time.Now()
 	timeout := time.Duration(settings.BrowserLoginTimeoutSeconds * float64(time.Second))
@@ -192,14 +189,15 @@ func (s *Service) Start(ctx context.Context, input string) (map[string]any, erro
 		timeout = min(timeout, 600*time.Second)
 	}
 	worker, cancel := context.WithDeadline(s.ctx, now.Add(timeout))
+	expires, _ := worker.Deadline()
 	x := &session{
 		id: id, proxy: proxy, site: site, flow: flow,
 		state: "starting", message: "正在启动项目专属登录窗口。",
-		created: now, expires: now.Add(timeout), missing: []string{},
+		created: now, expires: expires, missing: []string{},
 		completeCh: make(chan chan error, 1), cancel: cancel, done: make(chan struct{}),
 	}
 	if site == "pixiv" {
-		x.url, x.state, x.message, x.expires = flow.AuthorizationURL, "starting_browser", "正在共享授权浏览器中打开 Pixiv。", now.Add(600*time.Second)
+		x.url, x.state, x.message = flow.AuthorizationURL, "starting_browser", "正在共享授权浏览器中打开 Pixiv。"
 	}
 	s.mu.Lock()
 	s.sessions[site], s.activeID = x, x.id
@@ -244,10 +242,7 @@ func (s *Service) StartPixivManual(ctx context.Context) (map[string]any, error) 
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")
 	proxy, err := s.resolveLoginProxy(ctx, id)
 	if err != nil {
-		if errors.Is(err, downloads.ErrProxyUnavailable) {
-			return nil, problem("authorization_proxy_unavailable", "登录与模型下载共用的代理池不可用，请先启动代理池或修改代理设置")
-		}
-		return nil, problem("authorization_proxy_unavailable", "无法读取登录与模型下载的代理设置")
+		return nil, err
 	}
 	now := time.Now()
 	expires := now.Add(600 * time.Second)
