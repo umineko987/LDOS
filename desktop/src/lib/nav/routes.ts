@@ -25,6 +25,7 @@ export function sectionOf(routeId: string | null): Section | null {
 }
 
 export function stageOf(routeId: string | null): Stage | null {
+  if (routeId === "/datasets/[id]/collect/online") return "collect";
   const match = /^\/datasets\/\[id\]\/([a-z]+)$/.exec(routeId ?? "");
   return match && isOrderedStage(match[1]) ? match[1] : null;
 }
@@ -39,6 +40,8 @@ export function parentPath(routeId: string | null, params: Params): string | nul
   switch (routeId) {
     case null:
       return "/";
+    case "/datasets/[id]/collect/online":
+      return `/datasets/${segment(params.id)}/collect`;
     case "/library/[sourceId]/[[directoryId]]":
       return params.directoryId ? `/library/${segment(params.sourceId)}` : "/library";
     case "/library/trash":

@@ -1,5 +1,20 @@
 import type { CollectResolveResponse } from "#lib/api/queries/collect.ts";
 import { m } from "#lib/paraglide/messages.js";
+import type { CollectSite } from "#lib/prefs/prefs.ts";
+
+export type CollectFallbackReason =
+  | "directory_error"
+  | "artist_not_found"
+  | "no_linked_accounts"
+  | "site_no_matches";
+
+export interface CollectLookupFallback {
+  readonly reason: CollectFallbackReason;
+  readonly query: string;
+  readonly artistName?: string;
+  readonly canTrySiteSearch: boolean;
+  readonly hasAuthIssue: boolean;
+}
 
 export function collectLookupFeedback(
   response: CollectResolveResponse,
@@ -35,4 +50,70 @@ export function collectLookupFeedback(
     summary = m.collect_v2_artist_not_found();
   }
   return { summary, notice, warnings };
+}
+
+/**
+ * Derives an actionable fallback guide when a keyword lookup yields zero usable sources
+ * (due to Danbooru directory error, missing artist entry, unlinked profiles, or empty site search).
+ */
+export function collectLookupFallback(params: {
+  readonly query: string;
+  readonly isUrlInput: boolean;
+  readonly resolving: boolean;
+  readonly selectedSites: readonly CollectSite[];
+  readonly lookups: readonly {
+    readonly sites: readonly CollectSite[];
+    readonly response?: CollectResolveResponse;
+    readonly error?: string;
+  }[];
+}): CollectLookupFallback | null {
+  const trimmed = params.query.trim();
+  if (params.resolving || params.isUrlInput || !trimmed || params.lookups.length === 0) {
+    return null;
+  }
+  if (params.lookups.some((group) => (group.response?.artist_candidates?.length ?? 0) > 0)) {
+    return null;
+  }
+  const incomingCount = params.lookups.reduce(
+    (sum, group) => sum + (group.response?.sources.length ?? 0),
+    0,
+  );
+  if (incomingCount > 0) return null;
+
+  const hasError = params.lookups.some((group) => group.error !== undefined);
+  const hasAuthIssue = params.lookups.some((group) =>
+    group.response?.site_statuses.some(
+      (st) => !st.authorized && st.site !== "danbooru" && st.site !== "pawchive",
+    ),
+  );
+  const matchedArtist = params.lookups.find((group) => group.response?.artist)?.response?.artist;
+  const canTrySiteSearch =
+    !params.selectedSites.includes("exhentai") || !params.selectedSites.includes("pawchive");
+
+  if (hasError) {
+    return {
+      reason: "directory_error",
+      query: trimmed,
+      canTrySiteSearch: false,
+      hasAuthIssue,
+    };
+  }
+  if (matchedArtist) {
+    return {
+      reason: "no_linked_accounts",
+      query: trimmed,
+      artistName: matchedArtist.name,
+      canTrySiteSearch,
+      hasAuthIssue,
+    };
+  }
+  const usesDirectory = params.selectedSites.some(
+    (site) => site === "danbooru" || site === "pixiv" || site === "twitter",
+  );
+  return {
+    reason: usesDirectory ? "artist_not_found" : "site_no_matches",
+    query: trimmed,
+    canTrySiteSearch,
+    hasAuthIssue,
+  };
 }

@@ -1,12 +1,17 @@
 <script lang="ts">
+  import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
   import CheckIcon from "@lucide/svelte/icons/check";
+  import CompassIcon from "@lucide/svelte/icons/compass";
+  import Link2Icon from "@lucide/svelte/icons/link-2";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import SearchIcon from "@lucide/svelte/icons/search";
-  import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import Settings2Icon from "@lucide/svelte/icons/settings-2";
+  import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
+  import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
   import { isAbortError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
@@ -25,7 +30,7 @@
   import { datasetKeys, invalidateForDatasetEvent } from "#lib/api/queries/datasets.ts";
   import { accounts, accountsQuery, networkKeys } from "#lib/api/queries/network.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
-  import * as Dialog from "#lib/components/ui/dialog/index.ts";
+  import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
   import {
     clickCollectItem,
@@ -42,7 +47,6 @@
     setRangeMode,
     setTopN,
     toggleSourceEnabled,
-    type CollectBrowseItem,
     type CollectRangeMode,
     type CollectSourceSpec,
     type DanbooruRating,
@@ -50,34 +54,36 @@
     type SourceSelectionState,
   } from "#lib/domain/collect-range.ts";
   import { accountsView, authorizingSite } from "#lib/domain/network.ts";
-  import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { prefs } from "#lib/prefs/prefs.svelte.ts";
   import { COLLECT_SITES, type CollectSite } from "#lib/prefs/prefs.ts";
 
   import CollectCard from "./collect-card.svelte";
+  import {
+    clearCollectDraft,
+    readCollectDraft,
+    readCollectMemoryPages,
+    writeCollectDraft,
+    writeCollectMemoryPages,
+    type CollectDraftLookup,
+    type CollectSourcePageCache,
+  } from "./collect-draft.ts";
+  import { collectLookupFallback, collectLookupFeedback } from "./collect-lookup-feedback.ts";
   import CollectRangeBar from "./collect-range-bar.svelte";
   import CollectSourceRail from "./collect-source-rail.svelte";
-  import { collectLookupFeedback } from "./collect-lookup-feedback.ts";
   import { PreviewQueue } from "./preview-queue.ts";
 
   let {
     datasetId,
-    open = $bindable(false),
+    onback,
     onjobs,
+    onnetworksettings,
   }: {
     datasetId: string;
-    open?: boolean;
+    onback: () => void;
     onjobs: (batchId: string) => void;
+    onnetworksettings?: () => void;
   } = $props();
-
-  type SourcePageCache = {
-    readonly items: readonly CollectBrowseItem[];
-    readonly nextCursor: string;
-    readonly total: number | null;
-    readonly loading: boolean;
-    readonly error: string | null;
-  };
 
   const URL_OR_HANDLE_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|(?:https?|ftp|file|javascript|data|mailto):|\/\/|(?:www\.|mobile\.)?(?:pixiv\.net|x\.com|twitter\.com|danbooru\.donmai\.us|e-hentai\.org|exhentai\.org|pawchive\.(?:pw|st))(?:[/:?#]|$)|@[A-Za-z0-9_]{1,15}$)/;
 
@@ -88,16 +94,19 @@
   const browseScope = createDanbooruRequestScope();
   const submitTracker = createCollectSubmitTracker();
   let countController = new AbortController();
+  const previews = new PreviewQueue();
+
   onDestroy(() => {
     resolveController.abort();
     browseScope.cancel();
     countController.abort();
+    previews.setLimit(0);
   });
 
+  let omniboxEl = $state<HTMLTextAreaElement | null>(null);
   let input = $state("");
-  type Lookup = { sites: CollectSite[]; response?: CollectResolveResponse; error?: string };
-  let lookups = $state.raw<Lookup[]>([]);
-  let chosenArtistId: number | undefined;
+  let lookups = $state.raw<CollectDraftLookup[]>([]);
+  let chosenArtistId = $state<number | undefined>(undefined);
   const artistChoiceGroup = $derived(lookups.find((group) => group.response?.artist_candidates?.length));
   const resolving = $derived(lookups.some((group) => !group.response && group.error === undefined));
   let submitError = $state<string | null>(null);
@@ -106,13 +115,68 @@
 
   let sources = $state.raw<CollectSourceSpec[]>([]);
   let selections = $state.raw<Record<string, SourceSelectionState>>({});
-  let pagesBySource = $state.raw<Record<string, SourcePageCache>>({});
+  let pagesBySource = $state.raw<Record<string, CollectSourcePageCache>>({});
   const siteStatuses = $derived(lookups.flatMap((group) => group.response?.site_statuses ?? []));
   const incomingSources = $derived(lookups.flatMap((group) => group.response?.sources ?? []));
   let activeSourceId = $state<string | null>(null);
+  let hydratedDatasetId = $state<string | null>(null);
 
+  $effect(() => {
+    const id = datasetId;
+    untrack(() => {
+      resolveController.abort();
+      browseScope.cancel();
+      countController.abort();
+      countController = new AbortController();
+      submitTracker.reset();
 
-  useOverlay(() => open, { id: "collect-workbench" });
+      const draft = readCollectDraft(id);
+      if (draft) {
+        input = draft.input;
+        if (draft.sites.length > 0) prefs.setCollectSites(draft.sites);
+        chosenArtistId = draft.chosenArtistId;
+        lookups = [...draft.lookups];
+        sources = [...draft.sources];
+        selections = { ...draft.selections };
+        activeSourceId = draft.activeSourceId;
+        pagesBySource = readCollectMemoryPages(id);
+        submitError = null;
+        hydratedDatasetId = id;
+        if (draft.activeSourceId && !pagesBySource[draft.activeSourceId]) {
+          void loadSourcePage(draft.activeSourceId, false);
+        }
+      } else {
+        input = "";
+        chosenArtistId = undefined;
+        lookups = [];
+        sources = [];
+        selections = {};
+        pagesBySource = {};
+        activeSourceId = null;
+        submitError = null;
+        hydratedDatasetId = id;
+      }
+    });
+  });
+
+  $effect(() => {
+    if (hydratedDatasetId !== datasetId) return;
+    writeCollectDraft({
+      datasetId,
+      input,
+      sites: prefs.collectSites,
+      chosenArtistId,
+      lookups,
+      sources,
+      selections,
+      activeSourceId,
+    });
+  });
+
+  $effect(() => {
+    if (hydratedDatasetId !== datasetId) return;
+    writeCollectMemoryPages(datasetId, pagesBySource);
+  });
 
   const previousSourcesStart = $derived.by(() => {
     if (!lookups.some((group) => group.sites.length > 0)) return undefined;
@@ -120,17 +184,29 @@
     return sources.find((source) => !current.has(source.id))?.id;
   });
   const siteLabels = $derived<Record<CollectSite, string>>({
-    danbooru: m.collect_v2_site_danbooru(), pixiv: m.collect_v2_site_pixiv(),
-    twitter: m.collect_v2_site_twitter(), exhentai: m.collect_v2_site_exhentai(), pawchive: m.collect_v2_site_pawchive(),
+    danbooru: m.collect_v2_site_danbooru(),
+    pixiv: m.collect_v2_site_pixiv(),
+    twitter: m.collect_v2_site_twitter(),
+    exhentai: m.collect_v2_site_exhentai(),
+    pawchive: m.collect_v2_site_pawchive(),
   });
   const isUrlInput = $derived.by(() => {
     const tokens = input.trim().split(/\s+/).filter(Boolean);
     return tokens.length > 0 && tokens.every((tok) => URL_OR_HANDLE_RE.test(tok));
   });
 
+  const fallbackGuide = $derived(
+    collectLookupFallback({
+      query: input,
+      isUrlInput,
+      resolving,
+      selectedSites: prefs.collectSites,
+      lookups,
+    }),
+  );
+
   const accountsQ = createQuery(() => ({
     ...accountsQuery(api),
-    enabled: open,
     refetchInterval: (current) =>
       current.state.data && authorizingSite(accountsView(current.state.data)) ? 2000 : false,
   }));
@@ -169,17 +245,16 @@
     activeSource ? pagesBySource[activeSource.id] ?? null : null,
   );
 
-  const previews = new PreviewQueue();
   const capacity = createQuery(() => {
     const site = activeSource?.site as CollectSite | undefined;
     return {
       queryKey: ["collect", "preview-capacity", site],
-      enabled: open && !!site && !!activeCache?.items.length,
+      enabled: !!site && !!activeCache?.items.length,
       queryFn: ({ signal }: { signal: AbortSignal }) => collectPreviewCapacity(api, site!, signal),
       refetchInterval: 3000,
     };
   });
-  $effect(() => previews.setLimit(open ? capacity.data?.limit ?? 0 : 0));
+  $effect(() => previews.setLimit(capacity.data?.limit ?? 0));
 
   const compiledSubmit = $derived.by(() => {
     const entries: { source: CollectSourceSpec; state: SourceSelectionState }[] = [];
@@ -256,15 +331,15 @@
     return site === "exhentai" || site === "pawchive";
   }
 
-  async function resolveGroup(query: string, group: Lookup, signal: AbortSignal, artistId?: number): Promise<CollectResolveResponse | undefined> {
+  async function resolveGroup(query: string, group: CollectDraftLookup, signal: AbortSignal, artistId?: number): Promise<CollectResolveResponse | undefined> {
     const direct = group.sites.length === 0;
-    let result: Lookup;
+    let result: CollectDraftLookup;
     try {
       const response = await resolveCollect(api, datasetId,
-        direct ? { input: query } : { input: query, sites: group.sites, artist_id: artistId }, signal);
-      result = { sites: group.sites, response };
+        direct ? { input: query } : { input: query, sites: [...group.sites], artist_id: artistId }, signal);
+      result = { sites: [...group.sites], response };
     } catch (error) {
-      result = { sites: group.sites, error: apiErrorMessage(error) };
+      result = { sites: [...group.sites], error: apiErrorMessage(error) };
     }
     if (signal.aborted) return;
     if (artistId === undefined && chosenArtistId !== undefined && result.response?.artist_candidates?.some((artist) => artist.id === chosenArtistId)) {
@@ -316,10 +391,23 @@
     chosenArtistId = artistId;
     for (const group of lookups) {
       if (!group.response?.artist_candidates?.some((artist) => artist.id === artistId)) continue;
-      const pending = { sites: group.sites };
+      const pending = { sites: [...group.sites] };
       lookups = lookups.map((item) => item === group ? pending : item);
       void resolveGroup(input.trim(), pending, resolveController.signal, artistId);
     }
+  }
+
+  function focusOmniboxForUrl() {
+    omniboxEl?.focus();
+    omniboxEl?.select();
+  }
+
+  function trySiteSearchFallback() {
+    const query = input.trim();
+    if (!query || resolving) return;
+    prefs.setCollectSites([...prefs.collectSites, "exhentai", "pawchive"]);
+    lookups = [];
+    void handleResolve(query);
   }
 
   function selectSource(sourceId: string) {
@@ -403,6 +491,7 @@
       // Optional metadata: an unavailable count must not hide browsable posts.
     }
   }
+
   function patchSelection(sourceId: string, updater: (cur: SourceSelectionState) => SourceSelectionState) {
     const cur = selections[sourceId];
     if (!cur) return;
@@ -444,6 +533,7 @@
     countController.abort();
     countController = new AbortController();
     submitTracker.reset();
+    chosenArtistId = undefined;
     sources = [];
     selections = {};
     pagesBySource = {};
@@ -480,7 +570,15 @@
         res.skipped_count > 0 ? m.collect_v2_result_skipped({ skipped: res.skipped_count }) : "";
 
       const batchId = res.batch_id;
-      open = false;
+      input = "";
+      chosenArtistId = undefined;
+      sources = [];
+      selections = {};
+      pagesBySource = {};
+      activeSourceId = null;
+      lookups = [];
+      clearCollectDraft(datasetId);
+      onback();
 
       if (batchId) {
         toast.success(`${baseMsg}${skipSuffix}`, {
@@ -509,264 +607,437 @@
   }
 </script>
 
-<Dialog.Root bind:open>
-  <Dialog.Content
-    class="top-[3dvh] flex h-[92dvh] max-h-[92dvh] w-[min(1200px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0"
-    data-testid="collect-workbench"
-  >
-    <div class="flex flex-col gap-2.5 border-b border-line bg-bg1 px-4 py-3">
-      <div class="flex items-start justify-between gap-4 pr-7">
-        <div class="flex flex-col gap-0.5">
-          <Dialog.Title class="text-base font-semibold">{m.collect_v2_title()}</Dialog.Title>
-          <Dialog.Description class="text-xs text-fg3">{m.collect_v2_hint()}</Dialog.Description>
-        </div>
+{#snippet fallbackActions(guide: NonNullable<typeof fallbackGuide>)}
+  <div class="flex flex-wrap items-center gap-2">
+    {#if guide.reason === "directory_error"}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onclick={() => void handleResolve(input.trim())}
+      >
+        {m.common_retry()}
+      </Button>
+    {/if}
+    {#if guide.canTrySiteSearch}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        data-testid="collect-fallback-site-search"
+        onclick={trySiteSearchFallback}
+      >
+        {m.collect_v2_fallback_btn_site_search()}
+      </Button>
+    {/if}
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      data-testid="collect-fallback-paste"
+      onclick={focusOmniboxForUrl}
+    >
+      <Link2Icon class="size-3.5" data-icon="inline-start" />
+      {m.collect_v2_fallback_btn_paste_url()}
+    </Button>
+    {#if guide.reason === "directory_error" || guide.hasAuthIssue}
+      {#if onnetworksettings}
+        <Button type="button" size="sm" variant="ghost" onclick={onnetworksettings}>
+          <Settings2Icon class="size-3.5" data-icon="inline-start" />
+          {m.collect_v2_network_settings()}
+        </Button>
+      {:else}
+        <Button size="sm" variant="ghost" href={resolve("/settings/network")}>
+          <Settings2Icon class="size-3.5" data-icon="inline-start" />
+          {m.collect_v2_network_settings()}
+        </Button>
+      {/if}
+    {/if}
+  </div>
+{/snippet}
+
+<div class="flex min-h-0 flex-1 flex-col bg-bg0" data-testid="collect-workbench">
+  <div class="flex flex-col gap-2.5 border-b border-line bg-bg1 px-7 py-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          class="-ml-2 text-fg2 hover:text-fg"
+          data-testid="collect-back"
+          onclick={onback}
+        >
+          <ArrowLeftIcon class="size-3.5" data-icon="inline-start" />
+          {m.collect_v2_back_to_collect()}
+          <Kbd class="ml-1">Esc</Kbd>
+        </Button>
+        <span class="h-3.5 w-px bg-line2" aria-hidden="true"></span>
+        <h2 class="text-sm font-semibold text-fg">{m.collect_v2_title()}</h2>
+        <span class="hidden text-xs text-fg3 lg:inline">{m.collect_v2_hint()}</span>
       </div>
 
-      <form class="flex flex-col gap-2" onsubmit={(event) => {
-        event.preventDefault();
-        void handleResolve(input.trim());
-      }}>
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
-          <div class="min-w-0 flex-1">
-            <label for="{uid}-omnibox" class="sr-only">{m.collect_v2_input_label()}</label>
-            <Textarea
-              id="{uid}-omnibox"
-              data-testid="collect-omnibox"
-              rows={isUrlInput ? 2 : 1}
-              class="min-h-control resize-none py-2 text-sm"
-              placeholder={m.collect_v2_input_placeholder()}
-              value={input}
-              oninput={(event) => updateInput(event.currentTarget.value)}
-              onkeydown={onInputKeydown}
-            />
-          </div>
-
-          <Button
-            type="submit"
-            size="sm"
-            class="shrink-0 sm:mt-0.5"
-            disabled={!input.trim() || resolving}
-            data-testid="collect-resolve-btn"
-          >
-            {#if resolving}
-              <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
-              {m.collect_v2_resolving()}
-            {:else}
-              <SearchIcon class="size-4" data-icon="inline-start" />
-              {m.collect_v2_resolve_btn()}
-            {/if}
-          </Button>
-        </div>
-
-        {#if !isUrlInput}
-          <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
-            {#each COLLECT_SITES as site (site)}
-              {@const checked = prefs.collectSites.includes(site)}
-              <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
-                class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
-                disabled={resolving || (checked && prefs.collectSites.length === 1)}
-                onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
-                {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
-                {siteLabels[site]}
-              </Button>
-            {/each}
-          </div>
-        {/if}
-        {#each lookups as group (group.sites.join(","))}
-          {@const sites = group.sites.map((site) => siteLabels[site]).join(" / ")}
-          {@const response = group.response}
-          {@const siteSearch = independent(group.sites[0])}
-          {@const feedback = response && collectLookupFeedback(response, { sites, query: input.trim(), siteSearch })}
-          {#if group.error !== undefined}
-            <p class="text-xs text-danger" role="alert" data-testid="collect-artist-status">{sites ? sites + ": " : ""}{group.error}</p>
-          {:else if !response && sites}
-            <p class="text-xs text-fg3" role="status">{m.collect_v2_sites_pending({ sites })}</p>
-          {:else if feedback}
-            {#if feedback.summary}
-              <p class={["text-sm text-fg", !siteSearch && "font-medium"]} role="status"
-                data-testid={siteSearch ? "collect-site-status" : "collect-artist-status"}>
-                {feedback.summary}
-              </p>
-            {/if}
-            {#if feedback.notice}
-              <p class="text-xs text-warn" role="status">{feedback.notice}</p>
-            {/if}
-            {#if group === artistChoiceGroup && response?.artist_candidates?.length}
-              {#if siteSearch}<p class="text-sm text-fg">{m.collect_v2_artist_choose({ query: input.trim() })}</p>{/if}
-              <ul class="flex max-h-40 flex-col gap-1 overflow-y-auto p-1" data-testid="collect-artist-choices">
-                {#each response.artist_candidates as artist (artist.id)}
-                  <li>
-                    <Button type="button" size="sm" variant="outline" class="h-auto max-w-full gap-2 whitespace-normal text-left"
-                      aria-label={artist.name} aria-describedby="{uid}-artist-{artist.id}"
-                      onclick={() => chooseArtist(artist.id)}>
-                      <span class="min-w-0 break-all">{artist.name}</span>
-                      <span id="{uid}-artist-{artist.id}" class="min-w-0 break-all text-xs text-fg3">
-                        {artist.other_names?.join(", ")} #{artist.id}
-                      </span>
-                    </Button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-            {#each feedback.warnings as warning (warning)}
-              <p class="text-xs text-warn" role="status">{warning}</p>
-            {/each}
-          {/if}
-        {/each}
-      </form>
+      {#if onnetworksettings}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onclick={onnetworksettings}
+          data-testid="collect-network-settings"
+        >
+          <Settings2Icon class="size-3.5" data-icon="inline-start" />
+          {m.collect_v2_network_settings()}
+        </Button>
+      {:else}
+        <Button
+          variant="outline"
+          size="sm"
+          href={resolve("/settings/network")}
+          data-testid="collect-network-settings"
+        >
+          <Settings2Icon class="size-3.5" data-icon="inline-start" />
+          {m.collect_v2_network_settings()}
+        </Button>
+      {/if}
     </div>
 
-    <div class="flex min-h-0 flex-1 flex-col md:flex-row">
-      <CollectSourceRail
-        {sources}
-        {previousSourcesStart}
-        {selections}
-        {activeSourceId}
-        siteStatuses={effectiveSiteStatuses}
-        authorizingSite={pendingAuthSite}
-        onselectsource={selectSource}
-        ontoggleenabled={(sourceId) =>
-          patchSelection(sourceId, (cur) => toggleSourceEnabled(cur))}
-        onauthorizesite={(site) => void authorizeSite(site)}
-        onclearall={clearAll}
-      />
-
-      <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg0">
-        {#if activeSource && activeSelection}
-          <CollectRangeBar
-            source={activeSource}
-            selection={activeSelection}
-            loadedItems={activeCache?.items ?? []}
-            onchangemode={(mode: CollectRangeMode) =>
-              patchSelection(activeSource.id, (cur) => setRangeMode(activeSource, cur, mode))}
-            onchangetopn={(n: number) =>
-              patchSelection(activeSource.id, (cur) => setTopN(cur, n))}
-            onchangepages={(start: number, end: number) =>
-              patchSelection(activeSource.id, (cur) => setPageRange(activeSource, cur, start, end))}
-            ononlynew={() =>
-              patchSelection(activeSource.id, (cur) =>
-                selectOnlyNewItems(cur, activeCache?.items ?? []),
-              )}
-            onchangedanboorufilters={updateDanbooruFilters}
+    <form class="flex flex-col gap-2" onsubmit={(event) => {
+      event.preventDefault();
+      void handleResolve(input.trim());
+    }}>
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+        <div class="min-w-0 flex-1">
+          <label for="{uid}-omnibox" class="sr-only">{m.collect_v2_input_label()}</label>
+          <Textarea
+            bind:ref={omniboxEl}
+            id="{uid}-omnibox"
+            data-testid="collect-omnibox"
+            rows={isUrlInput ? 2 : 1}
+            class="min-h-control resize-none py-2 text-sm"
+            placeholder={m.collect_v2_input_placeholder()}
+            value={input}
+            oninput={(event) => updateInput(event.currentTarget.value)}
+            onkeydown={onInputKeydown}
           />
+        </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto p-3" data-testid="collect-grid-scroll">
-            {#if activeCache?.error && !activeCache.items.length}
-              <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                <p class="text-sm text-danger" role="alert">{activeCache.error}</p>
+        <Button
+          type="submit"
+          size="sm"
+          class="shrink-0 sm:mt-0.5"
+          disabled={!input.trim() || resolving}
+          data-testid="collect-resolve-btn"
+        >
+          {#if resolving}
+            <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
+            {m.collect_v2_resolving()}
+          {:else}
+            <SearchIcon class="size-4" data-icon="inline-start" />
+            {m.collect_v2_resolve_btn()}
+          {/if}
+        </Button>
+      </div>
+
+      {#if !isUrlInput}
+        <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
+          {#each COLLECT_SITES as site (site)}
+            {@const checked = prefs.collectSites.includes(site)}
+            <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
+              class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
+              disabled={resolving || (checked && prefs.collectSites.length === 1)}
+              onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
+              {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
+              {siteLabels[site]}
+            </Button>
+          {/each}
+        </div>
+      {/if}
+
+      {#each lookups as group (group.sites.join(","))}
+        {@const sites = group.sites.map((site) => siteLabels[site]).join(" / ")}
+        {@const response = group.response}
+        {@const siteSearch = independent(group.sites[0])}
+        {@const feedback = response && collectLookupFeedback(response, { sites, query: input.trim(), siteSearch })}
+        {#if group.error !== undefined}
+          <p class="text-xs text-danger" role="alert" data-testid="collect-artist-status">{sites ? sites + ": " : ""}{group.error}</p>
+        {:else if !response && sites}
+          <p class="text-xs text-fg3" role="status">{m.collect_v2_sites_pending({ sites })}</p>
+        {:else if feedback}
+          {#if feedback.summary}
+            <p class={["text-sm text-fg", !siteSearch && "font-medium"]} role="status"
+              data-testid={siteSearch ? "collect-site-status" : "collect-artist-status"}>
+              {feedback.summary}
+            </p>
+          {/if}
+          {#if feedback.notice}
+            <p class="text-xs text-warn" role="status">{feedback.notice}</p>
+          {/if}
+          {#if group === artistChoiceGroup && response?.artist_candidates?.length}
+            {#if siteSearch}<p class="text-sm text-fg">{m.collect_v2_artist_choose({ query: input.trim() })}</p>{/if}
+            <ul class="flex max-h-40 flex-col gap-1 overflow-y-auto p-1" data-testid="collect-artist-choices">
+              {#each response.artist_candidates as artist (artist.id)}
+                <li>
+                  <Button type="button" size="sm" variant="outline" class="h-auto max-w-full gap-2 whitespace-normal text-left"
+                    aria-label={artist.name} aria-describedby="{uid}-artist-{artist.id}"
+                    onclick={() => chooseArtist(artist.id)}>
+                    <span class="min-w-0 break-all">{artist.name}</span>
+                    <span id="{uid}-artist-{artist.id}" class="min-w-0 break-all text-xs text-fg3">
+                      {artist.other_names?.join(", ")} #{artist.id}
+                    </span>
+                  </Button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#each feedback.warnings as warning (warning)}
+            <p class="text-xs text-warn" role="status">{warning}</p>
+          {/each}
+        {/if}
+      {/each}
+
+      {#if fallbackGuide && activeSource}
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line2 bg-bg2 px-3 py-2"
+          data-testid="collect-fallback-guide"
+        >
+          <div class="flex min-w-0 items-center gap-2 text-xs text-fg2">
+            <TriangleAlertIcon class="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+            <span class="font-medium text-fg">
+              {#if fallbackGuide.reason === "directory_error"}
+                {m.collect_v2_fallback_dir_error_title()}
+              {:else if fallbackGuide.reason === "no_linked_accounts"}
+                {m.collect_v2_fallback_no_accounts_title()}
+              {:else if fallbackGuide.reason === "artist_not_found"}
+                {m.collect_v2_fallback_not_found_title()}
+              {:else}
+                {m.collect_v2_fallback_site_empty_title()}
+              {/if}
+            </span>
+          </div>
+          {@render fallbackActions(fallbackGuide)}
+        </div>
+      {/if}
+    </form>
+  </div>
+
+  <div class="flex min-h-0 flex-1 flex-col md:flex-row">
+    <CollectSourceRail
+      {sources}
+      {previousSourcesStart}
+      {selections}
+      {activeSourceId}
+      siteStatuses={effectiveSiteStatuses}
+      authorizingSite={pendingAuthSite}
+      onselectsource={selectSource}
+      ontoggleenabled={(sourceId) =>
+        patchSelection(sourceId, (cur) => toggleSourceEnabled(cur))}
+      onauthorizesite={(site) => void authorizeSite(site)}
+      onclearall={clearAll}
+    />
+
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg0">
+      {#if activeSource && activeSelection}
+        <CollectRangeBar
+          source={activeSource}
+          selection={activeSelection}
+          loadedItems={activeCache?.items ?? []}
+          onchangemode={(mode: CollectRangeMode) =>
+            patchSelection(activeSource.id, (cur) => setRangeMode(activeSource, cur, mode))}
+          onchangetopn={(n: number) =>
+            patchSelection(activeSource.id, (cur) => setTopN(cur, n))}
+          onchangepages={(start: number, end: number) =>
+            patchSelection(activeSource.id, (cur) => setPageRange(activeSource, cur, start, end))}
+          ononlynew={() =>
+            patchSelection(activeSource.id, (cur) =>
+              selectOnlyNewItems(cur, activeCache?.items ?? []),
+            )}
+          onchangedanboorufilters={updateDanbooruFilters}
+        />
+
+        <div class="min-h-0 flex-1 overflow-y-auto p-3" data-testid="collect-grid-scroll">
+          {#if activeCache?.error && !activeCache.items.length}
+            <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
+              <p class="text-sm text-danger" role="alert">{activeCache.error}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onclick={() => void loadSourcePage(activeSource.id, false)}
+              >
+                {m.common_retry()}
+              </Button>
+            </div>
+          {:else if activeCache?.loading && activeCache.items.length === 0}
+            <div class="flex items-center justify-center gap-2 py-16 text-sm text-fg3">
+              <LoaderCircleIcon class="size-5 animate-spin" aria-hidden="true" />
+              {m.collect_v2_loading()}
+            </div>
+          {:else if !activeCache || activeCache.items.length === 0}
+            <div class="flex items-center justify-center py-16 text-sm text-fg3">
+              {m.collect_v2_empty_grid()}
+            </div>
+          {:else}
+            {#if capacity.isError}
+              <p class="py-2 text-xs text-danger" role="alert">{apiErrorMessage(capacity.error)}</p>
+            {:else if capacity.data?.limit === 0}
+              <p class="py-2 text-xs text-fg3" role="status">{m.collect_v2_preview_waiting()}</p>
+            {/if}
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-2.5">
+              {#each activeCache.items as item, idx (item.id)}
+                <CollectCard
+                  {item}
+                  index={idx}
+                  previewUrl={collectMediaUrl(api, item.preview_url)}
+                  {previews}
+                  selected={isItemSelected(activeSource, activeSelection, item, idx)}
+                  excluded={isItemExplicitlyExcluded(activeSource, activeSelection, item, idx)}
+                  onclick={(itemIdx, shiftKey) =>
+                    patchSelection(activeSource.id, (cur) =>
+                      clickCollectItem(activeSource, cur, activeCache.items, itemIdx, shiftKey),
+                    )}
+                  onselectuntil={(itemIdx) =>
+                    patchSelection(activeSource.id, (cur) =>
+                      selectUntilItem(activeSource, cur, activeCache.items, itemIdx),
+                    )}
+                />
+              {/each}
+            </div>
+
+            {#if activeCache.error}
+              <p class="mt-4 text-center text-xs text-danger" role="alert">{activeCache.error}</p>
+            {/if}
+            {#if activeCache.nextCursor}
+              <div class="mt-4 flex justify-center">
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  onclick={() => void loadSourcePage(activeSource.id, false)}
+                  disabled={activeCache.loading}
+                  data-testid="collect-load-more"
+                  onclick={() => void loadSourcePage(activeSource.id, true)}
                 >
-                  {m.common_retry()}
+                  {#if activeCache.loading}
+                    <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
+                  {/if}
+                  {m.collect_v2_load_more()}
                 </Button>
               </div>
-            {:else if activeCache?.loading && activeCache.items.length === 0}
-              <div class="flex items-center justify-center gap-2 py-16 text-sm text-fg3">
-                <LoaderCircleIcon class="size-5 animate-spin" aria-hidden="true" />
-                {m.collect_v2_loading()}
-              </div>
-            {:else if !activeCache || activeCache.items.length === 0}
-              <div class="flex items-center justify-center py-16 text-sm text-fg3">
-                {m.collect_v2_empty_grid()}
-              </div>
-            {:else}
-              {#if capacity.isError}
-                <p class="py-2 text-xs text-danger" role="alert">{apiErrorMessage(capacity.error)}</p>
-              {:else if capacity.data?.limit === 0}
-                <p class="py-2 text-xs text-fg3" role="status">{m.collect_v2_preview_waiting()}</p>
-              {/if}
-              <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                {#each activeCache.items as item, idx (item.id)}
-                  <CollectCard
-                    {item}
-                    index={idx}
-                    previewUrl={collectMediaUrl(api, item.preview_url)}
-                    {previews}
-                    selected={isItemSelected(activeSource, activeSelection, item, idx)}
-                    excluded={isItemExplicitlyExcluded(activeSource, activeSelection, item, idx)}
-                    onclick={(itemIdx, shiftKey) =>
-                      patchSelection(activeSource.id, (cur) =>
-                        clickCollectItem(activeSource, cur, activeCache.items, itemIdx, shiftKey),
-                      )}
-                    onselectuntil={(itemIdx) =>
-                      patchSelection(activeSource.id, (cur) =>
-                        selectUntilItem(activeSource, cur, activeCache.items, itemIdx),
-                      )}
-                  />
-                {/each}
-              </div>
-
-              {#if activeCache.error}
-                <p class="mt-4 text-center text-xs text-danger" role="alert">{activeCache.error}</p>
-              {/if}
-              {#if activeCache.nextCursor}
-                <div class="mt-4 flex justify-center">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={activeCache.loading}
-                    data-testid="collect-load-more"
-                    onclick={() => void loadSourcePage(activeSource.id, true)}
-                  >
-                    {#if activeCache.loading}
-                      <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
-                    {/if}
-                    {m.collect_v2_load_more()}
-                  </Button>
-                </div>
-              {/if}
             {/if}
-          </div>
-        {:else}
-          <div class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-fg3">
-            <SparklesIcon class="size-6 text-fg3" aria-hidden="true" />
-            <p class="max-w-md text-sm">{m.collect_v2_empty_rail()}</p>
-          </div>
-        {/if}
-      </main>
-    </div>
-
-    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-bg1 px-4 py-2.5">
-      <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-        {#if footerTotals.sourceCount > 0}
-          <span class="text-xs font-medium text-fg tabular-nums" data-testid="collect-footer-summary">
-            {m.collect_v2_footer_summary({
-              sources: footerTotals.sourceCount,
-              count: footerCountLabel,
-            })}
-          </span>
-        {:else}
-          <span class="text-xs text-fg3">{m.collect_v2_footer_empty()}</span>
-        {/if}
-        {#if submitError}
-          <span class="text-xs text-danger" role="alert">{submitError}</span>
-        {/if}
-      </div>
-
-      <div class="flex items-center gap-2">
-        <Button type="button" variant="ghost" size="sm" onclick={() => (open = false)}>
-          {m.common_cancel()}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={compiledSubmit.length === 0 || submitting}
-          data-testid="collect-submit-btn"
-          onclick={() => void handleSubmit()}
-        >
-          {#if submitting}
-            <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
-            {m.collect_v2_submitting()}
-          {:else}
-            {m.collect_v2_submit()}
           {/if}
-        </Button>
-      </div>
+        </div>
+      {:else if fallbackGuide}
+        <div class="flex flex-1 items-center justify-center overflow-y-auto p-6">
+          <div
+            class="flex w-full max-w-xl flex-col gap-3 rounded-lg border border-line2 bg-bg1 p-5"
+            data-testid="collect-fallback-guide"
+          >
+            <div class="flex items-center gap-2">
+              <TriangleAlertIcon class="size-4 shrink-0 text-warn" aria-hidden="true" />
+              <h3 class="text-sm font-semibold text-fg">
+                {#if fallbackGuide.reason === "directory_error"}
+                  {m.collect_v2_fallback_dir_error_title()}
+                {:else if fallbackGuide.reason === "no_linked_accounts"}
+                  {m.collect_v2_fallback_no_accounts_title()}
+                {:else if fallbackGuide.reason === "artist_not_found"}
+                  {m.collect_v2_fallback_not_found_title()}
+                {:else}
+                  {m.collect_v2_fallback_site_empty_title()}
+                {/if}
+              </h3>
+            </div>
+            <p class="text-xs leading-relaxed text-fg2">
+              {#if fallbackGuide.reason === "directory_error"}
+                {m.collect_v2_fallback_dir_error_body()}
+              {:else if fallbackGuide.reason === "no_linked_accounts"}
+                {m.collect_v2_fallback_no_accounts_body({ name: fallbackGuide.artistName ?? fallbackGuide.query })}
+              {:else if fallbackGuide.reason === "artist_not_found"}
+                {m.collect_v2_fallback_not_found_body()}
+              {:else}
+                {m.collect_v2_fallback_site_empty_body()}
+              {/if}
+            </p>
+            <p class="rounded border border-line bg-bg0 px-3 py-2 font-mono text-2xs text-fg3">
+              {m.collect_v2_entry_direct_examples()}
+            </p>
+            {@render fallbackActions(fallbackGuide)}
+          </div>
+        </div>
+      {:else}
+        <div class="flex flex-1 items-center justify-center overflow-y-auto p-6" data-testid="collect-entry-guide">
+          <div class="flex w-full max-w-3xl flex-col gap-4">
+            <div class="flex flex-col gap-1">
+              <h3 class="text-sm font-semibold text-fg">{m.collect_v2_entry_title()}</h3>
+              <p class="text-xs text-fg3">{m.collect_v2_hint()}</p>
+            </div>
+            <div class="grid gap-3 md:grid-cols-3">
+              <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-bg1 p-4">
+                <div class="flex items-center gap-2 text-xs font-medium text-fg">
+                  <CompassIcon class="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+                  {m.collect_v2_entry_directory_title()}
+                </div>
+                <p class="text-xs leading-relaxed text-fg2">{m.collect_v2_entry_directory_body()}</p>
+              </div>
+              <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-bg1 p-4">
+                <div class="flex items-center gap-2 text-xs font-medium text-fg">
+                  <SearchIcon class="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+                  {m.collect_v2_entry_site_title()}
+                </div>
+                <p class="text-xs leading-relaxed text-fg2">{m.collect_v2_entry_site_body()}</p>
+              </div>
+              <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-bg1 p-4">
+                <div class="flex items-center gap-2 text-xs font-medium text-fg">
+                  <Link2Icon class="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+                  {m.collect_v2_entry_direct_title()}
+                </div>
+                <p class="text-xs leading-relaxed text-fg2">{m.collect_v2_entry_direct_body()}</p>
+              </div>
+            </div>
+            <p class="rounded-md border border-line bg-bg1 px-3 py-2 font-mono text-2xs text-fg3">
+              {m.collect_v2_entry_direct_examples()}
+            </p>
+          </div>
+        </div>
+      {/if}
+    </main>
+  </div>
+
+  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-bg1 px-7 py-2.5">
+    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+      {#if footerTotals.sourceCount > 0}
+        <span class="text-xs font-medium text-fg tabular-nums" data-testid="collect-footer-summary">
+          {m.collect_v2_footer_summary({
+            sources: footerTotals.sourceCount,
+            count: footerCountLabel,
+          })}
+        </span>
+      {:else}
+        <span class="text-xs text-fg3">{m.collect_v2_footer_empty()}</span>
+      {/if}
+      {#if submitError}
+        <span class="text-xs text-danger" role="alert">{submitError}</span>
+      {/if}
     </div>
-  </Dialog.Content>
-</Dialog.Root>
+
+    <div class="flex items-center gap-2">
+      <Button type="button" variant="ghost" size="sm" onclick={onback}>
+        {m.collect_v2_back_to_collect()}
+      </Button>
+      <Button
+        type="button"
+        variant="primary"
+        size="sm"
+        disabled={compiledSubmit.length === 0 || submitting}
+        data-testid="collect-submit-btn"
+        onclick={() => void handleSubmit()}
+      >
+        {#if submitting}
+          <LoaderCircleIcon class="size-4 animate-spin" data-icon="inline-start" />
+          {m.collect_v2_submitting()}
+        {:else}
+          {m.collect_v2_submit()}
+        {/if}
+      </Button>
+    </div>
+  </div>
+</div>

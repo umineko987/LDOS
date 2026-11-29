@@ -21,6 +21,7 @@ describe("nav routes", () => {
 
   it("识别数据集阶段", () => {
     expect(stageOf("/datasets/[id]/atlas")).toBe("atlas");
+    expect(stageOf("/datasets/[id]/collect/online")).toBe("collect");
     expect(stageOf("/datasets/[id]/review")).toBeNull();
     expect(stageOf("/datasets/[id]/unknown")).toBeNull();
     expect(stageOf("/jobs")).toBeNull();
@@ -29,6 +30,7 @@ describe("nav routes", () => {
 
   it("算出上一级", () => {
     expect(parentPath("/datasets/[id]/export", { id: "d1" })).toBe("/");
+    expect(parentPath("/datasets/[id]/collect/online", { id: "d 1" })).toBe("/datasets/d%201/collect");
     expect(parentPath("/library/[sourceId]/[[directoryId]]", { sourceId: "s 1", directoryId: "7" })).toBe(
       "/library/s%201",
     );

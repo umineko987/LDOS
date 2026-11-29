@@ -9,6 +9,7 @@
   import { toast } from "svelte-sonner";
 
   import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
@@ -29,7 +30,6 @@
     type DatasetRootCreate,
     type MemberFilter,
   } from "#lib/api/queries/datasets.ts";
-  import OnlineWorkbench from "#lib/components/collect/online-workbench.svelte";
   import LibraryPicker from "#lib/components/collect/library-picker.svelte";
   import PathDialog from "#lib/components/collect/path-dialog.svelte";
   import RootsBar from "#lib/components/collect/roots-bar.svelte";
@@ -66,7 +66,6 @@
 
   let pathOpen = $state(false);
   let libraryOpen = $state(false);
-  let workbenchOpen = $state(false);
   let removing = $state<DatasetRoot | null>(null);
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
@@ -171,11 +170,7 @@
   }
 
   function openWorkbench() {
-    workbenchOpen = true;
-  }
-
-  function viewCrawl(batchId: string) {
-    void goto(`#/jobs/crawls/${encodeURIComponent(batchId)}`);
+    void goto(resolve("/datasets/[id]/collect/online", { id }));
   }
 
   async function hash() {
@@ -315,7 +310,7 @@
   <Button variant="outline" {size} onclick={() => (libraryOpen = true)} data-testid="collect-add-library">
     <LibraryIcon />{m.collect_add_library()}
   </Button>
-  <Button variant="outline" {size} onclick={openWorkbench} data-testid="collect-add-crawl">
+  <Button variant="outline" {size} href={resolve("/datasets/[id]/collect/online", { id })} data-testid="collect-add-crawl">
     <GlobeIcon />{m.collect_add_crawl()}
   </Button>
 {/snippet}
@@ -471,7 +466,6 @@
 
 <PathDialog bind:open={pathOpen} onsubmit={(path) => addRoot({ path }, path)} />
 <LibraryPicker bind:open={libraryOpen} onsubmit={addRoot} />
-<OnlineWorkbench datasetId={id} bind:open={workbenchOpen} onjobs={viewCrawl} />
 
 <Dialog.Root
   open={removing !== null}

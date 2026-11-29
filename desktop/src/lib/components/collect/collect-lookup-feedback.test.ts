@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CollectResolveResponse } from "#lib/api/queries/collect.ts";
 import type { CollectSourceSpec } from "#lib/domain/collect-range.ts";
 import { m } from "#lib/paraglide/messages.js";
-import { collectLookupFeedback } from "./collect-lookup-feedback.ts";
+import { collectLookupFallback, collectLookupFeedback } from "./collect-lookup-feedback.ts";
 
 const empty: CollectResolveResponse = { resolved_mode: "keyword", sources: [], site_statuses: [], warnings: [] };
 const eh = { sites: "EH", query: "Alice", siteSearch: true };
@@ -66,5 +66,85 @@ describe("Collect lookup feedback", () => {
     };
     const response = { ...empty, sources: [fallback] };
     expect(collectLookupFeedback(response, { ...eh, sites: "Pawchive" }).summary).toBe(m.collect_v2_paw_post_search());
+  });
+});
+
+describe("Collect lookup fallback guide", () => {
+  it("stays hidden while resolving, on URL inputs, when choosing candidates, or when sources exist", () => {
+    expect(collectLookupFallback({
+      query: "Alice", isUrlInput: false, resolving: true, selectedSites: ["danbooru"],
+      lookups: [{ sites: ["danbooru"] }],
+    })).toBeNull();
+    expect(collectLookupFallback({
+      query: "https://www.pixiv.net/users/42", isUrlInput: true, resolving: false, selectedSites: ["pixiv"],
+      lookups: [{ sites: [], response: empty }],
+    })).toBeNull();
+    expect(collectLookupFallback({
+      query: "Alice", isUrlInput: false, resolving: false, selectedSites: ["danbooru"],
+      lookups: [{ sites: ["danbooru"], response: { ...empty, artist_candidates: [{ id: 1, name: "one" }] } }],
+    })).toBeNull();
+    expect(collectLookupFallback({
+      query: "Alice", isUrlInput: false, resolving: false, selectedSites: ["exhentai"],
+      lookups: [{ sites: ["exhentai"], response: { ...empty, sources: [gallery] } }],
+    })).toBeNull();
+  });
+
+  it("classifies directory errors and suggests retrying or direct links", () => {
+    expect(collectLookupFallback({
+      query: "offline", isUrlInput: false, resolving: false, selectedSites: ["danbooru", "pixiv"],
+      lookups: [{ sites: ["danbooru"], error: "目录暂不可用" }],
+    })).toEqual({
+      reason: "directory_error",
+      query: "offline",
+      canTrySiteSearch: false,
+      hasAuthIssue: false,
+    });
+  });
+
+  it("classifies missing Danbooru artists and offers EH/Pawchive fallback when unselected", () => {
+    expect(collectLookupFallback({
+      query: "unknown", isUrlInput: false, resolving: false, selectedSites: ["pixiv"],
+      lookups: [{ sites: ["pixiv"], response: empty }],
+    })).toEqual({
+      reason: "artist_not_found",
+      query: "unknown",
+      canTrySiteSearch: true,
+      hasAuthIssue: false,
+    });
+  });
+
+  it("classifies matched artists without linked accounts", () => {
+    expect(collectLookupFallback({
+      query: "solo", isUrlInput: false, resolving: false, selectedSites: ["pixiv", "exhentai", "pawchive"],
+      lookups: [
+        { sites: ["pixiv"], response: { ...empty, artist: { id: 77, name: "solo" } } },
+        { sites: ["exhentai"], response: empty },
+        { sites: ["pawchive"], response: empty },
+      ],
+    })).toEqual({
+      reason: "no_linked_accounts",
+      query: "solo",
+      artistName: "solo",
+      canTrySiteSearch: false,
+      hasAuthIssue: false,
+    });
+  });
+
+  it("classifies empty independent site searches and tracks auth issues", () => {
+    expect(collectLookupFallback({
+      query: "nobody", isUrlInput: false, resolving: false, selectedSites: ["exhentai"],
+      lookups: [{
+        sites: ["exhentai"],
+        response: {
+          ...empty,
+          site_statuses: [{ site: "exhentai", authorized: false, state: "required", summary: "" }],
+        },
+      }],
+    })).toEqual({
+      reason: "site_no_matches",
+      query: "nobody",
+      canTrySiteSearch: true,
+      hasAuthIssue: true,
+    });
   });
 });
