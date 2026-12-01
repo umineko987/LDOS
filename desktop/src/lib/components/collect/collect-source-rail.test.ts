@@ -35,8 +35,9 @@ describe("collect source rail", () => {
     expect(body.replace(/<!--[^>]*-->/g, "")).toContain(`>${name()}</span>`);
   });
 
-  it("shows sign-in separately even when there are no sources", async () => {
+  it("shows quiet idle state and sign-in separately when there are no sources", async () => {
     const body = await renderRail([], [{ site: "exhentai", authorized: false, state: "required", summary: "" }]);
+    expect(body).toContain(m.collect_v2_rail_idle());
     expect(body).toContain(m.collect_v2_auth_required({ site: m.collect_v2_site_exhentai() }));
     expect(body).toContain(m.collect_v2_auth_action());
     expect(body).not.toContain(m.collect_v2_site_no_matches({ sites: m.collect_v2_site_exhentai() }));

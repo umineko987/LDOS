@@ -40,8 +40,12 @@ type plan struct {
 	skipped, conflicts []Row
 }
 
+type taggerProvenance struct {
+	Contributed []string `json:"contributed"`
+}
+
 func editable(state string) bool { return state == "normal" || state == "blank" || state == "missing" }
-func (s *Service) makePlan(ctx context.Context, ids []string, compute func(string, []string) []string, expected map[string]string, tags map[string][]string) (plan, error) {
+func (s *Service) makePlan(ctx context.Context, ids []string, compute func(string, []string) []string, expected map[string]string) (plan, error) {
 	p := plan{total: len(ids), items: []planned{}, skipped: []Row{}, conflicts: []Row{}}
 	entries, e := s.read(ctx, ids)
 	if e != nil {
@@ -70,7 +74,7 @@ func (s *Service) makePlan(ctx context.Context, ids []string, compute func(strin
 				change = "new"
 			}
 		}
-		p.items = append(p.items, planned{id, a, before, after, tags[id], change})
+		p.items = append(p.items, planned{id: id, entry: a, before: before, after: after, change: change})
 	}
 	return p, nil
 }
@@ -129,7 +133,7 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			}
 			var tags any
 			if v.tagger != nil {
-				tags = encode(v.tagger)
+				tags = encode(taggerProvenance{Contributed: v.tagger})
 			}
 			_, e = tx.ExecContext(ctx, `INSERT INTO caption_batch_items(batch_id,asset_id,before_text,before_version,after_text,after_version,tagger_tags_json,write_state,before_bom) VALUES(?,?,?,?,?,?,?,?,?)`, batch, v.id, v.entry.Content, v.entry.DiskVersion, after, afterVersion, tags, state, v.entry.BOM)
 			if e != nil {
@@ -154,22 +158,33 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			s.finishJob(job, true)
 			return nil, e
 		}
-		text := Format(v.after)
-		saved, err := s.deps.WriteAnnotation(ctx, v.id, &text, AnnotationWrite{TXTVersion: v.entry.TXTVersion, DiskVersion: v.entry.DiskVersion})
-		if err != nil {
+		e = s.withJournalItem(ctx, owner, batch, v.id, "planned", func() error {
+			text := Format(v.after)
+			saved, err := s.deps.WriteAnnotation(ctx, v.id, &text, AnnotationWrite{TXTVersion: v.entry.TXTVersion, DiskVersion: v.entry.DiskVersion})
+			if err == nil {
+				if err = s.markWritten(ctx, batch, v.id, saved.DiskVersion); err != nil {
+					return err
+				}
+				stats["written"]++
+				return nil
+			}
 			category, reason := failureReason(err)
 			r := Row{"asset_id": v.id, "reason": reason}
 			if category == "conflicts" {
+				// A definitive CAS rejection is not an interrupted write. Clear the
+				// intent even if the request was cancelled after receiving the rejection.
+				if err = s.discardPlanned(context.WithoutCancel(ctx), batch, v.id); err != nil {
+					return err
+				}
 				conflicts = append(conflicts, r)
 			} else {
 				failed = append(failed, r)
 			}
-		} else {
-			if e = s.markWritten(ctx, batch, v.id, saved.DiskVersion); e != nil {
-				s.finishJob(job, true)
-				return nil, e
-			}
-			stats["written"]++
+			return nil
+		})
+		if e != nil {
+			s.finishJob(job, true)
+			return nil, e
 		}
 		done++
 		s.progress(job, done, writes)
@@ -184,6 +199,7 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 	stats["failed"] = len(failed)
 	pending, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id FROM caption_batch_items WHERE batch_id=? AND write_state='planned'", batch)
 	if e != nil {
+		s.finishJob(job, true)
 		return nil, e
 	}
 	if stats["written"] > 0 || len(pending) > 0 {
@@ -192,17 +208,20 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			state = "writing"
 		}
 		e = s.write(ctx, "UPDATE caption_batches SET stats_json=?,state=? WHERE id=?", encode(stats), state, batch)
-		if stats["written"] > 0 {
-			result["batch_id"] = batch
-			s.publish(owner, batch, kind, stats["written"])
-		}
 	} else {
 		e = s.write(ctx, "DELETE FROM caption_batches WHERE id=?", batch)
 	}
+	if e == nil && stats["written"] > 0 {
+		result["batch_id"] = batch
+		s.publish(owner, batch, kind, stats["written"])
+	}
 	s.finishJob(job, len(failed) > 0 || e != nil)
+	if e != nil {
+		return nil, e
+	}
 	result["conflicts"] = capReports(conflicts)
 	result["failed"] = capReports(failed)
-	return result, e
+	return result, nil
 }
 func (s *Service) RunOps(ctx context.Context, id string, o OpsOptions) (Row, error) {
 	return s.runOps(ctx, captionOwner{id: id}, o)
@@ -232,7 +251,7 @@ func (s *Service) runOps(ctx context.Context, owner captionOwner, o OpsOptions) 
 		if e != nil {
 			return nil, e
 		}
-		p, e := s.makePlan(ctx, ids, func(_ string, b []string) []string { return ApplyOps(b, o.Ops, trigger) }, o.ExpectedVersions, nil)
+		p, e := s.makePlan(ctx, ids, func(_ string, b []string) []string { return ApplyOps(b, o.Ops, trigger) }, o.ExpectedVersions)
 		if e != nil {
 			return nil, e
 		}
@@ -260,7 +279,7 @@ func (s *Service) editLocked(ctx context.Context, owner captionOwner, asset, tex
 	if e != nil {
 		return nil, e
 	}
-	p, e := s.makePlan(ctx, ids, func(_ string, _ []string) []string { return Parse(text) }, map[string]string{asset: expected}, nil)
+	p, e := s.makePlan(ctx, ids, func(_ string, _ []string) []string { return Parse(text) }, map[string]string{asset: expected})
 	if e != nil {
 		return nil, e
 	}
@@ -315,9 +334,14 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 			return nil, e
 		}
 		for _, r := range rows {
-			var tags []string
-			_ = json.Unmarshal([]byte(Text(r["tagger_tags_json"])), &tags)
-			previous[Text(r["asset_id"])] = tags
+			var provenance taggerProvenance
+			aid := Text(r["asset_id"])
+			if json.Unmarshal([]byte(Text(r["tagger_tags_json"])), &provenance) == nil {
+				previous[aid] = provenance.Contributed
+			} else {
+				// Legacy arrays recorded model hits, not proven contributions.
+				delete(previous, aid)
+			}
 		}
 	}
 	available := []string{}
@@ -335,18 +359,18 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	}
 	p, e := s.makePlan(ctx, available, func(aid string, b []string) []string {
 		return MergeTagger(b, o.Tags[aid], previous[aid], o.Mode, Text(d["trigger_word"]))
-	}, nil, o.Tags)
+	}, nil)
 	if e != nil {
 		return nil, e
 	}
 	p.total = len(ids)
 	p.skipped = append(missing, p.skipped...)
-	if o.Mode == "fill_empty" {
-		for i := range p.items {
-			if len(p.items[i].before) > 0 {
-				p.items[i].tagger = nil
-			}
+	for i := range p.items {
+		v := &p.items[i]
+		if o.Mode != "merge" && v.change == "unchanged" {
+			continue
 		}
+		v.tagger = taggerContributions(v.before, o.Tags[v.id], previous[v.id], o.Mode, Text(d["trigger_word"]))
 	}
 	params := Row{}
 	for k, v := range o.Params {

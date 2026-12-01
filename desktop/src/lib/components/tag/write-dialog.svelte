@@ -104,7 +104,7 @@
     <Dialog.Footer>
       <Button variant="ghost" onclick={() => (open = false)}>{m.common_cancel()}</Button>
       <Button variant="primary" disabled={!result || changes === 0 || applying} onclick={confirm} data-testid="tag-write-apply">
-        {changes ? m.tag_write_apply({ count: changes }) : m.tag_write_nothing()}
+        {changes ? m.tag_write_apply() : m.tag_write_nothing()}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>

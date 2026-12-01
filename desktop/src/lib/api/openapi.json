@@ -101,6 +101,29 @@
         "title": "AtlasCluster",
         "type": "object"
       },
+      "AtlasDecisionResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DatasetDecisionResponse"
+          },
+          {
+            "properties": {
+              "updated_asset_ids": {
+                "description": "Asset IDs whose decisions were actually changed by the remove or restore.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "updated_asset_ids"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "AtlasDecisionResponse"
+      },
       "AtlasDelta": {
         "description": "当前打标输入相对结果的变化；added/changed 任一大于 0 即 stale。",
         "properties": {
@@ -192,6 +215,10 @@
           "asset_id": {
             "title": "Asset Id",
             "type": "string"
+          },
+          "caption_writable": {
+            "description": "Whether the asset is eligible as input to the export stage; this does not guarantee that a caption can be written.",
+            "type": "boolean"
           },
           "cluster": {
             "title": "Cluster",
@@ -775,6 +802,48 @@
           "data"
         ],
         "title": "AtlasVectors",
+        "type": "object"
+      },
+      "AuthCookieImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cookies": {
+            "title": "Cookies",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cookies"
+        ],
+        "title": "AuthCookieImportRequest",
+        "type": "object"
+      },
+      "AuthPixivOAuthCompleteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AuthPixivOAuthCompleteRequest",
+        "type": "object"
+      },
+      "AuthPixivTokenImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "refresh_token": {
+            "title": "Refresh Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "refresh_token"
+        ],
+        "title": "AuthPixivTokenImportRequest",
         "type": "object"
       },
       "AuthProxyUpdate": {
@@ -2453,9 +2522,11 @@
             ]
           },
           "queued_count": {
+            "description": "Number of units already enumerated at submission time; excludes units discovered later by expanding crawl addresses.",
             "type": "integer"
           },
           "queued_sources": {
+            "description": "Number of crawl addresses queued by this submission.",
             "type": "integer"
           },
           "reused_count": {
@@ -4831,6 +4902,24 @@
           "folder_name": {
             "title": "Folder Name",
             "type": "string"
+          },
+          "gallery_location": {
+            "properties": {
+              "directory_id": {
+                "type": "string"
+              },
+              "source_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source_id",
+              "directory_id"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "gallery_warning": {
             "description": "Gallery registration or indexing warning after a successful file export.",
@@ -9594,6 +9683,78 @@
         "title": "GalleryImportRequest",
         "type": "object"
       },
+      "GalleryPurgeAllTrashErrorResponse": {
+        "properties": {
+          "error": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "details": {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "failed_operation_id": {
+                        "description": "ID of the first trash operation group that failed.",
+                        "type": "string"
+                      },
+                      "purged_items": {
+                        "description": "Number of items in successfully purged groups.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "purged_operations": {
+                        "description": "Number of trash operation groups successfully purged.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "unattempted_operations": {
+                        "description": "Number of groups not attempted after the failure; excludes the failed group.",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "purged_operations",
+                      "purged_items",
+                      "failed_operation_id",
+                      "unattempted_operations"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "not": {
+                      "required": [
+                        "failed_operation_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "const": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details",
+              "retryable"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "GalleryPurgeAllTrashResponse": {
         "properties": {
           "purged_items": {
@@ -10289,6 +10450,28 @@
             "minLength": 1,
             "title": "Operation Id",
             "type": "string"
+          },
+          "sample_names": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Sample Names",
+            "type": "array"
+          },
+          "source_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Names",
+            "type": "array"
+          },
+          "source_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Paths",
+            "type": "array"
           }
         },
         "required": [
@@ -10577,6 +10760,11 @@
               }
             ],
             "title": "Credentials Redacted"
+          },
+          "legacy_selection_required": {
+            "const": true,
+            "description": "Present when a legacy proxy is configured but no shared proxy has been selected.",
+            "type": "boolean"
           },
           "proxy_url": {
             "anyOf": [
@@ -16133,6 +16321,38 @@
         "title": "VaultCookies",
         "type": "object"
       },
+      "VaultPixivManualStart": {
+        "additionalProperties": true,
+        "properties": {
+          "authorization_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authorization Url"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VaultSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "authorization_url"
+        ],
+        "title": "VaultPixivManualStart",
+        "type": "object"
+      },
       "VaultProxyStatus": {
         "additionalProperties": true,
         "properties": {
@@ -16142,6 +16362,11 @@
           },
           "credentials_redacted": {
             "title": "Credentials Redacted",
+            "type": "boolean"
+          },
+          "legacy_selection_required": {
+            "const": true,
+            "description": "Present when a legacy proxy is configured but no shared proxy has been selected.",
             "type": "boolean"
           },
           "proxy_url": {
@@ -16933,6 +17158,112 @@
         "summary": "Auth Clear Browser Profile"
       }
     },
+    "/api/v1/auth/pixiv/oauth/complete": {
+      "post": {
+        "operationId": "auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPixivOAuthCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Complete Pixiv Oauth Api V1 Auth Pixiv Oauth Complete Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Auth Complete Pixiv Oauth"
+      }
+    },
+    "/api/v1/auth/pixiv/oauth/manual": {
+      "post": {
+        "operationId": "auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultPixivManualStart"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Auth Start Pixiv Manual"
+      }
+    },
     "/api/v1/auth/pixiv/oauth/session": {
       "delete": {
         "operationId": "auth_cancel_pixiv_api_v1_auth_pixiv_oauth_session_delete",
@@ -17038,6 +17369,68 @@
           }
         },
         "summary": "Auth Start Pixiv"
+      }
+    },
+    "/api/v1/auth/pixiv/token": {
+      "put": {
+        "operationId": "auth_import_pixiv_token_api_v1_auth_pixiv_token_put",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPixivTokenImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Import Pixiv Token Api V1 Auth Pixiv Token Put"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Auth Import Pixiv Token"
       }
     },
     "/api/v1/auth/proxy": {
@@ -17322,6 +17715,77 @@
         "summary": "Auth Status"
       }
     },
+    "/api/v1/auth/{site}/cookies": {
+      "put": {
+        "operationId": "auth_import_cookies_api_v1_auth__site__cookies_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site",
+            "required": true,
+            "schema": {
+              "title": "Site",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCookieImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultSiteStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyAuthStatus"
+                    }
+                  ],
+                  "title": "Response Auth Import Cookies Api V1 Auth  Site  Cookies Put"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Auth Import Cookies"
+      }
+    },
     "/api/v1/auth/{site}/login/start": {
       "post": {
         "operationId": "auth_start_browser_login_api_v1_auth__site__login_start_post",
@@ -17519,6 +17983,76 @@
           }
         },
         "summary": "Auth Browser Login Session"
+      }
+    },
+    "/api/v1/auth/{site}/login/{session_id}/complete": {
+      "post": {
+        "operationId": "auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site",
+            "required": true,
+            "schema": {
+              "title": "Site",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "legacy",
+              "enum": [
+                "legacy",
+                "vault"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VaultBrowserResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LegacyBrowserLoginResult"
+                    }
+                  ],
+                  "title": "Response Auth Complete Browser Login Api V1 Auth  Site  Login  Session Id  Complete Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Auth Complete Browser Login"
       }
     },
     "/api/v1/caption-batches/{batch_id}/undo": {
@@ -19033,7 +19567,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                  "$ref": "#/components/schemas/AtlasDecisionResponse"
                 }
               }
             },
@@ -19082,7 +19616,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                  "$ref": "#/components/schemas/AtlasDecisionResponse"
                 }
               }
             },
@@ -23483,12 +24017,19 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "changed_asset_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "updated": {
                       "type": "integer"
                     }
                   },
                   "required": [
-                    "updated"
+                    "updated",
+                    "changed_asset_ids"
                   ],
                   "type": "object"
                 }
@@ -23769,11 +24310,28 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/GalleryPurgeAllTrashErrorResponse"
                 }
               }
             },
             "description": "Validation Error"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GalleryPurgeAllTrashErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Purge failed. A group failure includes progress; other failures use the ordinary error envelope."
           }
         },
         "summary": "Purge All Trash"
@@ -25459,6 +26017,19 @@
     "/api/v1/tagger/cancel": {
       "post": {
         "operationId": "cancel_api_v1_tagger_cancel_post",
+        "parameters": [
+          {
+            "description": "Cancel only this job. Omit to cancel globally. Supply at most one value.",
+            "in": "query",
+            "name": "job_id",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -25471,6 +26042,45 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "properties": {
+                        "code": {
+                          "const": "validation_error",
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "null"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message",
+                        "details",
+                        "request_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid query parameters"
           }
         },
         "summary": "Cancel"

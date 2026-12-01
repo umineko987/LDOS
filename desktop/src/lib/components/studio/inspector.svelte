@@ -24,7 +24,7 @@
     summary,
     scope,
     categoryOf,
-    approved,
+    approved = 0,
     batches,
     quickAdd = true,
     locked = false,
@@ -39,7 +39,7 @@
     scope: "selection" | "results" | "current";
     categoryOf: CategoryLookup | undefined;
     /** 选中的图里已校对的张数。 */
-    approved: number;
+    approved?: number;
     batches: readonly CaptionBatchSummary[] | undefined;
     /** 顶上的加标签输入框（逐张校对时由校对视图自己的输入框代替）。 */
     quickAdd?: boolean;
@@ -47,7 +47,7 @@
     historyLabel?: string;
     addInput?: HTMLInputElement | null;
     onop: (draft: Partial<OpDraft>) => void;
-    onapprove: (approve: boolean) => void;
+    onapprove?: (approve: boolean) => void;
     onundo: (batchId: string) => Promise<unknown>;
   } = $props();
 
@@ -97,19 +97,25 @@
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="studio-inspector">
-  <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
-    {#if summary.total === 0}
+  {#if summary.total === 0}
+    <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
       <p class="text-xs text-fg3" data-testid="studio-inspector-empty">{m.studio_inspector_empty()}</p>
-    {:else}
+    </div>
+  {:else}
+    <div class="flex flex-none flex-col gap-3 border-b border-line px-4 py-3">
       <div class="flex items-center gap-2">
-        <h3 class="min-w-0 flex-1 text-sm font-medium" data-testid="studio-inspector-title" data-scope={scope} data-count={summary.total}>
+        <h3 class="min-w-0 flex-1 text-sm font-semibold text-fg" data-testid="studio-inspector-title" data-scope={scope} data-count={summary.total}>
           {scope === "selection"
             ? m.studio_inspector_selection({ count: summary.total })
             : scope === "results"
               ? m.studio_inspector_results({ count: summary.total })
               : m.studio_inspector_current()}
         </h3>
-        <span class="text-2xs text-fg3">{m.studio_inspector_approved({ count: approved, total: summary.total })}</span>
+        {#if onapprove}
+          <span class="rounded-full border border-line2 bg-bg2 px-2 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
+            {m.studio_inspector_approved({ count: approved, total: summary.total })}
+          </span>
+        {/if}
       </div>
       {#if quickAdd}
         <form onsubmit={submit} class="flex items-center gap-2">
@@ -131,7 +137,9 @@
           <Kbd>T</Kbd>
         </form>
       {/if}
+    </div>
 
+    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
       <section class="flex flex-col gap-0.5" data-testid="studio-tags-all">
         <h4 class="text-2xs font-medium text-fg3">{m.studio_inspector_all({ count: summary.all.length })}</h4>
         <ul class="flex flex-col">
@@ -151,10 +159,12 @@
           {/if}
         </section>
       {/if}
+    </div>
 
-      <div class="flex flex-wrap gap-1.5">
-        <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "replace" })}>{m.studio_op_replace()}…</Button>
-        <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "merge" })}>{m.studio_op_merge()}…</Button>
+    <div class="flex flex-none flex-wrap gap-1.5 border-t border-line bg-bg1/65 px-4 py-2.5" data-testid="studio-inspector-actions">
+      <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "replace" })}>{m.studio_op_replace()}…</Button>
+      <Button variant="outline" size="sm" disabled={locked} onclick={() => onop({ kind: "merge" })}>{m.studio_op_merge()}…</Button>
+      {#if onapprove}
         {#if approved < summary.total}
           <Button variant="outline" size="sm" disabled={locked} onclick={() => onapprove(true)} data-testid="studio-approve">
             {m.studio_approve()} <Kbd>A</Kbd>
@@ -164,8 +174,8 @@
             {m.studio_unapprove()}
           </Button>
         {/if}
-      </div>
-    {/if}
-  </div>
+      {/if}
+    </div>
+  {/if}
   <BatchHistory {batches} {onundo} {locked} label={historyLabel} />
 </div>

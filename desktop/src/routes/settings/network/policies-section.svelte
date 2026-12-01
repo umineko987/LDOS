@@ -94,7 +94,12 @@
   {/if}
 {/snippet}
 
-<section aria-labelledby="network-policies" class="flex flex-col gap-3" data-testid="network-policies" data-profile={view ? (view.legacy ? "legacy" : "policy") : null}>
+<section
+  aria-labelledby="network-policies"
+  class="flex flex-col gap-3 rounded-lg border border-line bg-bg1/65 p-5"
+  data-testid="network-policies"
+  data-profile={view ? (view.legacy ? "legacy" : "policy") : null}
+>
   <div class="flex items-center gap-2">
     <h2 id="network-policies" class="text-sm font-semibold">{m.network_policies_title()}</h2>
     <span class="text-xs text-fg3">{m.network_policies_hint()}</span>

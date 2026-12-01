@@ -7,7 +7,7 @@ This directory replaces the former dependency on a developer's
   `generate.py`; no downloaded artwork or user data is included.
 - The fixture, generator, manifest, and model-output vectors are copyright
   2026 LDOS contributors and licensed under the repository's
-  [MIT License](../../../LICENSE).
+  [Apache License 2.0](../../../LICENSE).
 - `embeddings.json` contains only numerical outputs for these drawings. The
   SSCD and DINOv2 model weights are **not** redistributed. Their immutable
   source revisions and SHA-256 values are recorded in `manifest.json`.

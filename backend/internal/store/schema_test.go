@@ -17,7 +17,7 @@ func rawDatabase(t *testing.T, path string) *sql.DB {
 }
 
 func TestHistoricalAdditiveUpgrades(t *testing.T) {
-	for _, version := range []int{1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18} {
+	for _, version := range []int{1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "historical.sqlite")
 			s, err := Open(path)
@@ -40,7 +40,7 @@ func TestHistoricalAdditiveUpgrades(t *testing.T) {
 				case "gallery_file_operation_items":
 					remove = version < 11 || (version < 12 && col.name == "review_snapshot_json")
 				case "gallery_reviews":
-					remove = version < 14
+					remove = version < 14 || (version < 20 && col.name == "non_destructive")
 				case "dataset_export_jobs":
 					remove = version < 17
 				case "dataset_decisions":

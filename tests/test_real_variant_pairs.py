@@ -141,7 +141,7 @@ class RealVariantPairTests(unittest.TestCase):
                 )
 
     def test_fixture_origin_license_and_model_hashes_are_explicit(self):
-        self.assertEqual(self.manifest["license"]["spdx"], "MIT")
+        self.assertEqual(self.manifest["license"]["spdx"], "Apache-2.0")
         self.assertIn("original deterministic drawings", self.manifest["origin"])
         self.assertEqual(
             set(self.manifest["models"]),

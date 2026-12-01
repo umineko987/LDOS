@@ -33,6 +33,9 @@ type Store struct {
 	writeMu   sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
+
+	datasetMu    sync.Mutex
+	datasetLocks map[string]*datasetLock
 }
 
 // Open opens or creates a file database and atomically installs the complete

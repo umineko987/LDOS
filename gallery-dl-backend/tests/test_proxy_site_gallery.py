@@ -34,22 +34,11 @@ def _mark_all_records_healthy(adapter: ProxyPoolAdapter) -> dict[str, object]:
 
 
 class SiteAndGalleryTests(unittest.TestCase):
-    def test_site_resolver_uses_gallery_extractor(self):
+    def test_site_resolver_returns_unsupported_without_gallery_dl(self):
         resolver = SiteResolver(WORKSPACE / "gallery-dl-codeberg")
         info = resolver.resolve("https://www.pixiv.net/artworks/123456")
-        self.assertTrue(info.supported)
-        self.assertEqual(info.site, "pixiv")
-
-    def test_site_resolver_normalizes_twitter_media_hosts(self):
-        resolver = SiteResolver(WORKSPACE / "gallery-dl-codeberg")
-        image = resolver.resolve("https://pbs.twimg.com/media/sample?format=jpg&name=orig")
-        video = resolver.resolve(
-            "https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/sample.mp4?tag=12"
-        )
-        self.assertTrue(image.supported)
-        self.assertEqual((image.site, image.host), ("twitter", "pbs.twimg.com"))
-        self.assertTrue(video.supported)
-        self.assertEqual((video.site, video.host), ("twitter", "video.twimg.com"))
+        self.assertFalse(info.supported)
+        self.assertEqual((info.site, info.host), ("pixiv.net", "pixiv.net"))
 
     def test_gallery_runner_rejects_managed_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,7 +57,7 @@ class SiteAndGalleryTests(unittest.TestCase):
                 config_file=None,
                 extra_args=["--sleep", "0"],
             )
-            self.assertIn("gdl_backend.worker_entry", command)
+            self.assertIn("gallery_dl", command)
             self.assertIn("--proxy", command)
             self.assertIn("--cache-file", command)
             self.assertIn(str(settings.gallery.cache_file), command)
@@ -179,22 +168,6 @@ class SiteAndGalleryTests(unittest.TestCase):
                 self.assertTrue(result.timed_out)
 
         asyncio.run(run_timeout())
-
-    def test_worker_entry_loads_local_gallery_source(self):
-        command = [
-            sys.executable,
-            "-m",
-            "gdl_backend.worker_entry",
-            "--marker",
-            "test-marker",
-            "--gallery-root",
-            str(WORKSPACE / "gallery-dl-codeberg"),
-            "--",
-            "--version",
-        ]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1.32.7", result.stdout)
 
 
 class ProxyAdapterTests(unittest.TestCase):

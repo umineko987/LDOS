@@ -68,6 +68,7 @@ type Service struct {
 	mu                       sync.Mutex
 	stopping                 bool
 	setupPhase, setupMessage string
+	dedupEnableFailure       string // kept until this model pair is enabled successfully
 	selected                 []string
 	usingProxy, enabled      bool
 	dedupPython              string

@@ -12,11 +12,12 @@
   interface Props {
     open: boolean;
     count: number;
+    excluded: readonly string[];
     preview: (tags: string[]) => Promise<CaptionBatchResult>;
     apply: (tags: string[]) => Promise<void>;
   }
 
-  let { open = $bindable(), count, preview, apply }: Props = $props();
+  let { open = $bindable(), count, excluded, preview, apply }: Props = $props();
 
   let text = $state("");
   let result = $state.raw<CaptionBatchResult | null>(null);
@@ -66,6 +67,11 @@
       <Dialog.Title>{m.atlas_tag_title({ count })}</Dialog.Title>
       <Dialog.Description>{m.atlas_tag_help()}</Dialog.Description>
     </Dialog.Header>
+    {#if excluded.length}
+      <p class="text-xs text-warn" data-testid="atlas-tag-excluded">
+        {m.atlas_tag_export_excluded({ count: excluded.length, names: excluded.slice(0, 5).join(" · ") })}
+      </p>
+    {/if}
     <form
       class="flex flex-col gap-2"
       onsubmit={(event) => {

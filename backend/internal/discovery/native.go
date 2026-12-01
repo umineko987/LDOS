@@ -146,7 +146,7 @@ func nativeRow(site string, item nativesites.Item, timeline bool) (map[string]an
 	if site == "pixiv" && item.Kind == "work" && meta["type"] != "ugoira" && len(item.Media) == 0 && item.MediaCount > 0 {
 		row["native_page_count"] = item.MediaCount // profile summaries need not fetch the individual pages
 	}
-	if item.Kind == "work" && (len(item.Media) > 0 || site == "danbooru" || site == "twitter" || site == "pawchive" || meta["type"] == "ugoira") {
+	if item.Kind == "work" && (item.Restricted || len(item.Media) > 0 || site == "danbooru" || site == "twitter" || site == "pawchive" || meta["type"] == "ugoira") {
 		pages := []int{}
 		for _, m := range item.Media {
 			switch strings.ToLower(strings.TrimPrefix(m.Extension, ".")) {

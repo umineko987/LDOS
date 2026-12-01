@@ -17,15 +17,15 @@
   const summary = $derived(bars.map((bar) => `${LABELS[bar.stage]()} ${bar.output}`).join("，"));
 </script>
 
-<div class="flex items-end gap-1" style:height="{height}px" role="img" aria-label={summary} data-testid="funnel-chart">
+<div class="flex items-end gap-1.5" style:height="{height}px" role="img" aria-label={summary} data-testid="funnel-chart">
   {#each bars as bar (bar.stage)}
-    <span class="relative block h-full w-2.5 overflow-hidden rounded-[2px] bg-bg2" title="{LABELS[bar.stage]()} {bar.output}">
+    <span class="relative block h-full w-3 overflow-hidden rounded-[3px] border border-line/70 bg-bg0/80" title="{LABELS[bar.stage]()} {bar.output}">
       <span
         class="absolute inset-0 block origin-bottom transition-transform duration-(--t-move) ease-ldos {bar.stale
-          ? 'bg-warn/60'
+          ? 'bg-warn/80'
           : bar.stage === 'export'
-            ? 'bg-fg2'
-            : 'bg-line3'}"
+            ? 'bg-ok/80'
+            : 'bg-fg3/65'}"
         style:transform="scaleY({bar.ratio})"
         data-stage={bar.stage}
         data-output={bar.output}

@@ -21,7 +21,7 @@
     item,
     position,
     total,
-    approved,
+    approved = false,
     triggerWord,
     categoryOf,
     src,
@@ -36,14 +36,14 @@
     /** 当前是结果里的第几张（从 0 开始）。 */
     position: number;
     total: number;
-    approved: boolean;
+    approved?: boolean;
     triggerWord: string;
     categoryOf: CategoryLookup | undefined;
     src: string;
     saving: boolean;
     addInput?: HTMLInputElement | null;
     onedit: (tags: string[]) => Promise<boolean> | void;
-    onapprove: () => void;
+    onapprove?: () => void;
     ontrash?: () => void;
     onstep: (delta: number) => void;
   } = $props();
@@ -71,7 +71,7 @@
   }
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="studio-triage" data-asset={item.asset_id} data-approved={approved}>
+<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="studio-triage" data-asset={item.asset_id} data-approved={approved}>
   <div class="relative flex min-h-0 flex-1 items-center justify-center bg-bg0 p-4">
     {#if failedSrc === src}
       <div class="flex flex-col items-center gap-2 text-fg3" role="img" aria-label={item.name}>
@@ -81,13 +81,16 @@
       <img crossorigin="anonymous" {src} alt={item.name} class="max-h-full max-w-full object-contain" draggable="false" onerror={(event) => (failedSrc = event.currentTarget.getAttribute("src"))} />
     {/if}
     {#if approved}
-      <span class="absolute top-3 right-3 flex items-center gap-1 rounded-sm bg-bg0/80 px-1.5 py-0.5 text-2xs text-ok" data-testid="studio-triage-approved">
+      <span
+        class="absolute top-3 right-3 flex items-center gap-1 rounded-full border border-ok/40 bg-bg0/90 px-2.5 py-0.5 text-2xs font-medium text-ok"
+        data-testid="studio-triage-approved"
+      >
         <CircleCheckIcon class="size-3" />{m.studio_approved()}
       </span>
     {/if}
   </div>
 
-  <div class="flex flex-none flex-col gap-2.5 border-t border-line px-5 py-3">
+  <div class="flex min-w-0 flex-none flex-col gap-2.5 border-t border-line bg-bg1/65 px-5 py-3">
     <div class="flex items-center gap-2 text-xs">
       <span class="min-w-0 flex-1 truncate text-fg2" title={item.name}>{item.name}</span>
       <span class="font-mono text-2xs text-fg3 tabular-nums" data-testid="studio-triage-position">{position + 1} / {total}</span>
@@ -140,7 +143,7 @@
 
     <p class="line-clamp-2 font-mono text-2xs break-all text-fg3" data-testid="studio-triage-text">{item.text}</p>
 
-    <div class="flex items-center gap-1.5">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
       <Button variant="ghost" size="sm" disabled={saving || position <= 0} onclick={() => onstep(-1)} aria-label={m.studio_triage_prev()}>
         <ChevronLeftIcon />
       </Button>
@@ -153,9 +156,11 @@
           <Trash2Icon data-icon="inline-start" />{m.studio_gallery_trash()} <Kbd>Del</Kbd>
         </Button>
       {/if}
-      <Button variant="primary" size="sm" disabled={saving} onclick={onapprove} data-testid="studio-triage-approve">
-        <CheckIcon data-icon="inline-start" />{ontrash ? m.studio_gallery_keep_next() : m.studio_triage_approve()} <Kbd>Enter</Kbd>
-      </Button>
+      {#if onapprove}
+        <Button variant="primary" size="sm" disabled={saving} onclick={onapprove} data-testid="studio-triage-approve">
+          <CheckIcon data-icon="inline-start" />{ontrash ? m.studio_gallery_keep_next() : m.studio_triage_approve()} <Kbd>Enter</Kbd>
+        </Button>
+      {/if}
     </div>
   </div>
 </div>

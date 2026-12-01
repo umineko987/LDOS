@@ -1,7 +1,7 @@
 import type { Locator } from "@playwright/test";
 
 import { FakeDatasets } from "./fixtures/datasets";
-import { sseBody } from "./fixtures/jobs";
+import { mockEvents, sseBody } from "./fixtures/jobs";
 import { expect, test } from "./fixtures/test";
 
 /** 圆点左缘和当前段锚点（标签后面的零宽占位）的横向距离。 */
@@ -123,6 +123,43 @@ test("哈希进度跟着 dataset.updated（reason=hashing）刷新，不轮询",
   await expect(status).toHaveCount(0);
 });
 
+test("浏览器发出 offline 后，本机数据集详情仍可读取", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "本机数据集" });
+  await backend.install(page);
+  await page.goto("/");
+  const card = page.getByTestId("dataset-card");
+  await expect(card).toContainText("本机数据集");
+  // 只模拟平台的离线信号，不切断实际可用的回环 API。
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  const detail = page.waitForResponse((response) =>
+    response.ok() && new URL(response.url()).pathname === `/api/v1/datasets/${id}`,
+  );
+  await card.click();
+  await expect(page.getByRole("heading", { name: "本机数据集" })).toBeVisible();
+  await detail;
+});
+
+test("当前数据集被别处删除后重读收到 404，停止该集操作", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "即将删除", members: 1 });
+  await backend.install(page);
+  await page.goto(`/#/datasets/${id}/collect`);
+  await expect(page.getByRole("heading", { name: "即将删除" })).toBeVisible();
+  await expect(page.getByTestId("collect-add-folder")).toBeVisible();
+  const missing = page.waitForResponse((response) =>
+    response.status() === 404 && new URL(response.url()).pathname === `/api/v1/datasets/${id}`,
+  );
+  backend.datasets.delete(id);
+  await mockEvents(page, [{ event: "dataset.updated", id: "e2e-1", data: { dataset_id: id, reason: "deleted" } }]);
+  await missing;
+  await expect(page.getByTestId("dataset-missing")).toBeVisible();
+  await expect(page.getByTestId("collect-add-folder")).toHaveCount(0);
+  await expect(page.getByTestId("dataset-header")).toHaveCount(0);
+  await page.keyboard.press("]");
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/collect$`));
+});
+
 test("网格方向键移动焦点，Space 打开查看器，←/→ 翻页，Esc 关闭后焦点停在看过的那张", async ({ page }) => {
   const backend = new FakeDatasets();
   const id = backend.add({ name: "画风 B", kind: "style", members: 30 });
@@ -191,7 +228,7 @@ test("[ 和 ] 在阶段之间切换，金色圆点跟到当前段", async ({ pag
   const rail = page.getByTestId("stage-rail");
   await expect(rail.locator("a[data-stage]")).toHaveCount(6);
   expect(await rail.locator("a[data-stage]").evaluateAll((links) => links.map((link) => link.getAttribute("data-stage"))))
-    .toEqual(["collect", "clean", "dedup", "tag", "export", "atlas"]);
+    .toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
   await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
   await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("data-status", "done");
   await expect(rail.locator('[data-stage="clean"]')).toHaveAttribute("data-status", "idle");
@@ -199,20 +236,48 @@ test("[ 和 ] 在阶段之间切换，金色圆点跟到当前段", async ({ pag
   await page.keyboard.press("]");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/clean$`));
   await expect(rail.locator('[data-stage="clean"]')).toHaveAttribute("aria-current", "page");
-  // 连按两下：越过采集段绕到图谱。
+  // 连按两下：越过采集段绕到导出。
   await page.keyboard.press("[");
-  await page.keyboard.press("[");
-  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/atlas$`));
-  await expect(rail.locator('[data-stage="atlas"]')).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("[");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
+  await expect(rail.locator('[data-stage="export"]')).toHaveAttribute("aria-current", "page");
   await expect
     .poll(() => dotOffset(rail.getByTestId("nav-dot"), rail.locator('[data-stage="export"] [data-dot-anchor]')))
     .toBeLessThan(1);
   await page.keyboard.press("[");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
+  await page.keyboard.press("[");
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/atlas$`));
+  await expect(rail.locator('[data-stage="atlas"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("]");
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
   await page.keyboard.press("]");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
+  // 导出 → 键盘环绕到采集 → 鼠标回到导出，下一次键盘仍应从导出起步。
+  await page.keyboard.press("]");
+  await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
+  await rail.locator('[data-stage="export"]').click();
+  await expect(rail.locator('[data-stage="export"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("]");
+  await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
+});
+
+test("记住上次访问的阶段：首页卡片和 /datasets/[id] 直接落回该阶段", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "智能落点", members: 8 });
+  await backend.install(page);
+
+  await page.goto(`/#/datasets/${id}/tag`);
+  await expect(page.getByTestId("stage-rail").locator('[data-stage="tag"]')).toHaveAttribute("aria-current", "page");
+
+  await page.getByTestId("sidebar").getByRole("link", { name: "数据集" }).click();
+  const card = page.getByTestId("dataset-card");
+  await expect(card).toHaveAttribute("href", `#/datasets/${id}/tag`);
+  await card.click();
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
+
+  await page.goto(`/#/datasets/${id}`);
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
 });
 
 test("旧复核地址进入同一数据集的导出页", async ({ page }) => {

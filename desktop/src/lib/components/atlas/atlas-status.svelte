@@ -49,6 +49,20 @@
     return Object.hasOwn(UNAVAILABLE, reason) ? UNAVAILABLE[reason]!() : m.atlas_unavailable();
   });
   const phaseText = $derived(progress ? (progress.phase ? PHASES[progress.phase]() : progress.label) : "");
+  const emptyResult = $derived((state === "ready" || state === "stale") && !!atlas?.run && atlas.items?.length === 0);
+  const skipped = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const entry of atlas?.skipped ?? []) counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
+    return counts;
+  });
+  const skippedReason = (reason: string) => {
+    switch (reason) {
+      case "missing": return m.atlas_skipped_missing();
+      case "unreadable": return m.atlas_skipped_unreadable();
+      case "changed": return m.atlas_skipped_changed();
+      default: return reason;
+    }
+  };
 </script>
 
 {#snippet gate()}
@@ -61,7 +75,21 @@
   </ModelGate>
 {/snippet}
 
-{#if state === "ready"}
+{#if emptyResult}
+  <div class="flex flex-1 items-center justify-center p-8" data-testid="atlas-status" data-state={state}>
+    <div class="flex max-w-[440px] flex-col items-start gap-3" role="status" data-testid="atlas-empty-result">
+      <span class="text-sm text-fg">{m.atlas_empty_result()}</span>
+      {#if skipped.size}
+        <ul class="text-xs text-fg2">
+          {#each skipped as [reason, count] (reason)}
+            <li>{m.atlas_skipped_reason({ count, reason: skippedReason(reason) })}</li>
+          {/each}
+        </ul>
+      {/if}
+      <Button variant="primary" size="sm" onclick={() => onrun(true)} disabled={busy} data-testid="atlas-rerun">{m.atlas_rerun()}</Button>
+    </div>
+  </div>
+{:else if state === "ready"}
   <!-- 就绪时不占位置。 -->
 {:else if hasMap}
   <div

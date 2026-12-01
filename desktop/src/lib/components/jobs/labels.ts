@@ -70,7 +70,8 @@ export function statusTone(status: string): Tone {
   return Object.hasOwn(TONES, status) ? TONES[status]! : "muted";
 }
 
-export function kindLabel(kind: string): string {
+export function kindLabel(kind: string, ref?: Readonly<Record<string, string>>): string {
+  if (kind === "dedup.review" && ref?.stage === "clean") return m.jobs_kind_clean_review();
   return Object.hasOwn(KINDS, kind) ? KINDS[kind]!() : kind;
 }
 

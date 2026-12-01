@@ -142,12 +142,14 @@ describe("写操作", () => {
       finished_at: null,
     };
     const { api, requests } = fakeApi((request) =>
-      request.url.endsWith("/cancel") ? { status: 200, body: { cancelled: true } } : { status: 202, body: run },
+      new URL(request.url).pathname.endsWith("/cancel") ? { status: 200, body: { cancelled: true } } : { status: 202, body: run },
     );
     await expect(runTagStage(api, "d1", { models: [model] })).resolves.toEqual(run);
     expect(new URL(requests[0]!.request.url).pathname).toBe("/api/v1/datasets/d1/stages/tag/run");
     expect(requests[0]!.body).toEqual({ models: [model] });
-    await cancelTagger(api);
-    expect(new URL(requests[1]!.request.url).pathname).toBe("/api/v1/tagger/cancel");
+    await cancelTagger(api, run.ref_id);
+    const cancel = new URL(requests[1]!.request.url);
+    expect(cancel.pathname).toBe("/api/v1/tagger/cancel");
+    expect(Object.fromEntries(cancel.searchParams)).toEqual({ job_id: run.ref_id });
   });
 });

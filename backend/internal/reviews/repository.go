@@ -140,15 +140,15 @@ func (s *Service) StartCrawl(ctx context.Context, id string) (Row, error) {
 	return s.get(ctx, identity{id, false})
 }
 func (s *Service) CreateGallery(ctx context.Context, dirs, assets []string, cfg *FilterConfig) (Row, error) {
-	return s.createGallery(ctx, dirs, assets, cfg, 200)
+	return s.createGallery(ctx, dirs, assets, cfg, 200, false)
 }
 
-// CreateDataset reviews the full stage input; the interactive gallery API stays bounded.
+// CreateDataset reviews the full stage input in strictly non-destructive mode; the interactive gallery API stays bounded.
 func (s *Service) CreateDataset(ctx context.Context, assets []string, cfg *FilterConfig) (Row, error) {
-	return s.createGallery(ctx, nil, assets, cfg, max(200, len(assets)))
+	return s.createGallery(ctx, nil, assets, cfg, max(200, len(assets)), true)
 }
 
-func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg *FilterConfig, assetLimit int) (Row, error) {
+func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg *FilterConfig, assetLimit int, nonDestructive bool) (Row, error) {
 	ctx, done, e := s.begin(ctx)
 	if e != nil {
 		return nil, e
@@ -183,7 +183,7 @@ func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg 
 		configJSON = encode(cfg)
 	}
 	e = s.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, "INSERT INTO gallery_reviews(review_id,status,selection_json,snapshot_json,total_image_count,created_at,updated_at,filter_config_json,reference_snapshot_json) VALUES (?,'pending',?,?,?,?,?,?,?)", id, encode(selection), encode(snapshots), len(snapshots), now(), now(), configJSON, encode(refs))
+		_, e := tx.ExecContext(ctx, "INSERT INTO gallery_reviews(review_id,non_destructive,status,selection_json,snapshot_json,total_image_count,created_at,updated_at,filter_config_json,reference_snapshot_json) VALUES (?,?,'pending',?,?,?,?,?,?,?)", id, nonDestructive, encode(selection), encode(snapshots), len(snapshots), now(), now(), configJSON, encode(refs))
 		return e
 	})
 	if e != nil {

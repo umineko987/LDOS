@@ -62,11 +62,14 @@ class ReviewManifestTests(unittest.TestCase):
                                          "root_identity": list(safe.root_identity()),
                                          "disk_version": held_file_disk_version(handle)})
                 input_path, output = root / "input.json", root / "manifest.json"
-                input_path.write_text(json.dumps({"review_id": "gallery-review", "images": selected}))
                 args = ["worker", "--input", str(input_path), "--output", str(output),
                         "--device", "cpu", "--no-sscd", "--no-dino"]
-                with patch.object(sys, "argv", args):
-                    self.assertEqual(worker.main(), 0)
+                # Reversing descriptor allocation must not reverse the path-tied winner.
+                for entries in (selected, selected[::-1]):
+                    input_path.write_text(json.dumps({"review_id": "gallery-review", "images": entries}))
+                    with patch.object(sys, "argv", args):
+                        self.assertEqual(worker.main(), 0)
+                    self.assertEqual(json.loads(output.read_text())["auto_groups"][0]["winner"]["id"], "asset-0")
                 original_is_dir = Path.is_dir
                 def without_proc(path):
                     return False if str(path) == "/proc/self/fd" else original_is_dir(path)
@@ -77,6 +80,7 @@ class ReviewManifestTests(unittest.TestCase):
                 self.assertEqual(manifest["review_id"], "gallery-review")
                 self.assertNotIn("root", manifest)
                 self.assertEqual(manifest["counts"]["images"], 2)
+                self.assertEqual(manifest["auto_groups"][0]["winner"]["id"], "asset-0")
                 emitted = [image for group in manifest["groups"] for image in group["items"]]
                 emitted += [image for group in manifest["auto_groups"] for image in group["rejected_items"]]
                 self.assertEqual({image["id"] for image in emitted}, {"asset-0", "asset-1"})

@@ -32,9 +32,13 @@
 
 <Sheet.Root bind:open>
   <Sheet.Content side="right" data-testid="activity-drawer">
-    <Sheet.Header class="flex-row items-center gap-3 border-b border-line py-3.5 pr-12 pl-[18px]">
+    <Sheet.Header class="flex-row items-center gap-3 border-b border-line bg-bg1/60 py-3.5 pr-12 pl-[18px]">
       <Sheet.Title>{m.shell_activity()}</Sheet.Title>
-      <span class="ml-auto flex items-center gap-1.5 text-2xs text-fg3" data-testid="activity-connection" data-state={jobs.connection}>
+      <span
+        class="ml-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-bg2 px-2 py-0.5 text-2xs font-medium text-fg2"
+        data-testid="activity-connection"
+        data-state={jobs.connection}
+      >
         <StatusDot status={connection.status} />
         {connection.label()}
       </span>

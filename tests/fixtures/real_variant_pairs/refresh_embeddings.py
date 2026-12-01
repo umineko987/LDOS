@@ -113,7 +113,7 @@ def _write_manifest() -> None:
     manifest = {
         "schema_version": 1,
         "license": {
-            "spdx": "MIT",
+            "spdx": "Apache-2.0",
             "notice": "Copyright (c) 2026 LDOS contributors; see ../../../LICENSE",
         },
         "origin": (

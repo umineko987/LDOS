@@ -21,10 +21,11 @@ import (
 )
 
 type pipelineRuntime struct {
-	models   *modelservice.Service
-	captions *captions.Service
-	stages   *datasetstages.Service
-	atlas    *atlas.Service
+	models       *modelservice.Service
+	captions     *captions.Service
+	stages       *datasetstages.Service
+	atlas        *atlas.Service
+	checkFilters func(context.Context, []string) (map[string]reviews.Capability, error)
 }
 
 func (b *businessRuntime) modelSettings() config.Settings { return b.pipeline.models.Settings() }
@@ -124,10 +125,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 				return valueString(row["job_id"]), nil
 			},
 			Cancel: func(ctx context.Context, id string) error {
-				if p.models.CurrentJobID() != id {
-					return nil
-				}
-				_, err := p.models.Cancel(ctx)
+				_, err := p.models.CancelJob(ctx, id)
 				return pipelinePeerError(err)
 			},
 			CacheGeneration: p.models.CacheGeneration, CurrentJobID: p.models.CurrentJobID,
@@ -201,6 +199,9 @@ func (p *pipelineRuntime) register(mux *http.ServeMux) {
 	p.atlas.Register(mux)
 }
 func (b *businessRuntime) checkFilters(ctx context.Context, names []string) (map[string]reviews.Capability, error) {
+	if b.pipeline.checkFilters != nil {
+		return b.pipeline.checkFilters(ctx, names)
+	}
 	checks, err := b.pipeline.models.CheckFilters(ctx, names)
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
     emptyTrash,
@@ -60,7 +61,16 @@
       confirming = null;
       void invalidateLibrary(client);
     } catch (error) {
-      toast.error(apiErrorMessage(error));
+      const details = isApiError(error) ? error.details : null;
+      if (target.kind === "all" && details && typeof details === "object"
+        && "purged_operations" in details && typeof details.purged_operations === "number"
+        && "unattempted_operations" in details && typeof details.unattempted_operations === "number") {
+        toast.error(m.library_trash_partial({ done: details.purged_operations, remaining: details.unattempted_operations, reason: apiErrorMessage(error) }));
+        confirming = null;
+        void invalidateLibrary(client);
+      } else {
+        toast.error(apiErrorMessage(error));
+      }
     }
   }
 
@@ -108,14 +118,38 @@
   {:else}
     <ul class="flex flex-col" aria-label={m.library_trash()}>
       {#each operations as operation (operation.operation_id)}
+        {@const samples = operation.sample_names ?? []}
+        {@const sources = operation.source_names ?? []}
+        {@const sourcePaths = operation.source_paths ?? []}
+        {@const remaining = Math.max(0, operation.item_count - samples.length)}
         <li
           class="grid min-h-row grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-7 py-2"
           data-operation={operation.operation_id}
         >
           <div class="flex min-w-0 flex-col gap-0.5">
-            <span class="text-sm text-fg tabular-nums">{m.library_trash_items({ count: operation.item_count })}</span>
-            <span class="flex flex-wrap gap-x-3 text-2xs text-fg3 tabular-nums">
+            <div class="flex min-w-0 items-baseline gap-2">
+              <span class="shrink-0 text-sm text-fg tabular-nums">{m.library_trash_items({ count: operation.item_count })}</span>
+              {#if samples.length > 0}
+                <span
+                  class="min-w-0 truncate font-mono text-xs text-fg2"
+                  title={samples.join("\n")}
+                  data-testid="library-trash-samples"
+                >
+                  {samples.join(", ")}{#if remaining > 0}&nbsp;{m.library_trash_samples_more({ count: remaining })}{/if}
+                </span>
+              {/if}
+            </div>
+            <span class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-fg3 tabular-nums">
               <span>{formatTimestamp(operation.created_at, i18n.current)}</span>
+              {#if sources.length > 0 || sourcePaths.length > 0}
+                <span
+                  class="max-w-[420px] truncate text-fg2"
+                  title={sourcePaths.length ? sourcePaths.join(", ") : sources.join(", ")}
+                  data-testid="library-trash-source"
+                >
+                  {#if sources.length > 0}{sources.join(", ")}{/if}{#if sources.length > 0 && sourcePaths.length > 0}&nbsp;·&nbsp;{/if}{#if sourcePaths.length > 0}<span class="font-mono text-fg3">{sourcePaths.join(", ")}</span>{/if}
+                </span>
+              {/if}
               {#if operation.has_txt_count}<span>{m.library_trash_txt({ count: operation.has_txt_count })}</span>{/if}
               <span>{formatBytes(operation.disk_usage_bytes, i18n.current)}</span>
               {#if operation.item_error_count}

@@ -59,8 +59,21 @@ func TestRenameTrashRestorePurgeAndReviewSnapshot(t *testing.T) {
 	}
 	trash, e := s.ListTrash(ctx, "", 1)
 	must(t, e)
-	if len(trash["operations"].([]Row)) != 1 || num(trash["operations"].([]Row)[0], "disk_usage_bytes") == 0 {
+	ops := trash["operations"].([]Row)
+	if len(ops) != 1 || num(ops[0], "disk_usage_bytes") == 0 {
 		t.Fatal(trash)
+	}
+	if samples, _ := ops[0]["sample_names"].([]string); len(samples) != 1 || samples[0] != "renamed.png" {
+		t.Fatalf("expected sample_names [renamed.png], got %v", ops[0]["sample_names"])
+	}
+	if srcNames, _ := ops[0]["source_names"].([]string); len(srcNames) != 1 || srcNames[0] != filepath.Base(root) {
+		t.Fatalf("expected source_names [%s], got %v", filepath.Base(root), ops[0]["source_names"])
+	}
+	if srcPaths, _ := ops[0]["source_paths"].([]string); len(srcPaths) != 1 || srcPaths[0] == "" {
+		t.Fatalf("expected non-empty source_paths, got %v", ops[0]["source_paths"])
+	}
+	if createdAt := num(ops[0], "created_at"); createdAt <= 1e9 || createdAt >= 1e11 {
+		t.Fatalf("expected created_at in unix seconds, got %v", ops[0]["created_at"])
 	}
 	put(t, root, "renamed.png", []byte("foreign"))
 	_, e = s.Restore(ctx, opID)
@@ -390,5 +403,50 @@ func TestSafePathsSymlinksRootReplacementAndTraversal(t *testing.T) {
 	must(t, e)
 	if strings.TrimSpace(string(raw)) != "secret" {
 		t.Fatal("outside modified")
+	}
+}
+
+func TestListTrashIncludesSampleNamesAndSourceContext(t *testing.T) {
+	s := testService(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, rel := range []string{"sub/01.png", "sub/02.png", "03.png", "04.png", "05.png", "06.png"} {
+		picture(t, root, rel)
+	}
+	picture(t, root, "folder/keep.png")
+	sid := importScan(t, s, root)
+
+	// Trash 6 assets: sample_names caps at 5 and preserves order, source_names/paths deduplicate.
+	assetIDs := []string{
+		AssetID(sid, "sub/01.png"),
+		AssetID(sid, "sub/02.png"),
+		AssetID(sid, "03.png"),
+		AssetID(sid, "04.png"),
+		AssetID(sid, "05.png"),
+		AssetID(sid, "06.png"),
+	}
+	_, e := s.Trash(ctx, Selection{AssetIDs: assetIDs})
+	must(t, e)
+	// Also trash a directory: directory sample gets trailing slash.
+	_, e = s.Trash(ctx, Selection{DirectoryIDs: []string{DirectoryID(sid, "folder")}})
+	must(t, e)
+
+	trash, e := s.ListTrash(ctx, "", 10)
+	must(t, e)
+	ops := trash["operations"].([]Row)
+	if len(ops) != 2 {
+		t.Fatalf("expected 2 trash operations, got %d", len(ops))
+	}
+	dirSamples, _ := ops[0]["sample_names"].([]string)
+	if len(dirSamples) != 1 || dirSamples[0] != "folder/" {
+		t.Fatalf("expected directory sample [folder/], got %v", ops[0]["sample_names"])
+	}
+	fileSamples, _ := ops[1]["sample_names"].([]string)
+	if len(fileSamples) != 5 {
+		t.Fatalf("expected 5 capped sample_names, got %v", ops[1]["sample_names"])
+	}
+	srcNames, _ := ops[1]["source_names"].([]string)
+	if len(srcNames) != 1 || srcNames[0] != filepath.Base(root) {
+		t.Fatalf("expected deduplicated source_names, got %v", ops[1]["source_names"])
 	}
 }

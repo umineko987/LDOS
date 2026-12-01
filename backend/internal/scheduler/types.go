@@ -11,7 +11,7 @@ import (
 // Repository is the native persistence contract; writes commit before returning.
 type Repository interface {
 	GetTask(context.Context, string) (map[string]any, error)
-	QueuedTasks(context.Context, int, []string) ([]map[string]any, error)
+	QueuedTaskPage(context.Context, int, map[string]any) ([]map[string]any, error)
 	QueuedTaskIDs(context.Context, []string) (map[string]struct{}, error)
 	RecoverIncomplete(context.Context) (int, error)
 	MarkTaskCredentialsUnavailable(context.Context, string, string) (bool, error)

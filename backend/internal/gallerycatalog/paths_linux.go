@@ -31,6 +31,22 @@ func SupportedImage(name string) bool {
 func CaptionRelativePath(image string) string {
 	return strings.TrimSuffix(image, path.Ext(image)) + ".txt"
 }
+
+// hasCaptionPeer checks the live directory, including files not yet indexed.
+func (r *SafeRoot) hasCaptionPeer(image string) (bool, error) {
+	entries, e := r.ReadDir(parentRelative(image))
+	if e != nil {
+		return false, e
+	}
+	name, caption := path.Base(image), CaptionRelativePath(path.Base(image))
+	for _, entry := range entries {
+		other := entry.Name()
+		if other != name && entry.Type().IsRegular() && SupportedImage(other) && CaptionRelativePath(other) == caption {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func parentRelative(p string) string {
 	d := path.Dir(p)
 	if d == "." {
@@ -493,7 +509,14 @@ func (r *SafeRoot) AtomicWrite(relative string, payload []byte, expected string)
 	return version, st, e
 }
 func (r *SafeRoot) ReadDir(relative string) ([]os.DirEntry, error) {
-	fd, e := r.directory(relative, false)
+	var fd int
+	var e error
+	if relative == "" {
+		// dup would share the root directory offset across repeated reads.
+		fd, e = unix.Openat(r.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	} else {
+		fd, e = r.directory(relative, false)
+	}
 	if e != nil {
 		return nil, e
 	}

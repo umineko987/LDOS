@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"ldos/backend/internal/captions"
+	"ldos/backend/internal/store"
 )
 
 type RunOptions struct {
@@ -167,7 +168,9 @@ func (s *Service) Run(ctx context.Context, id, stage string, o RunOptions) (Row,
 	s.owners[rid] = Row{"dataset_id": id, "stage": stage, "run_id": run["run_id"]}
 	s.mu.Unlock()
 	s.reviewBinding.Unlock()
-	delete(s.undo, id+":"+stage)
+	if e = s.clearUndoBatches(ctx, id, stage); e != nil {
+		return nil, e
+	}
 	if previous != nil && text(previous["ref_id"]) != "" && s.deps.Reviews.Finish != nil {
 		old := text(previous["ref_id"])
 		if e = s.deps.Reviews.Finish(ctx, old); e == nil {
@@ -214,15 +217,41 @@ func (s *Service) finalize(ctx context.Context, run Row, interrupted bool) (Row,
 		if e != nil {
 			return nil, e
 		}
+		datasetID, stage, reviewID := text(current["dataset_id"]), text(current["stage"]), text(current["ref_id"])
 		e = s.write(ctx, func(tx *sql.Tx) error {
+			preservedApproval := false
 			for _, r := range rows {
+				aid := text(r["id"])
+				if stage == "clean" {
+					old, e := store.QueryRowTx(ctx, tx, `SELECT decision FROM dataset_decisions
+						WHERE dataset_id=? AND stage=? AND asset_id=? AND (decision='approve' OR reason='triage')`, datasetID, stage, aid)
+					if e != nil {
+						return e
+					}
+					if old != nil {
+						// Keep an explicit approval visible in the new automatic group as well as in the funnel.
+						if text(old["decision"]) == "approve" {
+							if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_images SET disposition='kept',selected=1,updated_at=? WHERE review_id=? AND id=?", now(), reviewID, aid); e != nil {
+								return e
+							}
+							preservedApproval = true
+						}
+						continue
+					}
+				}
 				reason := text(r["kind"])
 				if reason == "auto_filtered" {
 					reason = "filter_character"
 				}
-				if e := setDecision(ctx, tx, text(current["dataset_id"]), text(current["stage"]), text(r["id"]), "exclude", reason); e != nil {
+				if e := setDecision(ctx, tx, datasetID, stage, aid, "exclude", reason); e != nil {
 					return e
 				}
+			}
+			if preservedApproval {
+				_, e := tx.ExecContext(ctx, `UPDATE gallery_reviews SET (kept_image_count,rejected_image_count) = (
+					SELECT COALESCE(SUM(disposition='kept'),0),COALESCE(SUM(disposition='rejected'),0)
+					FROM gallery_review_images WHERE review_id=?) WHERE review_id=?`, reviewID, reviewID)
+				return e
 			}
 			return nil
 		})
@@ -309,7 +338,6 @@ func (s *Service) summaryLocked(ctx context.Context, id, stage string) (Row, err
 	var reviewID, status, last any
 	errText := ""
 	counts := emptyCounts()
-	stack := s.undo[id+":"+stage]
 	if run != nil {
 		if text(run["status"]) == "running" {
 			run, e = s.finalize(ctx, run, false)
@@ -343,10 +371,14 @@ func (s *Service) summaryLocked(ctx context.Context, id, stage string) (Row, err
 		}
 	}
 	depth := 0
-	for _, b := range stack {
-		if run != nil && b.runID == text(run["run_id"]) {
-			depth++
-			last = b.id
+	if run != nil {
+		batches, e := s.undoBatchIDs(ctx, id, stage, text(run["run_id"]))
+		if e != nil {
+			return nil, e
+		}
+		depth = len(batches)
+		if depth > 0 {
+			last = batches[depth-1]
 		}
 	}
 	return Row{"dataset_id": id, "stage": stage, "run": run, "review_id": reviewID, "review_status": status, "review_error": errText, "counts": counts, "undo_depth": depth, "last_batch_id": last}, nil
@@ -435,11 +467,15 @@ func (s *Service) decisions(ctx context.Context, id, stage string) (map[string]R
 func (s *Service) groupImages(ctx context.Context, reviewID, groupID string) ([]Row, error) {
 	return s.deps.Store.QueryRows(ctx, "SELECT * FROM gallery_review_images WHERE review_id=? AND group_id=? ORDER BY ordinal", reviewID, groupID)
 }
-func restoreDecision(ctx context.Context, tx *sql.Tx, id, stage, asset string, old Row) error {
+func restoreDecision(ctx context.Context, tx *sql.Tx, id, stage, asset string, old *undoDecision) error {
 	if old == nil {
 		_, e := tx.ExecContext(ctx, "DELETE FROM dataset_decisions WHERE dataset_id=? AND stage=? AND asset_id=?", id, stage, asset)
 		return e
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,previous_decision,previous_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,previous_decision=excluded.previous_decision,previous_reason=excluded.previous_reason,created_at=excluded.created_at,updated_at=excluded.updated_at`, id, stage, asset, old["decision"], old["reason"], old["previous_decision"], old["previous_reason"], old["created_at"], old["updated_at"])
+	var prev any
+	if old.PreviousDecision != nil {
+		prev = *old.PreviousDecision
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,previous_decision,previous_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,previous_decision=excluded.previous_decision,previous_reason=excluded.previous_reason,created_at=excluded.created_at,updated_at=excluded.updated_at`, id, stage, asset, old.Decision, old.Reason, prev, old.PreviousReason, old.CreatedAt, old.UpdatedAt)
 	return e
 }

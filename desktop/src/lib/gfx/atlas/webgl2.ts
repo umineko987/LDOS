@@ -155,7 +155,7 @@ void main() {
   if ((v_flags & ${FLAG_REMOVED}u) != 0u) image *= 0.35;
   vec4 color = image * inside;
   if ((v_flags & ${FLAG_SELECTED | FLAG_DROP}u) != 0u) {
-    vec3 tone = (v_flags & ${FLAG_SELECTED}u) != 0u ? u_selected : u_drop;
+    vec3 tone = (v_flags & ${FLAG_DROP}u) != 0u ? u_drop : u_selected;
     float band = smoothstep(half_ - aa, half_ + aa, edge) * (1.0 - smoothstep(half_ + u_border - aa, half_ + u_border + aa, edge));
     color = vec4(tone * band, band) + color * (1.0 - band);
   }

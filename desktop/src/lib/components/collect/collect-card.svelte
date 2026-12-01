@@ -81,8 +81,10 @@
       bind:this={selectButton}
       type="button"
       class={cn(
-        "group relative flex w-full flex-col overflow-hidden rounded-md border bg-bg1 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-gold",
-        selected ? "border-gold ring-1 ring-gold" : "border-line hover:border-line2",
+        "group relative flex w-full flex-col overflow-hidden rounded-lg border bg-bg1 text-left transition-[border-color,background-color] outline-none focus-visible:ring-2 focus-visible:ring-gold",
+        selected
+          ? "border-gold/75 bg-bg2 shadow-[inset_0_0_0_1px_rgb(230_189_117/0.22)]"
+          : "border-line hover:border-line3 hover:bg-bg2/60",
         !collectable && "cursor-not-allowed opacity-60",
         excluded && "opacity-55",
       )}

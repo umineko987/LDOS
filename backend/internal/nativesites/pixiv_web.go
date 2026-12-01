@@ -113,6 +113,7 @@ func (p *pixivReader) webWork(ctx context.Context, artwork, artist string) (bool
 	item := work.item(tags)
 	if work.Masked || pixivLimitURL(work.Images.Original) || pixivLimitURL(work.Images.Regular) {
 		item.MediaCount = 0
+		item.Restricted = true
 		return p.emit(ctx, item)
 	}
 	if work.Type == 2 {
@@ -263,6 +264,7 @@ func (p *pixivReader) webBrief(ctx context.Context, work pixivWebBrief) (bool, e
 	item := work.item(work.Tags)
 	if work.Masked || pixivLimitURL(work.URL) {
 		item.MediaCount = 0
+		item.Restricted = true
 	} else if work.Type == 2 {
 		p.markPixivUgoira(&item)
 	} else {

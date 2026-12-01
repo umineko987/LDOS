@@ -1,7 +1,9 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
+  import BanIcon from "@lucide/svelte/icons/ban";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
+  import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
@@ -17,7 +19,7 @@
     type CaptionsFromTaggerRequest,
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
-  import { datasetKeys, datasetStageRunsQuery } from "#lib/api/queries/datasets.ts";
+  import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
   import {
     cancelTagger,
     candidatesQuery,
@@ -31,13 +33,17 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
+  import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
+  import { taggerModelGuide } from "#lib/components/tag/model-guidance.ts";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import { Kbd } from "#lib/components/ui/kbd/index.ts";
+  import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import { categoryIndex, type CaptionMode } from "#lib/domain/captions.ts";
+  import { categoryIndex, dedupe, type CaptionMode } from "#lib/domain/captions.ts";
+  import { distillTags } from "#lib/domain/distill.ts";
+  import { blacklistOf, candidateCategoryLookup, withBlacklist } from "#lib/domain/studio.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -62,6 +68,8 @@
   import { isActiveJob, jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useKeymap } from "#lib/keys/context.ts";
+  import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -72,6 +80,7 @@
   const client = useQueryClient();
   const dataset = useDataset();
   const jobs = useJobs();
+  const keymap = useKeymap();
   const id = $derived(dataset.id);
   const feedback = useCaptionFeedback(() => id);
   useCaptionEvents(() => id);
@@ -90,6 +99,7 @@
   let chosenCategories = $state.raw<readonly string[] | null>(null);
   let format = $state.raw<TagFormat>(DEFAULT_TAG_FORMAT);
   let mode = $state<CaptionMode>("merge");
+  let view = $state<"tagger" | "studio">("tagger");
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
@@ -100,6 +110,7 @@
     const models = taggerModels.data;
     if (initializedFor === id || !models || batches.isPending) return;
     initializedFor = id;
+    view = "tagger";
     const known = new Set(models.map((model) => model.key));
     const latest = latestTagBatch(batches.data);
     const saved = latest ? savedTagSettings(latest.params) : null;
@@ -117,9 +128,13 @@
     format = DEFAULT_TAG_FORMAT;
   });
 
+  const installedKeys = $derived((taggerModels.data ?? []).filter((model) => model.installed).map((model) => model.key));
+  const selectedInstalled = $derived(selected.filter((key) => installedKeys.includes(key)));
+  const candidateModels = $derived(view === "studio" ? (selectedInstalled.length > 0 ? selectedInstalled : installedKeys) : selected);
+  const candidatesEnabled = $derived(view === "studio" ? candidateModels.length > 0 : ready && selected.length > 0);
   const candidates = createQuery(() => ({
-    ...candidatesQuery(api, id, selected),
-    enabled: ready && selected.length > 0,
+    ...candidatesQuery(api, id, candidateModels),
+    enabled: candidatesEnabled,
   }));
 
   const index = $derived(candidates.data ? indexCandidates(candidates.data.candidates) : null);
@@ -129,6 +144,7 @@
   const stats = $derived(candidates.data?.candidates.stats);
   const floor = $derived(index?.floor ?? 0.01);
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
+  const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
   const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
@@ -152,8 +168,22 @@
   const plan = $derived(
     composed ? planTagging(entries, composed, { mode, triggerWord: dataset.triggerWord, categoryOf }) : null,
   );
+  const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
+  const distill = $derived(
+    plan && dataset.kind
+      ? distillTags({
+          kind: dataset.kind,
+          total: plan.total,
+          entries: plan.frequency,
+          triggerWord: dataset.triggerWord,
+          blacklist: currentBlacklist,
+        })
+      : null,
+  );
+  let blacklistingDistill = $state(false);
   const estimate = $derived(mode === "merge");
   const frequency = $derived(plan ? (showAll ? plan.frequency : plan.frequency.slice(0, FREQUENCY_ROWS)) : []);
+  const maxFrequency = $derived(Math.max(1, plan?.frequency[0]?.count ?? 1));
   const request = $derived<CaptionsFromTaggerRequest | null>(
     models.length && categories.length ? fromTaggerRequest({ models, thresholds: overrides, categories, format, mode }) : null,
   );
@@ -185,11 +215,8 @@
 
   let runJobId = $state<string | null>(null);
   let starting = $state(false);
-  const tagJob = $derived(
-    (runJobId ? jobs.get(runJobId) : undefined) ??
-      jobs.active.find((job) => job.kind === "tagger.tag" && job.ref.dataset_id === id),
-  );
-  const tagging = $derived(tagJob !== undefined && isActiveJob(tagJob));
+  const tagJob = $derived(jobs.active.find((job) => job.kind === "tagger.tag" && job.ref.dataset_id === id));
+  const tagging = $derived(tagJob !== undefined);
   const progress = $derived(tagJob ? jobProgress(tagJob) : null);
   const tagRuns = createQuery(() => datasetStageRunsQuery(api, id, "tag"));
   const interrupted = $derived(lastRunInterrupted(tagRuns.data));
@@ -214,9 +241,9 @@
     }
   }
 
-  async function cancelRun() {
+  async function cancelRun(jobId: string) {
     try {
-      await cancelTagger(api);
+      await cancelTagger(api, jobId);
     } catch (error) {
       toast.error(m.tag_cancel_failed({ reason: apiErrorMessage(error) }));
     }
@@ -232,7 +259,7 @@
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
 
-  const canWrite = () => request !== null && plan !== null && !writeOpen;
+  const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
   const group = m.keys_group_tag;
   useBindings("page", () => [
     {
@@ -251,27 +278,78 @@
       label: m.tag_key_run,
       group,
       palette: true,
-      when: () => ready && selected.length > 0 && !tagging,
+      when: () => view === "tagger" && ready && selected.length > 0 && !tagging,
       run: () => void runTagger(),
     },
   ]);
 
+  const viewOptions = $derived([
+    { value: "tagger" as const, label: m.tag_view_tagger() },
+    { value: "studio" as const, label: m.tag_view_studio() },
+  ]);
   const modes = [
     { value: "merge" as const, label: m.tag_mode_merge() },
     { value: "overwrite" as const, label: m.tag_mode_overwrite() },
     { value: "fill_empty" as const, label: m.tag_mode_fill_empty() },
   ];
   const modeHint = { merge: m.tag_mode_merge_hint, overwrite: m.tag_mode_overwrite_hint, fill_empty: m.tag_mode_fill_empty_hint };
+  const KIND_LABEL: Readonly<Record<DatasetKind, () => string>> = {
+    character: m.dataset_kind_character,
+    style: m.dataset_kind_style,
+    concept: m.dataset_kind_concept,
+  };
   const formatDelta = (delta: number) => (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "");
+
+  async function blacklistRecommended() {
+    if (!distill || !distill.pendingRecommended.length || blacklistingDistill) return;
+    blacklistingDistill = true;
+    try {
+      const additions = distill.pendingRecommended.map((item) => item.tag);
+      const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
+      const baseConfig = latestDetail?.config ?? dataset.detail?.config;
+      const merged = dedupe([...blacklistOf(baseConfig), ...additions]);
+      const updated = await updateDataset(api, id, { config: withBlacklist(baseConfig, merged) });
+      client.setQueryData(datasetKeys.detail(id), updated);
+      void client.invalidateQueries({ queryKey: datasetKeys.list() });
+      toast.success(m.tag_distill_blacklisted_done({ count: additions.length }));
+    } catch (error) {
+      toast.error(m.tag_distill_blacklisted_failed({ reason: apiErrorMessage(error) }));
+    } finally {
+      blacklistingDistill = false;
+    }
+  }
 </script>
 
 {#snippet section(title: string)}
   <h3 class="text-2xs font-medium tracking-wide text-fg3 uppercase">{title}</h3>
 {/snippet}
 
-<div class="flex min-h-0 flex-1" data-testid="tag-page">
-  <aside class="flex w-[300px] flex-none flex-col border-r border-line" aria-label={m.tag_settings()}>
-    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+<div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
+  <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-bg1/40 px-7 py-2" data-testid="tag-subbar">
+    <Segmented
+      options={viewOptions}
+      value={view}
+      onchange={(next) => (view = next)}
+      label={m.tag_view_label()}
+      size="sm"
+      data-testid="tag-view-mode"
+    />
+    {#if view === "studio"}
+      {#if dataset.triggerWord}
+        <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
+          {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
+        </span>
+      {/if}
+      <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
+        {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+      </Button>
+    {/if}
+  </div>
+
+  {#if view === "tagger"}
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside class="flex min-h-0 w-[304px] flex-none flex-col overflow-hidden border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
+    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
       <section class="flex flex-col gap-2">
         {@render section(m.tag_models())}
         {#if taggerModels.isError}
@@ -279,25 +357,45 @@
         {:else if taggerModels.isPending}
           <p class="text-xs text-fg3" role="status">{m.tag_loading()}</p>
         {:else}
-          <ul class="flex flex-col gap-1" data-testid="tag-models">
+          <ul class="flex flex-col gap-2" data-testid="tag-models">
             {#each taggerModels.data ?? [] as model (model.key)}
               {@const on = selected.includes(model.key)}
+              {@const guide = taggerModelGuide(model.key)}
               <li>
-                <label class="flex h-6 cursor-pointer items-center gap-2 text-xs">
+                <label class="flex cursor-pointer items-start gap-2 rounded-sm px-1 py-1 text-xs hover:bg-bg2/60">
                   <Checkbox
                     checked={on}
                     disabled={!on && selected.length >= MAX_MODELS}
                     onCheckedChange={(next) => toggleModel(model.key, next === true)}
                     aria-label={model.key}
                     data-model={model.key}
+                    class="mt-0.5"
                   />
-                  <span class={cn("min-w-0 flex-1 truncate font-mono", on ? "text-fg" : "text-fg2")}>{model.key}</span>
-                  {#if model.gated}<LockIcon class="size-3 text-fg3" aria-label={m.tag_model_gated()} />{/if}
-                  {#if !model.installed}<span class="text-2xs text-fg3">{m.tag_model_missing()}</span>{/if}
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div class="flex items-center gap-1.5">
+                      <span class={cn("min-w-0 flex-1 truncate font-medium", on ? "text-fg" : "text-fg2")}>{guide.title}</span>
+                      {#if model.gated}<LockIcon class="size-3 flex-none text-fg3" aria-label={m.tag_model_gated()} />{/if}
+                      {#if !model.installed}<span class="flex-none text-2xs text-fg3">{m.tag_model_missing()}</span>{/if}
+                    </div>
+                    <span class="text-2xs leading-4 text-fg3">{guide.description}</span>
+                  </div>
                 </label>
               </li>
             {/each}
           </ul>
+          {#if (taggerModels.data?.length ?? 0) > 0}
+            <details class="rounded-sm border border-line/80 bg-bg0/40 px-2.5 py-1.5 text-2xs text-fg3" data-testid="tag-models-tech">
+              <summary class="cursor-pointer select-none hover:text-fg2">{m.tag_model_tech_details()}</summary>
+              <ul class="mt-1.5 flex flex-col gap-1 font-mono">
+                {#each taggerModels.data ?? [] as model (model.key)}
+                  <li class="flex flex-col border-t border-line/60 pt-1 first:border-t-0 first:pt-0">
+                    <span class="text-fg2">{model.key}</span>
+                    {#if model.repo}<span class="truncate text-fg3">{model.repo}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
         {/if}
       </section>
 
@@ -375,12 +473,17 @@
       </section>
     </div>
 
-    <div class="flex flex-none flex-col gap-1.5 border-t border-line px-5 py-3">
+    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5">
       <Button variant="primary" disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
         {m.tag_write()}
       </Button>
-      <p class="flex items-center justify-center gap-1 text-2xs text-fg3"><Kbd>Ctrl</Kbd><Kbd>↵</Kbd></p>
+      <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
+        <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      </p>
       {#if latestTagBatch(batches.data)}
+        <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
+          {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
+        </Button>
         <Button variant="outline" href={resolve("/datasets/[id]/export", { id })}>
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
@@ -395,7 +498,8 @@
       <p class="text-sm text-fg2" data-testid="tag-no-model">{m.tag_pick_model()}</p>
     {:else if ready}
       <section class="flex items-center gap-3 rounded-lg border border-line bg-bg1 px-4 py-2.5" data-testid="tag-scores">
-        {#if tagging && tagJob}
+        {#if tagJob}
+          {@const jobId = tagJob.id}
           <LoaderCircleIcon class="size-3.5 flex-none animate-spin text-fg3" />
           <div class="flex min-w-0 flex-1 flex-col gap-1.5">
             <span class="text-xs text-fg2">
@@ -403,7 +507,9 @@
             </span>
             <Progress value={(progress ?? 0) * 100} max={100} />
           </div>
-          <Button variant="ghost" size="sm" onclick={cancelRun}>{m.tag_cancel()}</Button>
+          {#key jobId}
+            <Button variant="ghost" size="sm" onclick={() => void cancelRun(jobId)}>{m.tag_cancel()}</Button>
+          {/key}
         {:else}
           <span class="min-w-0 flex-1 text-xs text-fg2">
             {#if candidates.isError}
@@ -436,11 +542,14 @@
       {/if}
 
       {#if plan}
-        <section class="grid grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line" data-testid="tag-stats">
+        <section
+          class="grid flex-none grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line"
+          data-testid="tag-stats"
+        >
           {#snippet tile(label: string, value: string, testid: string, count: number, tone = "text-fg")}
-            <div class="flex flex-col gap-0.5 bg-bg0 px-4 py-3" data-testid={testid} data-count={count}>
-              <span class="text-2xs text-fg3">{label}</span>
-              <span class={cn("font-mono text-lg tabular-nums", tone)}>{value}</span>
+            <div class="flex flex-col gap-1 bg-bg1 px-4 py-3" data-testid={testid} data-count={count}>
+              <span class="text-2xs font-medium tracking-[0.04em] text-fg3">{label}</span>
+              <span class={cn("font-mono text-[20px] leading-6 font-semibold tabular-nums", tone)}>{value}</span>
             </div>
           {/snippet}
           {@render tile(
@@ -450,29 +559,95 @@
             plan.changes.length,
           )}
           {@render tile(m.tag_stat_average(), plan.averageTags.toFixed(1), "tag-average", plan.averageTags)}
-          {@render tile(m.tag_stat_added(), `+${plan.added}`, "tag-added", plan.added, "text-ok")}
-          {@render tile(m.tag_stat_removed(), `−${plan.removed}`, "tag-removed", plan.removed, "text-danger")}
+          {@render tile(
+            m.tag_stat_added(),
+            plan.added > 0 ? `+${plan.added}` : "0",
+            "tag-added",
+            plan.added,
+            plan.added > 0 ? "text-ok" : "text-fg3",
+          )}
+          {@render tile(
+            m.tag_stat_removed(),
+            plan.removed > 0 ? `−${plan.removed}` : "0",
+            "tag-removed",
+            plan.removed,
+            plan.removed > 0 ? "text-danger" : "text-fg3",
+          )}
         </section>
         {#if estimate}<p class="-mt-3 text-2xs text-fg3">{m.tag_estimate_hint()}</p>{/if}
         {#if plan.skipped}<p class="-mt-3 text-2xs text-fg3">{m.tag_skipped({ count: plan.skipped })}</p>{/if}
 
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-none flex-col gap-2">
           <div class="flex items-baseline gap-3">
             {@render section(m.tag_frequency())}
-            <span class="text-2xs text-fg3">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
+            <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
+          {#if distill && plan.frequency.length}
+            {@const previewTags = distill.pendingRecommended.slice(0, 6).map((item) => item.tag)}
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
+              data-testid="tag-distill-summary"
+            >
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
+                    <SparklesIcon class="size-3.5 text-warn" />
+                    {m.tag_distill_title({ kind: KIND_LABEL[distill.kind]() })}
+                  </span>
+                  <span class="font-mono text-2xs text-fg3 tabular-nums">
+                    {m.tag_distill_summary({
+                      core: distill.counts.core,
+                      variable: distill.counts.variable,
+                      tail: distill.counts.tail,
+                    })}
+                  </span>
+                </div>
+                {#if previewTags.length > 0}
+                  <p class="truncate text-2xs text-fg2">
+                    {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
+                  </p>
+                {:else if distill.counts.recommended > 0}
+                  <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
+                {:else}
+                  <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
+                {/if}
+              </div>
+              <div class="flex flex-none items-center gap-1.5">
+                {#if distill.counts.pendingRecommended > 0}
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={blacklistingDistill}
+                    onclick={() => void blacklistRecommended()}
+                    data-testid="tag-distill-blacklist"
+                  >
+                    <BanIcon class="size-3" />
+                    {m.tag_distill_add_blacklist({ count: distill.counts.pendingRecommended })}
+                  </Button>
+                {/if}
+                <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                  {m.tag_distill_open_studio()}
+                </Button>
+              </div>
+            </div>
+          {/if}
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
                 <li
-                  class="grid h-6 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 border-b border-line text-xs"
+                  class="relative grid h-7 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line/80 px-1.5 text-xs"
                   data-tag={row.tag}
                   data-count={row.count}
                   data-delta={row.delta}
                 >
-                  <span class={cn("truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
-                  <span class="font-mono text-fg2 tabular-nums">{row.count}</span>
-                  <span class={cn("text-right font-mono text-2xs tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
+                  <span
+                    aria-hidden="true"
+                    class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-[3px] bg-bg2/85"
+                    style:transform="scaleX({Math.min(1, row.count / maxFrequency)})"
+                  ></span>
+                  <span class={cn("relative truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
+                  <span class="relative font-mono text-fg2 tabular-nums">{row.count}</span>
+                  <span class={cn("relative text-right font-mono text-2xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
                     {formatDelta(row.delta)}
                   </span>
                 </li>
@@ -488,21 +663,21 @@
           {/if}
         </section>
 
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-none flex-col gap-2 pb-4">
           {@render section(m.tag_samples())}
           {#if plan.changes.length}
-            <ul class="flex flex-col" data-testid="tag-samples">
+            <ul class="flex flex-col gap-1.5" data-testid="tag-samples">
               {#each plan.changes.slice(0, SAMPLE_ROWS) as change (change.asset_id)}
-                <li class="flex items-center gap-3 border-b border-line py-1.5">
+                <li class="flex items-center gap-3 rounded-md border border-line bg-bg1/70 px-3 py-2">
                   <img
                     crossorigin="anonymous"
-                    src={api.resourceUrl(assetThumbnailPath(change.asset_id, 128))}
+                    src={api.resourceUrl(assetThumbnailPath(change.asset_id, 256))}
                     alt=""
-                    class="size-10 flex-none rounded-sm bg-bg2 object-cover"
+                    class="size-10 flex-none rounded-sm border border-line2/60 bg-bg2 object-cover"
                     loading="lazy"
                   />
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span class="truncate text-xs text-fg2">{nameOf(change.asset_id)}</span>
+                    <span class="truncate font-mono text-2xs text-fg2">{nameOf(change.asset_id)}</span>
                     <TagDiff added={change.added} removed={change.removed} />
                   </div>
                 </li>
@@ -518,7 +693,21 @@
         <p class="text-xs text-danger" role="alert">{apiErrorMessage(captions.error)}</p>
       {/if}
     {/if}
-  </div>
+      </div>
+    </div>
+  {:else}
+    {#key id}
+      <DatasetStudio
+        datasetId={id}
+        datasetKind={dataset.kind}
+        triggerWord={dataset.triggerWord}
+        datasetConfig={dataset.detail?.config}
+        {captions}
+        {batches}
+        categoryOf={studioCategoryOf}
+      />
+    {/key}
+  {/if}
 </div>
 
 <WriteDialog bind:open={writeOpen} {request} {nameOf} preview={previewWrite} apply={applyWrite} />

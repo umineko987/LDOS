@@ -6,9 +6,11 @@
 
 import { queryOptions, type QueryClient } from "@tanstack/svelte-query";
 
+import { PREFLIGHT_MEMBER_CAP } from "#lib/domain/preflight.ts";
+
 import { data, type Api } from "../client.ts";
 import type { components } from "../schema";
-import { datasetKeys } from "./datasets.ts";
+import { datasetKeys, MEMBER_PAGE_SIZE, type DatasetMember, type DatasetMemberPage } from "./datasets.ts";
 import { invalidateLibrary, libraryKeys } from "./library.ts";
 
 type Schemas = components["schemas"];
@@ -27,7 +29,41 @@ export const EXPORT_POLL_MS = 2000;
 
 export const exportKeys = {
   list: (id: string) => [...datasetKeys.dataset(id), "exports"] as const,
+  // Flat sample, not an InfiniteData members list (collect patches that cache).
+  preflight: (id: string) => [...datasetKeys.dataset(id), "export-preflight"] as const,
 };
+
+export function exportPreflightQuery(api: Api, id: string) {
+  return queryOptions({
+    queryKey: exportKeys.preflight(id),
+    // Decisions can change on other stages while the export view is unmounted.
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const items: DatasetMember[] = [];
+      let cursor: string | null = null;
+      let total = 0;
+      do {
+        const page: DatasetMemberPage = await data(
+          api.client.GET("/api/v1/datasets/{dataset_id}/members", {
+            params: {
+              path: { dataset_id: id },
+              query: { stage: "export", decision: "kept", cursor, limit: MEMBER_PAGE_SIZE },
+            },
+            signal,
+          }),
+        );
+        total = page.total;
+        items.push(...page.items);
+        cursor = page.next_cursor;
+      } while (cursor && items.length < PREFLIGHT_MEMBER_CAP);
+      return {
+        items: items.slice(0, PREFLIGHT_MEMBER_CAP),
+        total,
+        capped: total > PREFLIGHT_MEMBER_CAP || cursor !== null,
+      };
+    },
+  });
+}
 
 export function isActiveExport(status: ExportStatus): boolean {
   return status === "queued" || status === "running";

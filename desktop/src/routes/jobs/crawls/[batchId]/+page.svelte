@@ -214,11 +214,20 @@
           <h2 id="crawl-sources" class="text-sm font-semibold">{m.crawl_sources()}</h2>
           {#each summary.sources as source (source.order)}
             {@const sourceOpen = !collapsedSources.has(source.order)}
+            {@const succeededAddresses = source.addresses.filter((address) => address.status === "succeeded").length}
+            {@const cancelledAddresses = source.addresses.filter((address) => address.status === "cancelled").length}
+            {@const knownMixedTerminal =
+              !summary.addressesTruncated && source.status === "pending" && succeededAddresses > 0 && cancelledAddresses > 0 &&
+              succeededAddresses + cancelledAddresses === source.addresses.length}
             <div class="flex flex-col" data-source={source.order}>
               <Button variant="ghost" size="sm" class="w-fit" aria-expanded={sourceOpen} aria-controls={`crawl-source-${source.order}`} onclick={() => toggleSource(source.order)}>
                 <ChevronRightIcon data-icon="inline-start" class={sourceOpen ? "rotate-90" : ""} />
                 <span class="font-medium text-fg">{source.site}</span>
-                <span class={TONE_TEXT[statusTone(source.status)]}>{statusLabel(source.status)}</span>
+                {#if knownMixedTerminal}
+                  <span class="text-fg2 tabular-nums">{m.crawl_stat_succeeded()} {succeededAddresses} · {m.crawl_stat_cancelled()} {cancelledAddresses}</span>
+                {:else}
+                  <span class={TONE_TEXT[statusTone(source.status)]}>{statusLabel(source.status)}</span>
+                {/if}
               </Button>
               <ul id={`crawl-source-${source.order}`} hidden={!sourceOpen} class="flex flex-col border-t border-line">
                 {#each source.addresses as address (address.id)}

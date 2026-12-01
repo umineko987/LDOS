@@ -120,9 +120,9 @@
   }
 </script>
 
-<section aria-labelledby="downloads-title" class="flex flex-col gap-2" data-testid="downloads">
-  <div class="flex flex-col">
-    <h2 id="downloads-title" class="text-sm font-semibold">{m.downloads_title()}</h2>
+<section aria-labelledby="downloads-title" class="flex flex-col gap-3 rounded-lg border border-line bg-bg1/70 p-5" data-testid="downloads">
+  <div class="flex flex-col gap-0.5">
+    <h2 id="downloads-title" class="text-sm font-semibold text-fg">{m.downloads_title()}</h2>
     <p class="text-xs text-fg3">{m.downloads_hint()}</p>
   </div>
 

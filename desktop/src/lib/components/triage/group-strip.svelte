@@ -24,8 +24,12 @@
       type="button"
       tabindex="-1"
       class={cn(
-        "h-1.5 w-5 rounded-full transition-colors duration-(--t-color)",
-        index === state.group ? "bg-fg" : status === "pending" ? "bg-line2 hover:bg-line3" : "bg-fg3",
+        "h-1.5 rounded-full transition-[background-color,width] duration-(--t-color)",
+        index === state.group
+          ? "w-7 bg-fg"
+          : status === "pending"
+            ? "w-4 bg-line2 hover:bg-line3"
+            : "w-4 bg-ok/70 hover:bg-ok",
       )}
       title={m.triage_group_counter({ n: index + 1, total: state.groups.length })}
       aria-label={m.triage_group_counter({ n: index + 1, total: state.groups.length })}

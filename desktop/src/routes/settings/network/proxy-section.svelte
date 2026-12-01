@@ -144,7 +144,12 @@
   }
 </script>
 
-<section aria-labelledby="network-proxy" class="flex flex-col gap-3" data-testid="network-proxy" data-profile={view ? (view.legacy ? "legacy" : "desktop") : null}>
+<section
+  aria-labelledby="network-proxy"
+  class="flex flex-col gap-3.5 rounded-lg border border-line bg-bg1/65 p-5"
+  data-testid="network-proxy"
+  data-profile={view ? (view.legacy ? "legacy" : "desktop") : null}
+>
   <div class="flex items-center gap-2">
     <h2 id="network-proxy" class="text-sm font-semibold">{m.network_proxy_title()}</h2>
     {#if view?.legacy || source?.legacy}<Badge variant="outline" data-testid="network-proxy-legacy">{m.network_legacy()}</Badge>{/if}
@@ -176,7 +181,7 @@
       {/if}
     </div>
     {#if view.leases > 0}<p class="text-2xs text-fg3">{m.network_proxy_leased({ leases: view.leases })}</p>{/if}
-    {#if view.reloadRequired}<p class="text-xs text-warn" data-testid="network-proxy-reload">{m.network_proxy_reload_required()}</p>{/if}
+    {#if view.running && view.reloadRequired}<p class="text-xs text-warn" data-testid="network-proxy-reload">{m.network_proxy_reload_required()}</p>{/if}
     {#if view.lastError}<p class="text-xs text-danger">{view.lastError}</p>{/if}
     {#if view.transportCore.enabled && view.transportCore.lastError}
       <p class="text-xs text-danger">{m.network_proxy_core_error({ reason: view.transportCore.lastError })}</p>

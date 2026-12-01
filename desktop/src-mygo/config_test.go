@@ -181,6 +181,9 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 			t.Errorf("%s Python = %v, want %s", key, got, python)
 		}
 	}
+	if got := config["proxy"].(map[string]any); got["enabled"] != true || got["auto_start"] != false || got["transport_core_enabled"] != true {
+		t.Fatalf("fresh release should support manual startup with its bundled Mihomo: %v", got)
+	}
 	if got := config["server"].(map[string]any)["cors_origins"]; !reflect.DeepEqual(got, []any{"mygo://localhost"}) {
 		t.Fatal(got)
 	}
@@ -197,8 +200,11 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	if spec.environment["LDOS_DESKTOP_DATA_ROOT"] != paths.data {
 		t.Fatal(spec.environment)
 	}
-	original := `{"server":{"port":9999},"auth":{"token":"keep-existing"}}`
+	original := `{"server":{"port":9999},"auth":{"token":"keep-existing"},"proxy":{"enabled":false,"transport_core_enabled":false}}`
 	fixtureFile(t, configPath, original, 0600)
+	if err := writeInitialConfig(configPath, filepath.Join(backendRoot, "app"), paths.data, python); err != nil {
+		t.Fatal(err)
+	}
 	spec, err = packagedSpec(resourceDir, paths, "mygo://localhost", noEnv)
 	if err != nil || spec.endpoint.port != 9999 {
 		t.Fatal(spec, err)

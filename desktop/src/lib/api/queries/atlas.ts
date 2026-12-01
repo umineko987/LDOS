@@ -14,7 +14,13 @@ type Schemas = components["schemas"];
 export type AtlasResponse = Schemas["AtlasResponse"];
 export type AtlasStateResponse = Schemas["AtlasStateResponse"];
 export type AtlasRunRequest = Schemas["AtlasRunRequest"];
-export type DatasetDecisionResponse = Schemas["DatasetDecisionResponse"];
+
+export interface AtlasDecisionResult {
+  readonly updated: number;
+  readonly updatedIds: string[];
+  readonly skipped: number;
+  readonly failure: { readonly error: unknown; readonly unconfirmed: number; readonly unattempted: number } | null;
+}
 export type CaptionBatchResult = Schemas["CaptionBatchResult"];
 export type CaptionUndoResponse = Schemas["CaptionUndoResponse"];
 
@@ -92,17 +98,32 @@ async function decideInBatches(
   datasetId: string,
   path: "/api/v1/datasets/{dataset_id}/atlas/remove" | "/api/v1/datasets/{dataset_id}/atlas/restore",
   assetIds: readonly string[],
-): Promise<DatasetDecisionResponse | null> {
-  let last: DatasetDecisionResponse | null = null;
+): Promise<AtlasDecisionResult> {
+  const ids = [...new Set(assetIds)];
+  const updatedIds: string[] = [];
   let updated = 0;
-  for (const batch of chunk([...new Set(assetIds)], ATLAS_ASSET_BATCH)) {
-    last = await data(api.client.POST(path, { params: { path: { dataset_id: datasetId } }, body: { asset_ids: batch } }));
-    updated += last.updated;
+  let skipped = 0;
+  let processed = 0;
+  for (const batch of chunk(ids, ATLAS_ASSET_BATCH)) {
+    try {
+      const result = await data(
+        api.client.POST(path, { params: { path: { dataset_id: datasetId } }, body: { asset_ids: batch } }),
+      );
+      updated += result.updated;
+      skipped += batch.length - result.updated;
+      if (Array.isArray(result.updated_asset_ids)) {
+        const changed = new Set(result.updated_asset_ids);
+        updatedIds.push(...batch.filter((id) => changed.has(id)));
+      }
+      processed += batch.length;
+    } catch (error) {
+      return { updated, updatedIds, skipped, failure: { error, unconfirmed: batch.length, unattempted: ids.length - processed - batch.length } };
+    }
   }
-  return last && { ...last, updated };
+  return { updated, updatedIds, skipped, failure: null };
 }
 
-/** 记为去重阶段的排除（reason=atlas），不动文件。没有图时不发请求，返回 null。 */
+/** 记为去重阶段的排除（reason=atlas），不动文件。没有图时不发请求。 */
 export function removeFromAtlas(api: Api, datasetId: string, assetIds: readonly string[]) {
   return decideInBatches(api, datasetId, "/api/v1/datasets/{dataset_id}/atlas/remove", assetIds);
 }

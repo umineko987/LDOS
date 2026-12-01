@@ -51,8 +51,14 @@ func TestCallbackBoundary(t *testing.T) {
 	if code, err := callbackCode(good); err != nil || code != "CODE+VALUE" {
 		t.Fatal(code, err)
 	}
+	goodApp := "pixiv://account/login?code=APP_CODE-1&state=APP_STATE"
+	if code, err := callbackCode(goodApp); err != nil || code != "APP_CODE-1" {
+		t.Fatal(code, err)
+	}
 	bad := []string{
 		"CODE", "code=CODE", " " + good, strings.Replace(good, "https:", "http:", 1),
+		"pixiv://evil/login?code=c&state=s", "pixiv://account/other?code=c&state=s",
+		"pixiv://user@account/login?code=c&state=s", "pixiv://account:443/login?code=c&state=s",
 		strings.Replace(good, "app-api.pixiv.net", "app-api.pixiv.net.evil.invalid", 1),
 		strings.Replace(good, "app-api.pixiv.net", "user@app-api.pixiv.net", 1),
 		strings.Replace(good, "app-api.pixiv.net", "app-api.pixiv.net:443", 1),
@@ -66,6 +72,43 @@ func TestCallbackBoundary(t *testing.T) {
 	for _, callback := range bad {
 		if _, err := callbackCode(callback); !errors.Is(err, ErrCallback) {
 			t.Errorf("accepted callback %q", callback)
+		}
+	}
+}
+
+func TestManualCodeAndRefreshTokenValidation(t *testing.T) {
+	cases := map[string]string{
+		"  pixiv://account/login?code=CODE_123&state=abc  ":  "CODE_123",
+		"pixiv://account/login?code=ONLY_CODE":               "ONLY_CODE",
+		callbackURL + "?code=WEB_CODE":                       "WEB_CODE",
+		"code=SNIPPET_CODE&state=xyz":                        "SNIPPET_CODE",
+		"?code=QUERY_CODE":                                   "QUERY_CODE",
+		"  RAW_AUTH_CODE-123_abc.xyz~0  ":                    "RAW_AUTH_CODE-123_abc.xyz~0",
+	}
+	for input, want := range cases {
+		if got, err := ExtractManualCode(input); err != nil || got != want {
+			t.Fatalf("ExtractManualCode(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, invalid := range []string{
+		"", "   ", "https://evil.invalid/callback?code=abc", "pixiv://account/login?state=only",
+		"pixiv://account/login?code=abc#frag", "has spaces inside", "code=bad space", "line1\nline2",
+	} {
+		if _, err := ExtractManualCode(invalid); !errors.Is(err, ErrCallback) {
+			t.Fatalf("ExtractManualCode(%q) = %v; want ErrCallback", invalid, err)
+		}
+	}
+
+	validToken := "0zeYA-PllRYp1tfrsq_w3vHGU1rPy237JMf5oDt73c4"
+	if got, err := ValidateRefreshToken("  " + validToken + "\n"); err != nil || got != validToken {
+		t.Fatalf("ValidateRefreshToken = %q, %v", got, err)
+	}
+	for _, badToken := range []string{
+		"", "short-token", "pixiv://account/login?code=1234567890123456",
+		"code=12345678901234567890", "token with spaces 1234567890", strings.Repeat("a", 513),
+	} {
+		if _, err := ValidateRefreshToken(badToken); !errors.Is(err, ErrToken) {
+			t.Fatalf("ValidateRefreshToken(%q) = %v; want ErrToken", badToken, err)
 		}
 	}
 }

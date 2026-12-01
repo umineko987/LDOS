@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { parentPath, sectionOf, stageOf } from "./routes.ts";
+import { parentPath, sectionOf, stageOf, STAGES } from "./routes.ts";
 
 describe("nav routes", () => {
+  it("阶段顺序把图谱放在去重与打标之间", () => {
+    expect(STAGES).toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
+  });
   it("把路由归到侧栏分区", () => {
     expect(sectionOf("/")).toBe("datasets");
     expect(sectionOf("/datasets/[id]/tag")).toBe("datasets");
@@ -18,6 +21,7 @@ describe("nav routes", () => {
 
   it("识别数据集阶段", () => {
     expect(stageOf("/datasets/[id]/atlas")).toBe("atlas");
+    expect(stageOf("/datasets/[id]/collect/online")).toBe("collect");
     expect(stageOf("/datasets/[id]/review")).toBeNull();
     expect(stageOf("/datasets/[id]/unknown")).toBeNull();
     expect(stageOf("/jobs")).toBeNull();
@@ -26,6 +30,7 @@ describe("nav routes", () => {
 
   it("算出上一级", () => {
     expect(parentPath("/datasets/[id]/export", { id: "d1" })).toBe("/");
+    expect(parentPath("/datasets/[id]/collect/online", { id: "d 1" })).toBe("/datasets/d%201/collect");
     expect(parentPath("/library/[sourceId]/[[directoryId]]", { sourceId: "s 1", directoryId: "7" })).toBe(
       "/library/s%201",
     );

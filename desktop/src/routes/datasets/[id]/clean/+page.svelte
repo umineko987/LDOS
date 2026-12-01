@@ -78,6 +78,11 @@
     completeness: m.clean_model_completeness,
     ccip: m.clean_model_ccip,
   };
+  const modelTech = {
+    monochrome: m.clean_model_monochrome_tech,
+    completeness: m.clean_model_completeness_tech,
+    ccip: m.clean_model_ccip_tech,
+  };
   const anyFilter = $derived(filters.filter_monochrome || filters.filter_sketch || filters.filter_character);
   const runIssue = $derived(
     !anyFilter ? m.clean_need_filter() : filters.filter_character && references.length === 0 ? m.clean_need_references() : null,
@@ -148,6 +153,12 @@
     filter_character: m.clean_reason_filter_character,
     unreadable: m.clean_reason_unreadable,
   };
+  const reasonTone: Record<CleanReason, string> = {
+    monochrome: "border-info/30 bg-info-12 text-info",
+    rough: "border-warn/30 bg-warn-12 text-warn",
+    filter_character: "border-danger/30 bg-danger-12 text-danger",
+    unreadable: "border-danger/40 bg-danger-12 text-danger",
+  };
   const reasonOptions = $derived([
     { value: "all" as const, label: m.clean_reason_all() },
     ...CLEAN_REASONS.map((value) => ({ value, label: reasonLabels[value]() })),
@@ -192,6 +203,7 @@
 
 {#snippet filterRow(key: Filter, label: string)}
   {@const descriptionId = `${filterId}-${key}`}
+  {@const modelKey = FILTER_MODELS[key]}
   <div class="flex flex-col gap-1">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <label class="flex items-center gap-2 text-sm text-fg">
@@ -212,11 +224,15 @@
     {#if filters[key]}
       <!-- 判定参数对应 dedup/review_filter_models.py 和 review_filters.py。 -->
       <p id={descriptionId} class="ps-6 text-xs leading-5 text-fg2">
-        {modelHelp[FILTER_MODELS[key]]()}
+        {modelHelp[modelKey]()}
         {#if key === "filter_sketch" && filters.filter_monochrome}
           {m.clean_models_combined()}
         {/if}
       </p>
+      <details class="ps-6 text-2xs text-fg3" data-testid={`clean-tech-${key}`}>
+        <summary class="w-fit cursor-pointer select-none hover:text-fg2">{m.clean_tech_summary()}</summary>
+        <p class="mt-0.5 font-mono leading-4 text-fg3">{modelTech[modelKey]()}</p>
+      </details>
     {/if}
   </div>
 {/snippet}
@@ -257,7 +273,7 @@
       options={runOptions}
     />
   {:else}
-    <div class="flex h-11 flex-none items-center gap-3 border-b border-line px-7" data-testid="clean-toolbar">
+    <div class="flex h-10 flex-none items-center gap-3 border-b border-line bg-bg1/30 px-7" data-testid="clean-toolbar">
       <Segmented
         options={reasonOptions}
         value={reason}
@@ -291,15 +307,15 @@
       </div>
     {:else}
       {#if finished}
-        <div class="flex items-center gap-3 border-b border-line bg-bg1 px-7 py-2 text-xs" role="status" data-testid="clean-done">
-          <span class="text-fg">{m.clean_done_title()}</span>
+        <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="clean-done">
+          <span class="font-medium text-ok">{m.clean_done_title()}</span>
           <span class="text-fg2">{m.triage_done_body()}</span>
           <span class="grow"></span>
           <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/dedup`}>{m.clean_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
-      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 px-7 pt-3.5 pb-2" data-testid="clean-deckbar">
-        <h2 class="text-sm font-medium tabular-nums" data-testid="clean-counter">
+      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="clean-deckbar">
+        <h2 class="text-sm font-semibold tabular-nums" data-testid="clean-counter">
           {m.triage_group_counter({ n: triage.group + 1, total: totalBatches })}
         </h2>
         <span class="text-xs text-fg3">{m.clean_batch_hint({ count: CLEAN_BATCH })}</span>
@@ -310,13 +326,13 @@
           <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
         </Button>
         <Button variant="primary" size="sm" onclick={() => session.adopt()} disabled={!batch || session.undoing} data-testid="clean-adopt">
-          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current">Enter</Kbd>
+          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">Enter</Kbd>
         </Button>
       </div>
-      <div class="px-7 pb-3"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
+      <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
       <div class="min-h-0 flex-1 overflow-y-auto px-7">
         {#if batch}
-          <div class="grid max-w-[1200px] grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3.5" data-testid="clean-deck">
+          <div class="grid max-w-[1240px] grid-cols-2 gap-3 md:grid-cols-4" data-testid="clean-deck">
             {#each batch.members as member, index (member.asset_id)}
               <DeckCard
                 {index}
@@ -330,20 +346,23 @@
               >
                 {#snippet chips()}
                   {#each member.reasons as item (item)}
-                    <span class="rounded-[4px] border border-line2 px-1.5 text-2xs text-fg2" data-testid="clean-reason-chip">
+                    <span
+                      class="rounded-sm border px-1.5 py-px text-2xs font-medium {reasonTone[item as CleanReason] ?? 'border-line2 bg-bg2 text-fg2'}"
+                      data-testid="clean-reason-chip"
+                    >
                       {reasonLabels[item as CleanReason]?.() ?? item}
                     </span>
                   {/each}
                 {/snippet}
                 {#snippet meta()}
-                  <span class="text-fg3 tabular-nums">{member.width}×{member.height}</span>
+                  <span class="font-mono text-2xs text-fg3 tabular-nums">{member.width}×{member.height}</span>
                 {/snippet}
               </DeckCard>
             {/each}
           </div>
         {/if}
       </div>
-      <div class="px-7 py-3"><KeyHints count={batch?.members.length ?? 0} /></div>
+      <div class="border-t border-line/70 px-7 py-2"><KeyHints count={batch?.members.length ?? 0} /></div>
     {/if}
   {/if}
 </div>

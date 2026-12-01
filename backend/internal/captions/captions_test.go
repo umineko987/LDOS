@@ -18,6 +18,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"ldos/backend/internal/activity"
 	"ldos/backend/internal/store"
 )
 
@@ -296,6 +297,39 @@ func TestConflictsEditAndAtomicFailure(t *testing.T) {
 	_, e = f.s.Edit(context.Background(), "d", "unknown", "x", "v")
 	code(t, e, "caption_asset_not_in_stage")
 }
+func TestRejectedCASDoesNotClaimAnotherWritersCaption(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("a"))
+	f.put("b", ptr("b"))
+	f.hook = func(_ context.Context, id string) {
+		if id == "a" {
+			f.put("a", ptr("a, next"))
+		}
+	}
+	ops := []Op{{Op: "add", Tags: []string{"next"}}}
+	allRejected, e := f.ops([]string{"a"}, ops, false)
+	must(t, e)
+	if stats := allRejected["stats"].(map[string]int); allRejected["batch_id"] != nil || stats["written"] != 0 || stats["conflicts"] != 1 {
+		t.Fatal(allRejected)
+	}
+	f.put("a", ptr("a"))
+	mixed, e := f.ops([]string{"a", "b"}, ops, false)
+	must(t, e)
+	if stats := mixed["stats"].(map[string]int); mixed["batch_id"] == nil || stats["written"] != 1 || stats["conflicts"] != 1 || stats["failed"] != 0 {
+		t.Fatal(mixed)
+	}
+	ctx := context.Background()
+	history, e := f.s.History(ctx, "d", 10)
+	must(t, e)
+	if len(history) != 1 || Number(history[0]["changed_count"]) != 1 {
+		t.Fatal(history)
+	}
+	undone, e := f.s.Undo(ctx, Text(mixed["batch_id"]))
+	must(t, e)
+	if Number(undone["stats"].(Row)["restored"]) != 1 || f.value("a") != "a, next" || f.value("b") != "b" {
+		t.Fatal(undone, f.value("a"), f.value("b"))
+	}
+}
 func TestUndoRetryBOMAndChain(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("\ufefforiginal\n"))
@@ -359,6 +393,31 @@ func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
 	if f.value("a") != "trigger, manual, added, old, new" {
 		t.Fatal(f.value("a"))
 	}
+}
+func TestTaggerMergeUsesProvenContributionsNotHits(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("blue hair"))
+	f.put("b", ptr("base"))
+	f.exec("INSERT INTO caption_batches(id,dataset_id,kind,created_at,state) VALUES('legacy','d','from_tagger',1,'complete')")
+	f.exec(`INSERT INTO caption_batch_items(batch_id,asset_id,before_version,after_version,tagger_tags_json) VALUES('legacy','a','before','after','["blue hair"]')`)
+	apply := func(a, b []string, want string) Row {
+		t.Helper()
+		r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{Tags: map[string][]string{"a": a, "b": b}, Mode: "merge"})
+		must(t, e)
+		if got := f.value("a"); got != want {
+			t.Fatalf("caption = %q, want %q; result = %v", got, want, r)
+		}
+		return r
+	}
+	apply(nil, nil, "trigger, blue hair") // Unknown legacy ownership does not authorize deletion.
+	apply([]string{"blue hair", "model", "deleted"}, nil, "trigger, blue hair, model, deleted")
+	f.put("a", ptr("trigger, blue hair, model"))
+	apply([]string{"blue hair", "model", "deleted"}, []string{"extra"}, "trigger, blue hair, model") // a is unchanged while b writes.
+	apply([]string{"model", "deleted", "new"}, []string{"extra"}, "trigger, blue hair, model, new")
+	r := apply([]string{"deleted", "new"}, []string{"extra"}, "trigger, blue hair, new")
+	_, e := f.s.Undo(context.Background(), Text(r["batch_id"]))
+	must(t, e)
+	apply([]string{"new", "deleted"}, []string{"extra"}, "trigger, blue hair, new")
 }
 func TestRecoveryAfterDatabaseReopenAndOfflinePending(t *testing.T) {
 	f := newFixture(t)
@@ -468,5 +527,31 @@ func TestHTTPETagValidationAndConcurrentEdits(t *testing.T) {
 	}
 	if success != 1 || conflict != 1 {
 		t.Fatal(success, conflict)
+	}
+}
+
+func TestCaptionJobTitles(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("before"))
+	deps := f.s.deps
+	deps.Jobs = activity.NewRegistry(activity.NewBus(0))
+	must(t, f.s.Stop())
+	var e error
+	f.s, e = New(context.Background(), deps)
+	must(t, e)
+
+	r, e := f.s.RunOps(context.Background(), "d", OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"tag1"}}}})
+	must(t, e)
+	batchID := Text(r["batch_id"])
+	writeJob := deps.Jobs.Get("captions:" + batchID)
+	if writeJob == nil || writeJob.Kind != "captions.write" || writeJob.Title != "写入标注" {
+		t.Fatalf("unexpected write job: %#v", writeJob)
+	}
+
+	_, e = f.s.Undo(context.Background(), batchID)
+	must(t, e)
+	undoJob := deps.Jobs.Get("captions:undo:" + batchID)
+	if undoJob == nil || undoJob.Kind != "captions.undo" || undoJob.Title != "撤销标注" {
+		t.Fatalf("unexpected undo job: %#v", undoJob)
 	}
 }

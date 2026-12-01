@@ -263,6 +263,12 @@ CREATE TABLE IF NOT EXISTS dataset_stage_runs (
  created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_stage_runs_stage ON dataset_stage_runs(dataset_id, stage, created_at);
+CREATE TABLE IF NOT EXISTS dataset_triage_undo_batches (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, stage TEXT NOT NULL,
+ run_id TEXT NOT NULL REFERENCES dataset_stage_runs(id) ON DELETE CASCADE, groups_json TEXT NOT NULL DEFAULT '[]',
+ created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_triage_undo_lookup ON dataset_triage_undo_batches(dataset_id, stage, run_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_gallery_assets_content_sha256 ON gallery_assets(content_sha256) WHERE content_sha256 != '';
 
 -- Precise provenance and retry state for preview-selected Danbooru imports.

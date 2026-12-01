@@ -108,7 +108,7 @@ func Loop(value map[string]any) map[string]any {
 func ProjectProxy(settings config.Settings, live, health map[string]any) Component {
 	p := settings.Proxy
 	result := component("ok", "项目抓取代理池已配置", true)
-	sources := 0
+	sources, overrideInvalid := 0, false
 	if value, ok := live["source_count"]; ok {
 		sources = int(count(value, 1000000))
 	} else if p.Enabled {
@@ -118,6 +118,7 @@ func ProjectProxy(settings config.Settings, live, health map[string]any) Compone
 			return result
 		}
 		snapshot := store.Snapshot()
+		overrideInvalid = !snapshot.RuntimeOverrideValid
 		sources = len(snapshot.SubscriptionURLs) + len(snapshot.InlineNodes)
 		if snapshot.NodeFile != "" {
 			sources++
@@ -130,10 +131,15 @@ func ProjectProxy(settings config.Settings, live, health map[string]any) Compone
 	switch {
 	case !p.Enabled:
 		result["status"], result["summary"], result["required"], result["source_count"] = "disabled", "项目抓取代理池未启用", false, 0
-	case sources == 0:
-		result["status"], result["summary"] = "error", "项目抓取代理池已启用，但没有配置节点源"
+	case sources == 0 && overrideInvalid:
+		result["status"], result["summary"] = "error", "托管代理源配置无效，且没有可用的配置节点源"
 	case health != nil && (Loop(health)["state"] == "unexpected_exit" || ((Loop(health)["state"] == "running" || Loop(health)["state"] == "degraded") && Loop(health)["operational"] != true)):
 		result["status"], result["summary"] = "error", "代理健康监控循环意外结束"
+	case sources == 0:
+		result["status"], result["summary"] = "error", "项目抓取代理池已启用，但没有配置节点源"
+		if !p.AutoStart && settings.DefaultSitePolicy["proxy_mode"] != "required" {
+			result["status"], result["required"] = "optional_missing", false
+		}
 	case live != nil && p.AutoStart && live["running"] != true:
 		result["status"], result["summary"] = "error", "项目抓取代理池自动启动后未运行"
 	default:

@@ -1,5 +1,6 @@
 import { errorEnvelope, mockApi } from "./fixtures/api";
 import {
+  DOWNLOADS,
   mockLoginStart,
   mockNetworkBackend,
   NODE_ID,
@@ -10,6 +11,7 @@ import {
   SESSION_ID,
   SUB_ID,
   VAULT,
+  type DownloadSettingsView,
   type RecordedRequest,
 } from "./fixtures/settings";
 import { expect, test } from "./fixtures/test";
@@ -194,6 +196,119 @@ test("站点账号：发起授权、等待登录、取消、清除凭证", async
   expect(writes[2]).toMatchObject({ method: "DELETE", path: "/api/v1/auth/exhentai", view: "vault" });
 });
 
+test("站点账号：受理不是打开，轮询保留登录失败终态", async ({ page }) => {
+  const twitter = VAULT.items.find((item) => item.site === "twitter")!;
+  const initial = { session_id: SESSION_ID, state: "starting" as const, created_at: 1, expires_at: 2 };
+  let phase: "idle" | "starting" | "awaiting_login" | "failed" = "idle";
+  await mockNetworkBackend(page, {
+    accounts: () => ({
+      ...VAULT,
+      items: VAULT.items.map((item) => {
+        if (item.site !== "twitter" || phase === "idle") return item;
+        const login = { ...initial, state: phase, error: "private-error-fixture", authorization_url: "https://example.test/private-fixture" };
+        return { ...item, state: phase === "failed" ? "required" : "authorizing", login };
+      }),
+    }),
+  });
+  await mockLoginStart(page, () => {
+    phase = "starting";
+    return { session: initial, status: twitter };
+  });
+  await page.goto("/#/settings/network");
+  const accounts = page.getByTestId("network-accounts");
+  const twitterRow = accounts.locator('[data-account="twitter"]');
+  const ehRow = accounts.locator('[data-account="exhentai"]');
+  await expect(ehRow).toContainText("已保存本地凭证，未验证远端登录状态");
+  await twitterRow.locator('[data-account-action="authorize"]').click();
+  await expect(page.getByText("登录请求已受理", { exact: true })).toBeVisible();
+  await expect(twitterRow).toContainText("正在启动授权浏览器…");
+  await expect(twitterRow.locator('[data-account-action="complete"]')).toHaveCount(0);
+  await expect(ehRow.locator('[data-account-action="authorize"]')).toBeDisabled();
+
+  phase = "awaiting_login";
+  await expect(twitterRow).toContainText("等待在浏览器中完成登录…");
+  phase = "failed";
+  await expect(twitterRow).toContainText("本次登录授权失败，请重试。");
+  await expect(twitterRow).not.toContainText(/private-(error-)?fixture/);
+  await expect(twitterRow.locator('[data-account-action="cancel"]')).toHaveCount(0);
+  await expect(ehRow.locator('[data-account-action="authorize"]')).toBeEnabled();
+});
+
+test("站点账号：已完成登录结算、日常浏览器 Cookie 导入与 Pixiv 手动 PKCE", async ({ page }) => {
+  let vault = VAULT;
+  const writes: RecordedRequest[] = [];
+  const twitter = VAULT.items.find((item) => item.site === "twitter")!;
+  await mockNetworkBackend(page, { accounts: () => vault });
+  await mockLoginStart(page, (request) => {
+    writes.push(recorded(request));
+    const session = { session_id: SESSION_ID, state: "awaiting_login" as const, created_at: 1, expires_at: 2 };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? { ...item, state: "authorizing", login: session } : item)) };
+    return { session, status: twitter };
+  });
+  await mockApi(page, "post", "/api/v1/auth/{site}/login/{session_id}/complete", (request) => {
+    writes.push(recorded(request));
+    const authorized = { ...twitter, state: "authorized" as const, authorized: true, cookies: { present: true, valid: true, cookie_count: 2, updated_at: 10 } };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? authorized : item)) };
+    return { body: { session: { session_id: SESSION_ID, state: "authorized" as const, created_at: 1, expires_at: 2 }, status: authorized } };
+  });
+  await mockApi(page, "put", "/api/v1/auth/{site}/cookies", (request) => {
+    writes.push(recorded(request));
+    const updated = { ...twitter, state: "authorized" as const, authorized: true, cookies: { present: true, valid: true, cookie_count: 3, updated_at: 20 } };
+    vault = { ...vault, items: vault.items.map((item) => (item.site === "twitter" ? updated : item)) };
+    return { body: updated };
+  });
+  await mockApi(page, "post", "/api/v1/auth/pixiv/oauth/manual", (request) => {
+    writes.push(recorded(request));
+    return {
+      body: {
+        session: { session_id: SESSION_ID, state: "awaiting_code" as const, created_at: 1, expires_at: 600, site: "pixiv" as const },
+        authorization_url: "https://app-api.pixiv.net/web/v1/login?client=pixiv-android&code_challenge=abc&code_challenge_method=S256",
+      },
+    };
+  });
+  await mockApi(page, "post", "/api/v1/auth/pixiv/oauth/complete", (request) => {
+    writes.push(recorded(request));
+    return { body: VAULT.items.find((item) => item.site === "pixiv")! };
+  });
+
+  await page.goto("/#/settings/network");
+  const accounts = page.getByTestId("network-accounts");
+
+  // 1. 专属浏览器登录 -> 点击「已完成登录」结算。
+  await accounts.locator('[data-account="twitter"] [data-account-action="authorize"]').click();
+  await accounts.locator('[data-account="twitter"] [data-account-action="complete"]').click();
+  await expect(accounts.locator('[data-account="twitter"]')).toHaveAttribute("data-state", "authorized");
+  expect(writes[1]).toMatchObject({ method: "POST", path: `/api/v1/auth/twitter/login/${SESSION_ID}/complete`, view: "vault" });
+
+  // 2. 日常浏览器 Cookie 直接粘贴导入。
+  await accounts.locator('[data-account="twitter"] [data-account-action="import"]').click();
+  const dialog = page.getByTestId("network-credential-import");
+  await dialog.getByTestId("cookie-import-textarea").fill("Cookie: auth_token=tok; ct0=csrf");
+  await dialog.getByTestId("credential-import-submit").click();
+  await expect(dialog).toBeHidden();
+  expect(writes[2]).toEqual({
+    method: "PUT",
+    path: "/api/v1/auth/twitter/cookies",
+    view: "vault",
+    body: { cookies: "Cookie: auth_token=tok; ct0=csrf" },
+  });
+
+  // 3. Pixiv 日常浏览器 PKCE 生成链接 + 粘贴回调链接完成授权。
+  await accounts.locator('[data-account="pixiv"] [data-account-action="import"]').click();
+  await dialog.getByTestId("pixiv-manual-generate").click();
+  await expect(dialog.getByTestId("pixiv-manual-url")).toHaveValue(/app-api\.pixiv\.net\/web\/v1\/login/);
+  await dialog.getByTestId("pixiv-manual-code").fill("pixiv://account/login?code=CODE_E2E&state=s");
+  await dialog.getByTestId("credential-import-submit").click();
+  await expect(dialog).toBeHidden();
+  expect(writes[3]).toMatchObject({ method: "POST", path: "/api/v1/auth/pixiv/oauth/manual", view: "vault" });
+  expect(writes[4]).toEqual({
+    method: "POST",
+    path: "/api/v1/auth/pixiv/oauth/complete",
+    view: "vault",
+    body: { code: "pixiv://account/login?code=CODE_E2E&state=s" },
+  });
+});
+
 test("站点策略：编辑时校验范围，保存和恢复默认", async ({ page }) => {
   let snapshot = POLICIES;
   const writes: RecordedRequest[] = [];
@@ -235,4 +350,67 @@ test("站点策略：编辑时校验范围，保存和恢复默认", async ({ pa
   await page.getByTestId("network-confirm-action").click();
   await expect(policies.locator('[data-policy="pixiv"]')).toContainText("继承默认");
   expect(writes[1]).toMatchObject({ method: "DELETE", path: "/api/v1/sites/policies/pixiv", view: "policy" });
+});
+
+test("登录代理：旧值未沿用时可以明确保存直连", async ({ page }) => {
+  let selectionRequired = true;
+  const writes: unknown[] = [];
+  await mockNetworkBackend(page, {
+    accounts: () => ({ ...VAULT, authorization_proxy: { ...VAULT.authorization_proxy, legacy_selection_required: selectionRequired } }),
+  });
+  await mockApi(page, "put", "/api/v1/settings/downloads", (request) => {
+    writes.push(request.postDataJSON());
+    selectionRequired = false;
+    return { body: DOWNLOADS };
+  });
+  await page.goto("/#/settings/network");
+  const proxy = page.getByTestId("network-login-proxy");
+  await expect(proxy).toContainText("旧版登录代理未沿用");
+  const save = proxy.getByTestId("network-login-proxy-save");
+  await expect(save).toBeEnabled();
+  expect(writes).toEqual([]);
+  await save.click();
+  await expect(proxy).not.toContainText("旧版登录代理未沿用");
+  await expect(save).toBeDisabled();
+  expect(writes).toEqual([{ clear_hf_token: false, proxy_mode: "none" }]);
+});
+
+test("登录代理：就在网络页切换直连/代理池/自定义代理并直接保存", async ({ page }) => {
+  let settings: DownloadSettingsView = { ...DOWNLOADS };
+  const writes: unknown[] = [];
+  await mockNetworkBackend(page, {
+    downloads: () => settings,
+    accounts: () => ({ ...VAULT, authorization_proxy: { ...VAULT.authorization_proxy, restart_pending: settings.proxy_mode === "custom" } }),
+  });
+  await mockApi(page, "put", "/api/v1/settings/downloads", (request) => {
+    const body = request.postDataJSON() as { proxy_mode?: DownloadSettingsView["proxy_mode"]; custom_proxy?: string | null };
+    writes.push(body);
+    settings = {
+      ...settings,
+      proxy_mode: body.proxy_mode ?? settings.proxy_mode,
+      custom_proxy: body.custom_proxy ? "http://***@127.0.0.1:7890" : settings.custom_proxy,
+    };
+    return { body: settings };
+  });
+  await page.goto("/#/settings/network");
+
+  const proxy = page.getByTestId("network-login-proxy");
+  const save = proxy.getByTestId("network-login-proxy-save");
+  await expect(proxy).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await proxy.getByTestId("network-login-proxy-mode").getByRole("button", { name: "代理池" }).click();
+  await save.click();
+  await expect.poll(() => writes).toEqual([{ clear_hf_token: false, proxy_mode: "pool" }]);
+  await expect(page.locator("[data-sonner-toast]")).toContainText("登录代理已保存");
+
+  await proxy.getByTestId("network-login-proxy-mode").getByRole("button", { name: "自定义" }).click();
+  await save.click();
+  await expect(proxy.getByTestId("network-login-proxy-error")).toHaveText("自定义代理需要填写地址");
+
+  await proxy.getByTestId("network-login-proxy-url").fill("http://user:pw@127.0.0.1:7890");
+  await save.click();
+  await expect.poll(() => writes.at(-1)).toEqual({ clear_hf_token: false, proxy_mode: "custom", custom_proxy: "http://user:pw@127.0.0.1:7890" });
+  await expect(proxy.getByTestId("network-login-proxy-current")).toContainText("http://***@127.0.0.1:7890");
+  await expect(proxy.getByTestId("network-login-proxy-restart")).toBeVisible();
 });

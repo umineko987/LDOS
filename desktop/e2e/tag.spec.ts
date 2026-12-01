@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { mockApi } from "./fixtures/api";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
+import { job, mockJobs } from "./fixtures/jobs";
 import { FakeTagger, WD_MODEL } from "./fixtures/tagger";
 import { expect, test } from "./fixtures/test";
 
@@ -91,6 +92,40 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
   await expect(next).toHaveCount(0);
 });
 
+test("确认框说明预览不冻结，反馈以实际写入数为准", async ({ page }) => {
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-write").click();
+  const dialog = page.getByTestId("tag-write-dialog");
+  await expect(dialog).toContainText("可能覆盖预览后保存的标注");
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveText("预览时，12 张中预计改动 9 张");
+  captions.set(assetId(11), "sks, 1girl, solo, hat");
+  await dialog.getByRole("button", { name: "确认写入" }).click();
+  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张 caption");
+  expect(captions.requests.filter((request) => request.path === "from-tagger").map((request) => request.body)).toMatchObject([
+    { dry_run: true },
+    { dry_run: false },
+  ]);
+});
+
+test("阶段停止请求只带本页显示的推理任务 ID", async ({ page }) => {
+  const shown = job({ id: "tagger:shown", kind: "tagger.tag", ref: { dataset_id: "ds1" }, current: 2, total: 12 });
+  await mockJobs(page, [
+    job({ id: "tagger:prepare", kind: "tagger.prepare", ref: { dataset_id: "ds1" }, current: 7, total: 10 }),
+    job({ id: "tagger:other", kind: "tagger.tag", ref: { dataset_id: "ds2" }, current: 3, total: 8 }),
+    shown,
+  ]);
+  const stopped: (string | null)[] = [];
+  await mockApi(page, "post", "/api/v1/tagger/cancel", (request) => {
+    stopped.push(new URL(request.url()).searchParams.get("job_id"));
+    return { body: { phase: "failed" } };
+  });
+  await page.goto("/#/datasets/ds1/tag");
+  const scores = page.getByTestId("tag-scores");
+  await expect(scores).toContainText("正在打标 2 / 12");
+  await scores.getByRole("button", { name: "停止" }).click();
+  await expect.poll(() => stopped).toEqual([shown.id]);
+});
+
 test("待打标的图先开始打标；写入方式和类别影响预览", async ({ page }) => {
   for (let index = 0; index < 4; index += 1) tagger.unscored.add(assetId(index));
   // 上次运行被应用退出打断（后端启动时标成 failed / interrupted）。
@@ -125,4 +160,22 @@ test("待打标的图先开始打标；写入方式和类别影响预览", async
   await page.getByTestId("tag-categories").locator('[data-category="general"]').click();
   await expect(changed(page)).toHaveAttribute("data-count", "8");
   await expect(frequencyRow(page, "1girl")).toHaveAttribute("data-delta", "-8");
+});
+
+test("展示创作者友好模型说明并支持类型感知提纯一键加入黑名单", async ({ page }) => {
+  await page.goto("/#/datasets/ds1/tag");
+  await expect(page.getByTestId("tag-models")).toContainText("WD ViT v3");
+  const tech = page.getByTestId("tag-models-tech");
+  await expect(tech).toBeVisible();
+  await tech.locator("summary").click();
+  await expect(tech).toContainText(WD_MODEL.key);
+
+  const distill = page.getByTestId("tag-distill-summary");
+  await expect(distill).toBeVisible();
+  await expect(distill).toContainText("角色特征提纯建议");
+  await expect(distill).toContainText("1girl");
+
+  await page.getByTestId("tag-distill-blacklist").click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已将" })).toBeVisible();
+  await expect(page.getByTestId("tag-distill-blacklist")).toHaveCount(0);
 });

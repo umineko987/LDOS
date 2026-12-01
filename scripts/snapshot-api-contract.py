@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Refresh the frozen API migration contract from the reference route models.
+"""Print the legacy Python API migration reference as JSON on stdout.
 
-Development-only: the Go server embeds the resulting JSON and never imports or
-launches the reference API. This command constructs routes, not service state;
-it opens no application database and starts no background tasks.
+This is not the current Go API contract. It constructs reference routes only,
+opens no application database, starts no tasks, and does not write a snapshot.
+Use scripts/export_openapi.py to export the current Go API for clients.
 """
 from __future__ import annotations
 
@@ -31,9 +31,7 @@ def main() -> None:
         factory = getattr(module, f"create_{name}_router")
         router = factory(None) if name == "diagnostics" else factory()
         app.include_router(router)
-    destination = ROOT / "backend/internal/httpapi/openapi.json"
-    destination.write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {len(app.openapi()['paths'])} API paths to {destination.relative_to(ROOT)}")
+    print(json.dumps(app.openapi(), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

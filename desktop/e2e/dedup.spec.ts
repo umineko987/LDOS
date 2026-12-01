@@ -1,8 +1,10 @@
 import type { Page } from "@playwright/test";
 
+import { DIAGNOSTICS_CONFIG, mockApi } from "./fixtures/api";
 import { FakeDatasets } from "./fixtures/datasets";
+import { mockModelsBackend } from "./fixtures/settings";
 import { expect, test } from "./fixtures/test";
-import { FakeTriage, type FakeTriageInit } from "./fixtures/triage";
+import { FakeTriage, TRIAGE_MODELS, type FakeTriageInit } from "./fixtures/triage";
 
 // 24 张图：两组近似重复要手动比对，另有一组完全相同的已被自动回收一张。
 const GROUPS: FakeTriageInit["dedup"] = [
@@ -11,12 +13,21 @@ const GROUPS: FakeTriageInit["dedup"] = [
   { id: "auto1", kind: "auto_exact", members: ["a2-007"], winner: "a2-006" },
 ];
 
-async function setup(page: Page, init: Omit<FakeTriageInit, "dedup"> = {}) {
+async function setup(page: Page, init: FakeTriageInit = {}, missingModel?: "sscd" | "dino") {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "角色 A", members: 24 });
   await datasets.install(page);
-  const triage = new FakeTriage(datasets, id, { ...init, dedup: GROUPS });
+  const triage = new FakeTriage(datasets, id, { dedup: GROUPS, ...init });
   await triage.install(page);
+  await mockApi(page, "get", "/api/v1/config", {
+    ...DIAGNOSTICS_CONFIG,
+    dedup: { ...DIAGNOSTICS_CONFIG.dedup, dino_enabled: true },
+  });
+  if (missingModel) {
+    await mockModelsBackend(page, { models: () => TRIAGE_MODELS.map((item) =>
+      item.key === missingModel ? { ...item, installed_bytes: 0, status: "missing" } : item,
+    ) });
+  }
   await page.goto(`/#/datasets/${id}/dedup`);
   return triage;
 }
@@ -103,3 +114,48 @@ test("自动处理的组可以恢复被回收的图", async ({ page }) => {
   expect(triage.applies.at(-1)?.body.groups).toEqual([{ group_id: "auto1", keep: ["a2-007"] }]);
   await expect(removed(page)).toHaveCount(0);
 });
+
+test("同组连续恢复两张，不撤掉先恢复的图", async ({ page }) => {
+  const triage = await setup(page, {
+    ready: ["dedup"],
+    dedup: [{ id: "auto", kind: "auto_exact", members: ["a2-007", "a2-008"], winner: "a2-006" }],
+  });
+  const first = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route("**/api/v1/datasets/*/stages/dedup/apply", async (route) => {
+    if (route.request().method() === "POST" && ++requests === 1) await first.promise;
+    await route.fallback();
+  });
+  await page.getByTestId("dedup-view").getByRole("button", { name: "自动处理 2" }).click();
+  const group = page.getByTestId("dedup-auto-group");
+  const restore = group.getByTestId("dedup-auto-restore");
+  try {
+    await restore.nth(0).click();
+    await expect.poll(() => requests).toBe(1);
+    await restore.nth(1).click();
+  } finally {
+    first.resolve();
+  }
+  await expect(group.getByText("已恢复")).toHaveCount(2);
+  expect(triage.applies.map(({ body }) => body.groups)).toEqual([
+    [{ group_id: "auto", keep: ["a2-007"] }],
+    [{ group_id: "auto", keep: ["a2-007", "a2-008"] }],
+  ]);
+  expect(triage.removed("dedup").size).toBe(0);
+});
+
+for (const [model, warning] of [
+  ["sscd", "严格压缩差异检查需要它"],
+  ["dino", "DINOv2 未就绪，本次不请求相似分组"],
+] as const) {
+  test(`开始去重前说明缺少 ${model} 的影响`, async ({ page }) => {
+    const triage = await setup(page, {}, model);
+    const capability = page.getByTestId("dedup-model-capabilities");
+    await expect(capability).toContainText(warning);
+    if (model === "dino") await expect(capability).not.toContainText("SSCD 未就绪");
+    await page.getByTestId("triage-run").click();
+    await expect.poll(() => triage.runs).toEqual([
+      { stage: "dedup", body: { options: { basic_dedup: true, similarity_groups: false } } },
+    ]);
+  });
+}

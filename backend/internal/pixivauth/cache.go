@@ -39,7 +39,8 @@ func NewCache(path string) (*Cache, error) {
 	}
 	cache := &Cache{path: absolute}
 	err = cache.withDB(context.Background(), func(db *sql.DB) error {
-		_, err := db.Exec("CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY, value TEXT, expires INTEGER)")
+		_, err := db.Exec(`CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY, value TEXT, expires INTEGER);
+			CREATE TABLE IF NOT EXISTS ldos_pixiv_clear (id INTEGER PRIMARY KEY)`)
 		return err
 	})
 	if err != nil {
@@ -116,16 +117,24 @@ func (c *Cache) SaveToken(ctx context.Context, token string) error {
 	})
 }
 
+// Clear records explicit user intent in the managed cache, atomically with deletion.
 func (c *Cache) Clear(ctx context.Context) error {
 	return c.withDB(ctx, func(db *sql.DB) error {
-		_, err := db.ExecContext(ctx, "DELETE FROM data WHERE key GLOB ?", pixivPrefix+"*")
-		return err
+		return inTransaction(ctx, db, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM data WHERE key GLOB ?", pixivPrefix+"*"); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ldos_pixiv_clear (id) VALUES (1)")
+			return err
+		})
 	})
 }
 
-// Migrate copies exact Pixiv rows, preserving values and expiration. A valid
-// target token makes this a no-op. Missing sources are also a no-op; malformed
-// or unsafe source databases return a controlled error. Source data is read-only.
+// Migrate copies exact Pixiv rows, preserving values and expiration. An explicit
+// clear or a valid target token makes automatic migration a no-op. Explicit
+// imports use SaveToken and do not undo the decision to suppress auto-import.
+// Missing sources are also a no-op; malformed or unsafe sources return a
+// controlled error. Source data is read-only.
 func (c *Cache) Migrate(ctx context.Context, source string) error {
 	source, err := cachePath(source)
 	if err != nil {
@@ -136,6 +145,10 @@ func (c *Cache) Migrate(ctx context.Context, source string) error {
 	}
 	return c.withDB(ctx, func(target *sql.DB) error {
 		return inTransaction(ctx, target, func(tx *sql.Tx) error {
+			var cleared bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM ldos_pixiv_clear WHERE id = 1)").Scan(&cleared); err != nil || cleared {
+				return err
+			}
 			valid, err := hasToken(ctx, tx)
 			if err != nil || valid {
 				return err

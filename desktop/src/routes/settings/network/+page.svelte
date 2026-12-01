@@ -2,6 +2,7 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import { useQueryClient } from "@tanstack/svelte-query";
 
+  import { modelKeys } from "#lib/api/queries/models.ts";
   import { networkKeys } from "#lib/api/queries/network.ts";
   import PageHeader from "#lib/components/shell/page-header.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -19,7 +20,10 @@
   let refreshing = $state(false);
   async function refresh() {
     refreshing = true;
-    await queryClient.invalidateQueries({ queryKey: networkKeys.all }).catch(() => undefined);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: networkKeys.all }),
+      queryClient.invalidateQueries({ queryKey: modelKeys.downloads() }),
+    ]).catch(() => undefined);
     refreshing = false;
   }
 

@@ -77,6 +77,51 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await expect(page).toHaveURL(/#\/library$/);
 });
 
+test("TXT 保存回包保留后来编辑，冲突后用重读版本继续保存", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "角色图", tree: { "": 1 } });
+  const assetId = `${source.rootId}-a001`;
+  const path = `/api/v1/gallery/assets/${assetId}/annotation`;
+  await library.install(page);
+
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route((url) => url.pathname === path, async (route) => {
+    if (route.request().method() === "PUT") await released;
+    await route.fallback();
+  });
+  await page.goto(`/#/library/${source.sourceId}`);
+  await grid(page).getByRole("option").dblclick();
+  const panel = page.getByTestId("library-annotation");
+  const txt = panel.getByRole("textbox");
+  const save = panel.getByTestId("library-annotation-save");
+  await expect(txt).toHaveValue(/^1girl, /);
+  await txt.fill("第一稿");
+  const first = page.waitForRequest((request) => request.method() === "PUT" && new URL(request.url()).pathname === path);
+  await save.click();
+  await first;
+  await txt.fill("第二稿");
+  release();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "TXT 已保存" })).toBeVisible();
+  await expect(txt).toHaveValue("第二稿");
+  await expect(save).toBeEnabled();
+  expect(library.annotations.get(assetId)?.content).toBe("第一稿");
+
+  library.annotations.set(assetId, { content: "他处写入的 TXT", disk_version: "v3", txt_version: 3 });
+  await save.click();
+  await expect(panel.getByText(/草稿已保留/)).toBeVisible();
+  await panel.getByText("磁盘上的 TXT").click();
+  await expect(panel.getByText("他处写入的 TXT")).toBeVisible();
+  await expect(txt).toHaveValue("第二稿");
+  expect(library.writes.at(-1)?.body).toEqual({ content: "第二稿", expected_disk_version: "v2", expected_txt_version: 2 });
+
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(panel.getByText(/草稿已保留/)).toHaveCount(0);
+  expect(library.writes.at(-1)?.body).toEqual({ content: "第二稿", expected_disk_version: "v3", expected_txt_version: 3 });
+  expect(library.annotations.get(assetId)?.content).toBe("第二稿");
+});
+
 test("直接打开深层文件夹：面包屑的上级一次取回，根目录显示来源名", async ({ page }) => {
   const library = new FakeLibrary();
   const source = library.addSource({ name: "角色图", tree: { "": 1, a: 1, "a/b": 2 } });
@@ -153,6 +198,8 @@ test("回收 2 张 → 撤销；再回收 2 张 → 从回收区恢复", async (
   const rows = page.getByTestId("library-trash").locator("[data-operation]");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("2 项");
+  await expect(rows.first().getByTestId("library-trash-samples")).toContainText("root-001.png");
+  await expect(rows.first().getByTestId("library-trash-source")).toContainText("角色图");
   await expect(rows.first()).toContainText("含 2 个 TXT");
   await rows.first().getByTestId("library-trash-restore").click();
   await expect(page.locator("[data-sonner-toast]", { hasText: "已恢复 2 项到原位置" })).toBeVisible();

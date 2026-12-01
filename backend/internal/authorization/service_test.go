@@ -23,17 +23,41 @@ import (
 type fakeBrowser struct {
 	mu               sync.Mutex
 	running, present bool
+	unmanaged        bool
+	exit             chan struct{}
 	proxy            string
+	ensure           func(context.Context) error
 	cookies          func(context.Context, string) ([]authbrowser.Cookie, error)
 	callback         func(context.Context) (string, error)
 	stops            int
 }
 
 func (b *fakeBrowser) Ensure(ctx context.Context, _, proxy string) error {
+	if b.ensure != nil {
+		if err := b.ensure(ctx); err != nil {
+			return err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.running, b.present, b.proxy = true, true, proxy
 	return ctx.Err()
+}
+func (b *fakeBrowser) Unmanaged() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.unmanaged }
+func (b *fakeBrowser) WaitExit(ctx context.Context) error {
+	b.mu.Lock()
+	exit := b.exit
+	b.mu.Unlock()
+	if exit == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	select {
+	case <-exit:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 func (b *fakeBrowser) Running() bool                                      { b.mu.Lock(); defer b.mu.Unlock(); return b.running }
 func (b *fakeBrowser) Proxy() string                                      { b.mu.Lock(); defer b.mu.Unlock(); return b.proxy }
@@ -334,6 +358,68 @@ func TestTimeoutAndOpaqueBrowserFailures(t *testing.T) {
 		}
 	}
 }
+func TestLoginAcceptedBeforeOpaqueLaunchFailure(t *testing.T) {
+	ctx := context.Background()
+	launch := make(chan struct{})
+	browser := &fakeBrowser{ensure: func(ctx context.Context) error {
+		select {
+		case <-launch:
+			return errors.New("https://example.test/?token=private-fixture")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	s, _ := fixture(t, browser)
+	handler := s.Handler()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/auth/twitter/login/start?view=vault", nil))
+	var started map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != http.StatusAccepted || object(started["session"])["state"] != "starting" {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	status, err := s.Status(ctx, "twitter")
+	if err != nil || strings.Contains(text(status["summary"]), "已打开") || browser.Running() {
+		t.Fatal(status, err)
+	}
+	x := sessionFor(t, s, "twitter")
+	close(launch)
+	waitDone(t, x.done)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/auth/twitter?view=vault", nil))
+	var finished map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &finished); err != nil || w.Code != 200 || object(finished["login"])["session_id"] != x.id || object(finished["login"])["state"] != "failed" || strings.Contains(w.Body.String(), "private-fixture") {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	if s.activeID != "" || browser.Running() {
+		t.Fatal("terminal login kept the shared browser claim")
+	}
+}
+
+func TestPixivBrowserProjectsItsShortWorkerDeadline(t *testing.T) {
+	workerDeadline := make(chan time.Time, 1)
+	browser := &fakeBrowser{ensure: func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		workerDeadline <- deadline
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	s, _ := fixture(t, browser)
+	s.settings.BrowserLoginTimeoutSeconds = .15
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/auth/pixiv/oauth/start?view=vault", nil))
+	var started map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	x := sessionFor(t, s, "pixiv")
+	waitDone(t, x.done)
+	expires, ok := started["expires_at"].(float64)
+	created, _ := started["created_at"].(float64)
+	if !ok || expires != timestamp(<-workerDeadline) || expires-created < .149 || expires-created > .151 || x.state != "timed_out" {
+		t.Fatal("public and worker deadlines diverged", started, x.state)
+	}
+}
+
 func TestSelectFirefoxForAuthorization(t *testing.T) {
 	s, _ := fixture(t, &fakeBrowser{})
 	path := filepath.Join(t.TempDir(), "firefox-esr")
@@ -431,6 +517,67 @@ func TestPixivSuccessCommitsAndDisposesSession(t *testing.T) {
 	}
 	if present, err := cache.HasToken(ctx); err != nil || present {
 		t.Fatal("clear kept token", err)
+	}
+}
+
+func TestLegacyProxyNoticeRequiresKnownMissingSharedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, legacyConfig, sharedFile string
+		metadata                       map[string]any
+		warn                           bool
+	}{
+		{name: "no-legacy-value"},
+		{name: "legacy-config", legacyConfig: "socks5://legacy.example:1080", warn: true},
+		{name: "legacy-metadata", sharedFile: `{"hf_mirror":null}`, metadata: map[string]any{"url": "http://fixture:private-fixture@legacy.example:8080"}, warn: true},
+		{name: "legacy-metadata-direct", legacyConfig: "socks5://legacy.example:1080", metadata: map[string]any{"url": ""}},
+		{name: "legacy-metadata-null", legacyConfig: "socks5://legacy.example:1080", metadata: map[string]any{"url": nil}},
+		{name: "shared-explicit-direct", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{"proxy_mode":"none"}`},
+		{name: "shared-unknown", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{"proxy_mode":"unknown"}`},
+		{name: "shared-corrupt", legacyConfig: "socks5://legacy.example:1080", sharedFile: `{`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			browser := &fakeBrowser{}
+			s, _ := fixture(t, browser)
+			s.settings.AuthorizationProxy = tc.legacyConfig
+			runtime := t.TempDir()
+			s.downloads = downloads.New(runtime)
+			if tc.sharedFile != "" {
+				if err := os.WriteFile(filepath.Join(runtime, downloads.SettingsFilename), []byte(tc.sharedFile), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.metadata != nil {
+				if err := s.vault.SetMetadata(ctx, "_authorization_proxy", tc.metadata); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, err := s.ProxyStatus(ctx)
+			projected := vaultProxy(status)
+			if err != nil || (projected["legacy_selection_required"] == true) != tc.warn || projected["source"] != "none" || projected["proxy_url"] != nil {
+				t.Fatal(projected, err)
+			}
+			modelProxy, err := s.downloads.Resolve(ctx, "model-test", downloads.Overrides{})
+			if err != nil || modelProxy.ProxySource != "none" || modelProxy.Proxy != nil {
+				t.Fatal("model proxy changed", modelProxy, err)
+			}
+			if !tc.warn {
+				if proxy, err := s.resolveLoginProxy(ctx, "fixture"); err != nil || proxy.Proxy != nil {
+					t.Fatal(proxy, err)
+				}
+				return
+			}
+			for _, route := range []string{"/api/v1/auth/twitter/login/start?view=vault", "/api/v1/auth/pixiv/oauth/manual?view=vault"} {
+				w := httptest.NewRecorder()
+				s.Handler().ServeHTTP(w, httptest.NewRequest("POST", route, nil))
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "authorization_legacy_proxy_unselected") || strings.Contains(w.Body.String(), "legacy.example") || strings.Contains(w.Body.String(), "private-fixture") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+			}
+			if s.activeID != "" || browser.ProfilePresent() {
+				t.Fatal("started login without a shared selection")
+			}
+		})
 	}
 }
 
@@ -556,5 +703,129 @@ func TestLoginDoesNotFallBackToDirectWhenSharedPoolUnavailable(t *testing.T) {
 	var known *Error
 	if !errors.As(err, &known) || known.Code != "authorization_proxy_unavailable" || browser.Running() {
 		t.Fatal("unavailable shared proxy pool did not prevent login")
+	}
+}
+
+func TestUnmanagedFirefoxWindowCloseAndCompleteLogin(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. User closes Firefox window after logging in -> automatically commits cookies.
+	exit := make(chan struct{})
+	browser := &fakeBrowser{
+		unmanaged: true,
+		exit:      exit,
+		cookies:   func(_ context.Context, site string) ([]authbrowser.Cookie, error) { return cookiesFor(site), nil },
+	}
+	s, _ := fixture(t, browser)
+	started, err := s.Start(ctx, "exhentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := object(started["session"])["session_id"].(string)
+	x := sessionFor(t, s, "exhentai")
+	waitState(t, s, x, "awaiting_login")
+	close(exit)
+	waitDone(t, x.done)
+	status, err := s.Status(ctx, "exhentai")
+	if err != nil || status["authorized"] != true {
+		t.Fatalf("expected authorized after Firefox exit, got %v, %v", status, err)
+	}
+	poll, err := s.LoginSession(ctx, "exhentai", id)
+	if err != nil || object(poll["session"])["state"] != "authorized" {
+		t.Fatalf("unexpected session poll: %v, %v", poll, err)
+	}
+
+	// 2. User clicks CompleteLogin explicitly -> stops Firefox and commits cookies.
+	browser2 := &fakeBrowser{
+		unmanaged: true,
+		exit:      make(chan struct{}),
+		cookies:   func(_ context.Context, site string) ([]authbrowser.Cookie, error) { return cookiesFor(site), nil },
+	}
+	s2, _ := fixture(t, browser2)
+	started2, err := s2.Start(ctx, "twitter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2 := object(started2["session"])["session_id"].(string)
+	waitState(t, s2, sessionFor(t, s2, "twitter"), "awaiting_login")
+	doneRes, err := s2.CompleteLogin(ctx, "twitter", id2)
+	if err != nil || object(doneRes["session"])["state"] != "authorized" || browser2.Running() {
+		t.Fatalf("CompleteLogin = %v, %v", doneRes, err)
+	}
+
+	// 3. User closes Firefox window without logging in -> cancelled cleanly.
+	exitEmpty := make(chan struct{})
+	browser3 := &fakeBrowser{
+		unmanaged: true,
+		exit:      exitEmpty,
+		cookies:   func(context.Context, string) ([]authbrowser.Cookie, error) { return nil, nil },
+	}
+	s3, _ := fixture(t, browser3)
+	if _, err := s3.Start(ctx, "twitter"); err != nil {
+		t.Fatal(err)
+	}
+	x3 := sessionFor(t, s3, "twitter")
+	waitState(t, s3, x3, "awaiting_login")
+	close(exitEmpty)
+	waitDone(t, x3.done)
+	if x3.state != "cancelled" {
+		t.Fatalf("expected cancelled when Firefox closed without cookies, got %s", x3.state)
+	}
+}
+
+func TestCredentialImportsAndManualPixivHTTP(t *testing.T) {
+	s, cache := fixture(t, &fakeBrowser{})
+	s.exchangeManual = func(_ context.Context, flow pixivauth.Flow, code, _ string) (string, error) {
+		if flow.Verifier == "" || code != "MANUAL_CODE_99" {
+			return "", errors.New("bad manual code")
+		}
+		return "exchanged-pixiv-refresh-token-123456", nil
+	}
+	handler := s.Handler()
+	call := func(method, route, body string, wantCode int) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, route, strings.NewReader(body))
+		handler.ServeHTTP(w, r)
+		if w.Code != wantCode {
+			t.Fatalf("%s %s -> %d (want %d): %s", method, route, w.Code, wantCode, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{"secret_auth_val", "secret_ct0_val", "DIRECT_REFRESH_TOKEN_1234567890", "MANUAL_CODE_99"} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Fatalf("secret %q leaked in HTTP response: %s", secret, w.Body.String())
+			}
+		}
+		return out
+	}
+
+	// Import X cookies via HTTP header format.
+	tw := call("PUT", "/api/v1/auth/twitter/cookies?view=vault", `{"cookies":"Cookie: auth_token=secret_auth_val; ct0=secret_ct0_val"}`, 200)
+	if tw["authorized"] != true || tw["state"] != "authorized" {
+		t.Fatalf("twitter cookie import failed: %v", tw)
+	}
+	call("PUT", "/api/v1/auth/twitter/cookies?view=vault", `{"cookies":"Cookie: ct0=missing_auth_token"}`, 422)
+
+	// Import Pixiv refresh_token directly.
+	px := call("PUT", "/api/v1/auth/pixiv/token?view=vault", `{"refresh_token":"DIRECT_REFRESH_TOKEN_1234567890"}`, 200)
+	if px["authorized"] != true || cache.token != "DIRECT_REFRESH_TOKEN_1234567890" {
+		t.Fatalf("pixiv token import failed: %v, token=%q", px, cache.token)
+	}
+	call("PUT", "/api/v1/auth/pixiv/token?view=vault", `{"refresh_token":"too-short"}`, 422)
+
+	// Manual Pixiv PKCE flow: start -> invalid code retryable -> valid callback completes.
+	manual := call("POST", "/api/v1/auth/pixiv/oauth/manual?view=vault", "", 200)
+	authURL, _ := manual["authorization_url"].(string)
+	if !strings.HasPrefix(authURL, "https://app-api.pixiv.net/web/v1/login?") || object(manual["session"])["state"] != "awaiting_code" {
+		t.Fatalf("unexpected manual Pixiv start: %v", manual)
+	}
+	call("POST", "/api/v1/auth/pixiv/oauth/complete?view=vault", `{"code":""}`, 422)
+	call("POST", "/api/v1/auth/pixiv/oauth/complete?view=vault", `{"code":"WRONG_CODE"}`, 409)
+	done := call("POST", "/api/v1/auth/pixiv/oauth/complete?view=vault", `{"code":"pixiv://account/login?code=MANUAL_CODE_99&state=xyz"}`, 200)
+	if done["authorized"] != true || cache.token != "exchanged-pixiv-refresh-token-123456" {
+		t.Fatalf("manual Pixiv OAuth complete failed: %v, token=%q", done, cache.token)
 	}
 }

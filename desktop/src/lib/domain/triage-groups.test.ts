@@ -69,19 +69,19 @@ describe("memberKept", () => {
 });
 
 describe("cleanBatches", () => {
-  it("按批切开，id 取第一张；全部定夺过的批带上定夺", () => {
+  it("按批切开，id 取第一张；待定命中默认剔除，全部定夺过的批带上定夺", () => {
     const items = [
       item("a", { decided: true, disposition: "rejected" }),
       item("b", { decided: true, disposition: "kept" }),
       item("c"),
       item("d", { selected: false }),
-      item("e"),
+      item("e", { decided: false, disposition: "kept", selected: false }),
     ];
     const batches = cleanBatches(items, 2);
     expect(batches.map((batch) => batch.id)).toEqual(["batch:a", "batch:c", "batch:e"]);
     expect(batches[0]).toMatchObject({ items: ["a", "b"], suggested: ["b"], decided: ["b"], minKeep: 0 });
-    expect(batches[1]).toMatchObject({ items: ["c", "d"], suggested: ["c"], decided: null });
-    expect(batches[2]!.members).toHaveLength(1);
+    expect(batches[1]).toMatchObject({ items: ["c", "d"], suggested: [], decided: null });
+    expect(batches[2]).toMatchObject({ items: ["e"], suggested: ["e"], decided: null });
   });
 
   it("默认一批 CLEAN_BATCH 张；批大小至少 1", () => {

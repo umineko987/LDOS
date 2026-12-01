@@ -38,6 +38,7 @@ export function createGalleryReviewActions(onBusy: (busy: boolean) => void, onUn
   }
 
   function remember(step: GalleryUndo) {
+    if (step.kind === "keep" && !step.assetIds.length) return;
     history.push(step);
     onUndoAvailable(true);
   }

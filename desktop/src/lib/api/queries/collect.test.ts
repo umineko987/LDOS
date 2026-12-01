@@ -99,30 +99,31 @@ describe("collect api queries", () => {
     expect(collectMediaUrl(api, null)).toBeNull();
   });
 
-  it("reuses idempotency key for identical payload retries and mints new keys on change", () => {
+  it("replays the first HTTP body and key after a delayed count, but not after an edit or repaste", async () => {
     let seq = 0;
-    const tracker = createCollectSubmitTracker(() => `k-${++seq}`);
-    const reqA: CollectSubmitRequest = {
-      sources: [
-        {
-          source: { id: "s1", site: "pixiv", kind: "timeline", label: "A", unit_kind: "work", default_mode: "top_n" },
-          range: { mode: "top_n", top_n: 50 },
-        },
-      ],
+    const tracker = createCollectSubmitTracker(() => `collect-key-${++seq}`);
+    const req: CollectSubmitRequest = {
+      sources: [{
+        source: { id: "s1", site: "danbooru", query: "tag", kind: "search", label: "A", unit_kind: "post", default_mode: "top_n", total: null },
+        range: { mode: "top_n", top_n: 50 },
+      }],
     };
-    const reqB: CollectSubmitRequest = {
-      sources: [
-        {
-          source: { id: "s1", site: "pixiv", kind: "timeline", label: "A", unit_kind: "work", default_mode: "top_n" },
-          range: { mode: "top_n", top_n: 20 },
-        },
-      ],
-    };
+    const { api, fetchImpl } = mockApi();
+    fetchImpl.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce(Response.json({ batch_id: "original" }));
+    const first = tracker.attemptFor(req);
+    await expect(submitCollect(api, "ds", first.body, first.key)).rejects.toThrow("network_error");
+    req.sources[0].source.total = 3;
+    const retry = tracker.attemptFor(req);
+    await expect(submitCollect(api, "ds", retry.body, retry.key)).resolves.toEqual({ batch_id: "original" });
+    const [[sent], [resent]] = fetchImpl.mock.calls;
+    expect(sent.headers.get("Idempotency-Key")).toBe("collect-key-1");
+    expect(resent.headers.get("Idempotency-Key")).toBe("collect-key-1");
+    expect(await resent.clone().text()).toBe(await sent.clone().text());
+    expect((await resent.json()).sources[0].source.total).toBeNull();
 
-    expect(tracker.keyFor(reqA)).toBe("k-1");
-    expect(tracker.keyFor(reqA)).toBe("k-1");
-    expect(tracker.keyFor(reqB)).toBe("k-2");
+    req.sources[0].range.top_n = 20;
+    expect(tracker.attemptFor(req)).toEqual({ body: req, key: "collect-key-2" });
     tracker.reset();
-    expect(tracker.keyFor(reqB)).toBe("k-3");
+    expect(tracker.attemptFor(req)).toEqual({ body: req, key: "collect-key-3" });
   });
 });

@@ -57,7 +57,7 @@
   {/if}
   {#if stamp}
     <span
-      class="absolute top-1/2 left-1/2 -translate-1/2 rounded-sm border border-danger/60 bg-bg0/80 px-1.5 py-px text-2xs font-medium tracking-wider text-danger"
+      class="absolute top-1/2 left-1/2 -translate-1/2 rounded-sm border border-danger/70 bg-bg0/90 px-2 py-0.5 text-2xs font-semibold tracking-[0.06em] text-danger shadow-xs"
       data-stamp
     >
       {stamp}

@@ -1,6 +1,12 @@
 <script lang="ts">
   import ActivityIcon from "@lucide/svelte/icons/activity";
   import CommandIcon from "@lucide/svelte/icons/command";
+  import ImagesIcon from "@lucide/svelte/icons/images";
+  import LayersIcon from "@lucide/svelte/icons/layers";
+  import ListChecksIcon from "@lucide/svelte/icons/list-checks";
+  import PanelLeftCloseIcon from "@lucide/svelte/icons/panel-left-close";
+  import PanelLeftOpenIcon from "@lucide/svelte/icons/panel-left-open";
+  import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
 
   import { page } from "$app/state";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
@@ -23,70 +29,163 @@
   const primary = primaryNav();
   const system = systemNav();
   const running = $derived(jobs.active.length);
+  const collapsed = $derived(shell.sidebarCollapsed);
+
+  const connectionTone = $derived(
+    jobs.connection === "open" ? "bg-ok" : jobs.connection === "retrying" ? "bg-warn" : "bg-fg3/60",
+  );
 </script>
 
-<!-- 进行中任务数：灰色小角标（金色只给导航点、焦点环和主操作）。 -->
+<!-- 进行中任务数：中性角标（金色只给导航点、焦点环和主操作）。 -->
 {#snippet runningBadge()}
   {#if running}
-    <span class="ml-auto flex-none rounded-full bg-bg3 px-1.5 text-2xs text-fg2 tabular-nums" data-testid="running-count">
+    <span
+      class="ml-auto flex-none rounded-full border border-info/30 bg-info-12 px-1.5 text-2xs font-medium text-info tabular-nums"
+      data-testid="running-count"
+    >
       <span aria-hidden="true">{running}</span>
       <span class="sr-only">{m.activity_running_badge({ count: running })}</span>
     </span>
   {/if}
 {/snippet}
 
-<aside class="flex min-h-0 flex-col border-r border-line bg-bg1 pt-3.5 pb-2.5" data-testid="sidebar">
-  <div class="flex items-baseline gap-2 px-[18px] pb-4">
-    <b class="text-base tracking-[0.08em]">{m.app_name()}</b>
-    <span class="text-2xs text-fg3">{m.app_tagline()}</span>
+{#snippet navIcon(id: string)}
+  {#if id === "datasets"}
+    <LayersIcon class="size-3.5" />
+  {:else if id === "library"}
+    <ImagesIcon class="size-3.5" />
+  {:else if id === "jobs"}
+    <ListChecksIcon class="size-3.5" />
+  {:else}
+    <SlidersHorizontalIcon class="size-3.5" />
+  {/if}
+{/snippet}
+
+<aside
+  class="flex min-h-0 flex-col border-r border-line bg-bg1 pt-3 pb-2.5"
+  data-testid="sidebar"
+  data-collapsed={collapsed || undefined}
+>
+  <div class="flex items-center {collapsed ? 'flex-col gap-2 px-1.5 pb-3' : 'gap-1.5 px-2.5 pb-3.5'}">
+    <div class="flex min-w-0 items-center gap-1.5">
+      <span
+        aria-hidden="true"
+        class="flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-line2 bg-bg2 shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]"
+      >
+        <svg viewBox="0 0 16 16" class="size-3.5" fill="none">
+          <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="1.5" stroke="currentColor" class="text-fg2" stroke-width="1.25" />
+          <path d="M5 11V5.25H7.25" stroke="currentColor" class="text-fg" stroke-width="1.35" stroke-linecap="square" />
+          <circle cx="10.75" cy="10.75" r="1.5" class="fill-gold" />
+        </svg>
+      </span>
+      {#if !collapsed}
+        <div class="flex min-w-0 items-baseline gap-1.5">
+          <b class="shrink-0 text-[13px] font-semibold tracking-[0.08em] text-fg">{m.app_name()}</b>
+          <span class="truncate text-2xs text-fg3">{m.app_tagline()}</span>
+        </div>
+      {/if}
+    </div>
+    <button
+      type="button"
+      class="{collapsed ? '' : 'ml-auto'} flex size-6 shrink-0 items-center justify-center rounded-md text-fg3 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
+      aria-label={collapsed ? m.shell_sidebar_expand() : m.shell_sidebar_collapse()}
+      title={collapsed ? m.shell_sidebar_expand() : m.shell_sidebar_collapse()}
+      data-testid="sidebar-toggle"
+      onclick={() => shell.toggleSidebar()}
+    >
+      {#if collapsed}
+        <PanelLeftOpenIcon class="size-3.5" />
+      {:else}
+        <PanelLeftCloseIcon class="size-3.5" />
+      {/if}
+    </button>
   </div>
 
-  <nav aria-label={m.nav_main()} class="relative flex flex-col px-2">
+  <nav aria-label={m.nav_main()} class="relative flex flex-col gap-0.5 {collapsed ? 'px-1.5' : 'px-2'}">
     {#each primary as link (link.id)}
+      {#snippet icon()}
+        {@render navIcon(link.id)}
+      {/snippet}
       <NavItem
         href={link.href}
         active={section === link.section}
+        {collapsed}
+        title={collapsed ? link.label() : undefined}
         data-nav={link.id}
-        trailing={link.id === "jobs" ? runningBadge : undefined}>{link.label()}</NavItem
-      >
-    {/each}
-    <div class="mt-3.5 px-2.5 pb-1 text-2xs tracking-[0.04em] text-fg3">{m.nav_group_system()}</div>
-    {#each system as link (link.id)}
-      <NavItem
-        href={link.href}
-        active={link.section !== undefined && section === link.section}
-        data-nav={link.id}
+        {icon}
+        trailing={link.id === "jobs" ? runningBadge : undefined}
       >
         {link.label()}
       </NavItem>
     {/each}
-    <NavDot active={section} />
+    {#if collapsed}
+      <div class="mx-2 my-2 h-px bg-line"></div>
+    {:else}
+      <div class="mt-3.5 mb-0.5 px-2.5 text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">
+        {m.nav_group_system()}
+      </div>
+    {/if}
+    {#each system as link (link.id)}
+      {#snippet icon()}
+        {@render navIcon(link.id)}
+      {/snippet}
+      <NavItem
+        href={link.href}
+        active={link.section !== undefined && section === link.section}
+        {collapsed}
+        title={collapsed ? link.label() : undefined}
+        data-nav={link.id}
+        {icon}
+      >
+        {link.label()}
+      </NavItem>
+    {/each}
+    <NavDot active={`${section}:${collapsed}`} />
   </nav>
 
-  <div class="mt-auto flex flex-col gap-0.5 px-2 pt-2">
+  <div class="mt-auto flex flex-col gap-1 border-t border-line/80 pt-2.5 {collapsed ? 'px-1.5' : 'px-2'}">
     <button
       type="button"
-      class="flex h-[30px] items-center gap-2 rounded-[5px] px-2.5 text-fg2 transition-colors duration-(--t-color) hover:text-fg"
+      class={collapsed
+        ? "relative mx-auto flex size-9 items-center justify-center rounded-md text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
+        : "flex h-[30px] items-center gap-2 rounded-md px-2.5 text-fg2 transition-colors duration-(--t-color) hover:bg-bg2/70 hover:text-fg"}
       aria-expanded={shell.activityOpen}
+      title={collapsed ? m.shell_activity() : undefined}
       onclick={() => (shell.activityOpen = !shell.activityOpen)}
     >
-      <ActivityIcon class="size-3.5" />
-      <span>{m.shell_activity()}</span>
-      {@render runningBadge()}
-      <KbdGroup class={running ? "" : "ml-auto"}>{#each formatChord("mod+j", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      <span class="relative flex size-4 shrink-0 items-center justify-center">
+        <ActivityIcon class="size-3.5" />
+        <span aria-hidden="true" class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full {connectionTone}"></span>
+      </span>
+      <span class={collapsed ? "sr-only" : ""}>{m.shell_activity()}</span>
+      {#if !collapsed}
+        {@render runningBadge()}
+        <KbdGroup class={running ? "" : "ml-auto"}>{#each formatChord("mod+j", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      {:else if running}
+        <span class="sr-only" data-testid="running-count">{m.activity_running_badge({ count: running })}</span>
+      {/if}
     </button>
     <button
       type="button"
-      class="flex h-[30px] items-center gap-2 rounded-[5px] px-2.5 text-fg2 transition-colors duration-(--t-color) hover:text-fg"
+      class={collapsed
+        ? "mx-auto flex size-9 items-center justify-center rounded-md text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
+        : "flex h-[30px] items-center gap-2 rounded-md px-2.5 text-fg2 transition-colors duration-(--t-color) hover:bg-bg2/70 hover:text-fg"}
       aria-expanded={shell.paletteOpen}
+      title={collapsed ? m.shell_commands() : undefined}
       onclick={() => (shell.paletteOpen = true)}
     >
-      <CommandIcon class="size-3.5" />
-      <span>{m.shell_commands()}</span>
-      <KbdGroup class="ml-auto">{#each formatChord("mod+k", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      <span class="flex size-4 shrink-0 items-center justify-center">
+        <CommandIcon class="size-3.5" />
+      </span>
+      <span class={collapsed ? "sr-only" : ""}>{m.shell_commands()}</span>
+      {#if !collapsed}
+        <KbdGroup class="ml-auto">{#each formatChord("mod+k", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+      {/if}
     </button>
-    <div class="px-2.5 pt-1.5">
-      <LocaleSwitch />
-    </div>
+    {#if !collapsed}
+      <div class="px-2.5 pt-1.5">
+        <LocaleSwitch />
+      </div>
+    {/if}
   </div>
 </aside>

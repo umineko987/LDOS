@@ -18,7 +18,9 @@ func (f *fixture) createExport(options Record) string {
 	if options == nil {
 		options = Record{}
 	}
-	options["target_path"] = f.target
+	if _, ok := options["target_path"]; !ok {
+		options["target_path"] = f.target
+	}
 	job, e := f.s.CreateExport(f.ctx, f.dataset, options)
 	if e != nil {
 		f.t.Fatal(e)
@@ -151,6 +153,14 @@ func TestExportSnapshotSurvivesRestartAndSkipsStaged(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Change dataset selection and options after creating the durable manifest.
+	job, e := f.s.exportRow(f.ctx, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	originalDigest := str(job["snapshot_digest"])
+	if originalDigest == "" {
+		t.Fatal("missing frozen input digest")
+	}
 	if _, e = f.s.Decide(f.ctx, f.dataset, "export", []string{"b.png"}, "exclude", "later"); e != nil {
 		t.Fatal(e)
 	}
@@ -180,13 +190,59 @@ func TestExportSnapshotSurvivesRestartAndSkipsStaged(t *testing.T) {
 	if readFile(t, filepath.Join(out, "b.png")) != "second" {
 		t.Fatal("mutable dataset selection changed manifest")
 	}
+	funnel, e := f.s.Funnel(f.ctx, f.dataset)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stage := funnel["stages"].([]Record)[len(Stages)-1]
+	last := object(stage["last_run"])
+	if stage["stale"] != true || num(stage["output"]) != 1 || last["input_digest"] != originalDigest || num(object(last["stats"])["exported"]) != 2 {
+		t.Fatal(stage)
+	}
+	// A new export uses the current selection and isn't stale at completion.
+	if e = os.WriteFile(filepath.Join(f.root, "a.png"), []byte("first"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	fresh := f.createExport(Record{"folder_name": "fresh"})
+	f.wait(fresh, "succeeded")
+	funnel, e = f.s.Funnel(f.ctx, f.dataset)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stage = funnel["stages"].([]Record)[len(Stages)-1]
+	last = object(stage["last_run"])
+	if stage["stale"] != false || last["input_digest"] != stage["input_digest"] || num(object(last["stats"])["exported"]) != 1 {
+		t.Fatal(stage)
+	}
 }
+func TestExportManifestDigestIsNotRecomputedWhenSavingPlan(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.png": "first", "b.png": "second"})
+	p, e := f.s.planExport(f.ctx, f.dataset, Record{"target_path": f.target})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.Decide(f.ctx, f.dataset, "clean", []string{"b.png"}, "exclude", "later"); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.s.insertExport(f.ctx, "frozen", p); e != nil {
+		t.Fatal(e)
+	}
+	row, e := f.s.exportRow(f.ctx, "frozen")
+	if e != nil || row["snapshot_digest"] != p.digest || num(row["sample_count"]) != 2 {
+		t.Fatal(row, e)
+	}
+	current, e := f.s.StageInputDigest(f.ctx, f.dataset, "export")
+	if e != nil || current == p.digest {
+		t.Fatal(current, p.digest, e)
+	}
+}
+
 func TestExportRecoversRenameBeforeSuccessRecord(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "image"})
 	var handoffs []string
-	f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) error {
+	f.s.deps.RegisterExport = func(_ context.Context, path string, _ *os.File) (string, string, error) {
 		handoffs = append(handoffs, path)
-		return nil
+		return "", "", nil
 	}
 	f.s.afterCommit = func(string) error { return errSimulatedCrash }
 	id := f.createExport(nil)
@@ -214,9 +270,9 @@ func TestExportRecoversRenameBeforeSuccessRecord(t *testing.T) {
 }
 func TestExportCancellationRollsBackAndDoesNotTouchSources(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "first", "b.png": "second"})
-	f.s.deps.RegisterExport = func(context.Context, string, *os.File) error {
+	f.s.deps.RegisterExport = func(context.Context, string, *os.File) (string, string, error) {
 		t.Error("cancelled export was sent to gallery")
-		return nil
+		return "", "", nil
 	}
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -282,9 +338,9 @@ func TestExportShutdownKeepsPartialProgress(t *testing.T) {
 func TestExportTargetConflictCanResume(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "image"})
 	handoffs := 0
-	f.s.deps.RegisterExport = func(context.Context, string, *os.File) error {
+	f.s.deps.RegisterExport = func(context.Context, string, *os.File) (string, string, error) {
 		handoffs++
-		return nil
+		return "", "", nil
 	}
 	f.s.afterItem = func(string, int) error { return os.Mkdir(filepath.Join(f.target, "10_char_tok"), 0700) }
 	id := f.createExport(nil)

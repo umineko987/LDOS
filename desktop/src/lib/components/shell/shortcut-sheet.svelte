@@ -20,12 +20,14 @@
     </Dialog.Header>
     <div class="mt-4 columns-2 gap-7">
       {#each view.sections as section (section.title)}
-        <section class="mb-4 break-inside-avoid">
-          <h3 class="mb-1.5 text-xs font-medium text-fg2">{section.title}</h3>
+        <section class="mb-5 break-inside-avoid">
+          <h3 class="mb-2 border-b border-line pb-1 text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">
+            {section.title}
+          </h3>
           {#each section.items as item (item.id)}
-            <div class="flex h-[26px] items-center justify-between gap-3 text-xs text-fg2" data-shortcut={item.id}>
+            <div class="flex h-[28px] items-center justify-between gap-3 text-xs text-fg2" data-shortcut={item.id}>
               <span class="truncate">{item.label}</span>
-              <span class="flex gap-1.5">
+              <span class="flex shrink-0 gap-1.5">
                 {#each item.keys as chord (chord)}
                   <KbdGroup>{#each formatChord(chord, keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
                 {/each}

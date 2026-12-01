@@ -3,6 +3,7 @@ import { m } from "#lib/paraglide/messages.js";
 import { isApiError } from "./errors.ts";
 
 const CLIENT_MESSAGES: Readonly<Record<string, () => string>> = {
+  authorization_legacy_proxy_unselected: m.network_login_proxy_legacy_unselected,
   http_error: m.api_error_http,
   invalid_response: m.api_error_invalid_response,
   network_error: m.api_error_network,
@@ -11,7 +12,7 @@ const CLIENT_MESSAGES: Readonly<Record<string, () => string>> = {
 };
 
 /**
- * 给用户看的错误说明：客户端错误码按当前语言翻译，后端错误用后端给的文案，
+ * 给用户看的错误说明：已知错误码按当前语言翻译，其余后端错误用后端给的文案，
  * 其余情况（契约不符、未知异常）给一句通用说明，不暴露原始异常文本。
  */
 export function apiErrorMessage(error: unknown): string {

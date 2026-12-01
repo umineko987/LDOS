@@ -9,6 +9,7 @@ import {
   EXPORT_HISTORY_LIMIT,
   EXPORT_POLL_MS,
   exportKeys,
+  exportPreflightQuery,
   invalidateExports,
   isActiveExport,
   previewExport,
@@ -109,6 +110,23 @@ describe("isActiveExport", () => {
     expect(isActiveExport("running")).toBe(true);
     for (const status of ["succeeded", "failed", "cancelled", "interrupted"] as const) expect(isActiveExport(status)).toBe(false);
   });
+});
+
+it("keeps the flat preflight sample outside collect's infinite member cache", async () => {
+  const { api, requests } = fakeApi((request) => ({
+    status: 200,
+    body: new URL(request.url).searchParams.has("cursor")
+      ? { items: [{ asset_id: "second" }], total: 2, next_cursor: null }
+      : { items: [{ asset_id: "first" }], total: 2, next_cursor: "next" },
+  }));
+  const client = newClient();
+  const collectKey = datasetKeys.members("d1", { stage: "collect" });
+  const collect = { pages: [], pageParams: [] };
+  client.setQueryData(collectKey, collect);
+  const result = await client.fetchQuery(exportPreflightQuery(api, "d1"));
+  expect(result).toEqual({ items: [{ asset_id: "first" }, { asset_id: "second" }], total: 2, capped: false });
+  expect(requests.map(({ request }) => new URL(request.url).searchParams.get("cursor"))).toEqual([null, "next"]);
+  expect(client.getQueriesData({ queryKey: datasetKeys.membersAll("d1") })).toEqual([[collectKey, collect]]);
 });
 
 describe("datasetExportsQuery", () => {

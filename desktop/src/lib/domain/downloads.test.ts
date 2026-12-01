@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import type { DownloadSettings } from "#lib/api/queries/models.ts";
 
-import { draftChanges, HF_MIRROR_PRESET, isMirrorUrl, isProxyUrl, mirrorValue, toDraft, validateDraft, type DownloadDraft } from "./downloads.ts";
+import {
+  draftChanges,
+  HF_MIRROR_PRESET,
+  isMirrorUrl,
+  isProxyUrl,
+  mirrorValue,
+  proxySelectionChanges,
+  toDraft,
+  validateDraft,
+  validateProxySelection,
+  type DownloadDraft,
+} from "./downloads.ts";
 
 const VIEW: DownloadSettings = {
   hf_mirror: null,
@@ -71,5 +82,17 @@ describe("download settings draft", () => {
       custom_proxy: "http://h:1",
     });
     expect(draftChanges({ ...VIEW, hf_mirror: HF_MIRROR_PRESET }, draft({ mirror: "official" }))).toEqual({ hf_mirror: null });
+  });
+
+  it("validates and diffs standalone proxy selection for network login proxy", () => {
+    expect(validateProxySelection({ proxyMode: "pool", customProxy: "" }, null)).toBeNull();
+    expect(validateProxySelection({ proxyMode: "custom", customProxy: "" }, null)).toBe("proxy_required");
+    expect(validateProxySelection({ proxyMode: "custom", customProxy: "bad" }, null)).toBe("proxy_invalid");
+    expect(validateProxySelection({ proxyMode: "custom", customProxy: "" }, "http://***@127.0.0.1:7890")).toBeNull();
+    expect(proxySelectionChanges({ proxy_mode: "none" }, { proxyMode: "none", customProxy: " " })).toBeNull();
+    expect(proxySelectionChanges({ proxy_mode: "none" }, { proxyMode: "custom", customProxy: " http://127.0.0.1:7890 " })).toEqual({
+      proxy_mode: "custom",
+      custom_proxy: "http://127.0.0.1:7890",
+    });
   });
 });

@@ -2,12 +2,36 @@ package gallerycatalog
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestPurgeAllReportsCommittedAndUnattemptedGroups(t *testing.T) {
+	s := testService(t)
+	ctx := context.Background()
+	var sources, operations []string
+	for range 3 {
+		root := t.TempDir()
+		picture(t, root, "one.png")
+		sid := importScan(t, s, root)
+		op, e := s.Trash(ctx, Selection{AssetIDs: []string{AssetID(sid, "one.png")}})
+		must(t, e)
+		sources = append(sources, sid)
+		operations = append(operations, op.OperationID)
+	}
+	must(t, s.UnregisterSource(ctx, sources[1]))
+	_, err := s.PurgeAllTrash(ctx)
+	var reported *Error
+	if !errors.As(err, &reported) || num(reported.Details, "purged_operations") != 1 || num(reported.Details, "purged_items") != 1 || reported.Details["failed_operation_id"] != operations[1] || num(reported.Details, "unattempted_operations") != 1 {
+		t.Fatalf("wrong partial purge result: %#v", reported)
+	}
+	_, err = s.Restore(ctx, operations[2])
+	must(t, err)
+}
 
 func TestTrashAfterDeviceRenumber(t *testing.T) {
 	for _, scenario := range []string{"legacy purge", "restore", "changed content", "different filesystem", "not btrfs"} {

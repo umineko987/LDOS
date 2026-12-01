@@ -74,6 +74,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/pixiv/oauth/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Complete Pixiv Oauth */
+        post: operations["auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/pixiv/oauth/manual": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Start Pixiv Manual */
+        post: operations["auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/pixiv/oauth/session": {
         parameters: {
             query?: never;
@@ -102,6 +136,23 @@ export interface paths {
         put?: never;
         /** Auth Start Pixiv */
         post: operations["auth_start_pixiv_api_v1_auth_pixiv_oauth_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/pixiv/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Auth Import Pixiv Token */
+        put: operations["auth_import_pixiv_token_api_v1_auth_pixiv_token_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -145,6 +196,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/{site}/cookies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Auth Import Cookies */
+        put: operations["auth_import_cookies_api_v1_auth__site__cookies_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/{site}/login/start": {
         parameters: {
             query?: never;
@@ -175,6 +243,23 @@ export interface paths {
         post?: never;
         /** Auth Cancel Browser Login */
         delete: operations["auth_cancel_browser_login_api_v1_auth__site__login__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/{site}/login/{session_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auth Complete Browser Login */
+        post: operations["auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2495,6 +2580,11 @@ export interface components {
             /** Y */
             y: number;
         };
+        /** AtlasDecisionResponse */
+        AtlasDecisionResponse: components["schemas"]["DatasetDecisionResponse"] & {
+            /** @description Asset IDs whose decisions were actually changed by the remove or restore. */
+            updated_asset_ids: string[];
+        };
         /**
          * AtlasDelta
          * @description 当前打标输入相对结果的变化；added/changed 任一大于 0 即 stale。
@@ -2531,6 +2621,8 @@ export interface components {
         AtlasItem: {
             /** Asset Id */
             asset_id: string;
+            /** @description Whether the asset is eligible as input to the export stage; this does not guarantee that a caption can be written. */
+            caption_writable?: boolean;
             /** Cluster */
             cluster: number;
             /** Name */
@@ -2721,6 +2813,21 @@ export interface components {
             order: "items";
             /** Scales */
             scales: number[];
+        };
+        /** AuthCookieImportRequest */
+        AuthCookieImportRequest: {
+            /** Cookies */
+            cookies: string;
+        };
+        /** AuthPixivOAuthCompleteRequest */
+        AuthPixivOAuthCompleteRequest: {
+            /** Code */
+            code: string;
+        };
+        /** AuthPixivTokenImportRequest */
+        AuthPixivTokenImportRequest: {
+            /** Refresh Token */
+            refresh_token: string;
         };
         /**
          * AuthProxyUpdate
@@ -3255,7 +3362,9 @@ export interface components {
         /** CollectSubmitResponse */
         CollectSubmitResponse: {
             batch_id: string | null;
+            /** @description Number of units already enumerated at submission time; excludes units discovered later by expanding crawl addresses. */
             queued_count: number;
+            /** @description Number of crawl addresses queued by this submission. */
             queued_sources: number;
             reused_count: number;
             skipped_count: number;
@@ -3843,6 +3952,10 @@ export interface components {
             finished_at: number | null;
             /** Folder Name */
             folder_name: string;
+            gallery_location?: {
+                directory_id: string;
+                source_id: string;
+            } | null;
             /** @description Gallery registration or indexing warning after a successful file export. */
             gallery_warning?: string | null;
             /** Image Bytes */
@@ -5412,6 +5525,26 @@ export interface components {
             /** Root Path */
             root_path: string;
         };
+        GalleryPurgeAllTrashErrorResponse: {
+            error: {
+                code: string;
+                details: {
+                    /** @description ID of the first trash operation group that failed. */
+                    failed_operation_id: string;
+                    /** @description Number of items in successfully purged groups. */
+                    purged_items: number;
+                    /** @description Number of trash operation groups successfully purged. */
+                    purged_operations: number;
+                    /** @description Number of groups not attempted after the failure; excludes the failed group. */
+                    unattempted_operations: number;
+                } | {
+                    [key: string]: unknown;
+                };
+                message: string;
+                /** @constant */
+                retryable: false;
+            };
+        };
         /** GalleryPurgeAllTrashResponse */
         GalleryPurgeAllTrashResponse: {
             /** Purged Items */
@@ -5633,6 +5766,12 @@ export interface components {
             item_error_count: number;
             /** Operation Id */
             operation_id: string;
+            /** Sample Names */
+            sample_names?: string[];
+            /** Source Names */
+            source_names?: string[];
+            /** Source Paths */
+            source_paths?: string[];
         };
         /** GalleryTrashPageResponse */
         GalleryTrashPageResponse: {
@@ -5731,6 +5870,11 @@ export interface components {
             config_proxy_url?: string | null;
             /** Credentials Redacted */
             credentials_redacted?: boolean | null;
+            /**
+             * @description Present when a legacy proxy is configured but no shared proxy has been selected.
+             * @constant
+             */
+            legacy_selection_required?: true;
             /** Proxy Url */
             proxy_url?: string | null;
             /** Restart Pending */
@@ -7315,12 +7459,25 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** VaultPixivManualStart */
+        VaultPixivManualStart: {
+            /** Authorization Url */
+            authorization_url: string | null;
+            session: components["schemas"]["VaultSession"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** VaultProxyStatus */
         VaultProxyStatus: {
             /** Browser Running */
             browser_running: boolean;
             /** Credentials Redacted */
             credentials_redacted: boolean;
+            /**
+             * @description Present when a legacy proxy is configured but no shared proxy has been selected.
+             * @constant
+             */
+            legacy_selection_required?: true;
             /** Proxy Url */
             proxy_url?: string | null;
             /** Restart Pending */
@@ -7638,6 +7795,72 @@ export interface operations {
             };
         };
     };
+    auth_complete_pixiv_oauth_api_v1_auth_pixiv_oauth_complete_post: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPixivOAuthCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_start_pixiv_manual_api_v1_auth_pixiv_oauth_manual_post: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultPixivManualStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     auth_cancel_pixiv_api_v1_auth_pixiv_oauth_session_delete: {
         parameters: {
             query?: {
@@ -7687,6 +7910,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VaultSession"] | components["schemas"]["LegacyPixivSession"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_import_pixiv_token_api_v1_auth_pixiv_token_put: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPixivTokenImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
                 };
             };
             /** @description Validation Error */
@@ -7863,6 +8121,43 @@ export interface operations {
             };
         };
     };
+    auth_import_cookies_api_v1_auth__site__cookies_put: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path: {
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthCookieImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultSiteStatus"] | components["schemas"]["LegacyAuthStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     auth_start_browser_login_api_v1_auth__site__login_start_post: {
         parameters: {
             query?: {
@@ -7931,6 +8226,40 @@ export interface operations {
         };
     };
     auth_cancel_browser_login_api_v1_auth__site__login__session_id__delete: {
+        parameters: {
+            query?: {
+                view?: "legacy" | "vault";
+            };
+            header?: never;
+            path: {
+                site: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultBrowserResult"] | components["schemas"]["LegacyBrowserLoginResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_complete_browser_login_api_v1_auth__site__login__session_id__complete_post: {
         parameters: {
             query?: {
                 view?: "legacy" | "vault";
@@ -8852,7 +9181,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DatasetDecisionResponse"];
+                    "application/json": components["schemas"]["AtlasDecisionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8887,7 +9216,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DatasetDecisionResponse"];
+                    "application/json": components["schemas"]["AtlasDecisionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11523,6 +11852,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        changed_asset_ids: string[];
                         updated: number;
                     };
                 };
@@ -11733,7 +12063,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["GalleryPurgeAllTrashErrorResponse"];
+                };
+            };
+            /** @description Purge failed. A group failure includes progress; other failures use the ordinary error envelope. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryPurgeAllTrashErrorResponse"] | components["schemas"]["WorkbenchErrorResponse"];
                 };
             };
         };
@@ -12746,7 +13085,10 @@ export interface operations {
     };
     cancel_api_v1_tagger_cancel_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cancel only this job. Omit to cancel globally. Supply at most one value. */
+                job_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12761,6 +13103,23 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Invalid query parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: {
+                            /** @constant */
+                            code: "validation_error";
+                            details: null;
+                            message: string;
+                            request_id: string;
+                        };
                     };
                 };
             };

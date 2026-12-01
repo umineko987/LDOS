@@ -48,7 +48,7 @@ func TestLinkedCrawlCallbacksAndReconciliation(t *testing.T) {
 		return "batch", nil
 	})
 	scans := 0
-	f.s.deps.Catalog = CatalogCallbacks{Scan: func(context.Context, string) error { scans++; return nil }}
+	f.s.deps.Catalog = CatalogCallbacks{BatchScan: func(context.Context, string, float64) error { scans++; return nil }}
 	r, e := f.s.StartCrawl(f.ctx, f.dataset, json.RawMessage(`{"sources":[]}`), "idempotency")
 	if e != nil || r["state"] != "pending" || calls != 1 {
 		t.Fatal(r, e, calls)

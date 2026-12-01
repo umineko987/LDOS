@@ -56,11 +56,16 @@ func (s *Service) annotationSnapshotLocked(ctx context.Context, assetID string) 
 		return nil, e
 	}
 	defer root.Close()
-	bytes, disk, _, e := root.ReadVersion(CaptionRelativePath(str(a, "relative_path")), 8<<20)
+	image := str(a, "relative_path")
+	conflict, e := root.hasCaptionPeer(image)
 	if e != nil {
 		return nil, wrapIO(e, "txt_io_error")
 	}
-	state := captionState(bytes, bytes != nil, true, str(a, "txt_state") == "pair_conflict")
+	bytes, disk, _, e := root.ReadVersion(CaptionRelativePath(image), 8<<20)
+	if e != nil {
+		return nil, wrapIO(e, "txt_io_error")
+	}
+	state := captionState(bytes, bytes != nil, true, conflict || str(a, "txt_state") == "pair_conflict")
 	var content any
 	if state == "normal" || state == "blank" {
 		content, _ = decodeCaption(bytes)
@@ -135,7 +140,15 @@ func (s *Service) WriteAnnotation(ctx context.Context, assetID string, content *
 		return nil, e
 	}
 	defer root.Close()
-	relative := CaptionRelativePath(str(a, "relative_path"))
+	image := str(a, "relative_path")
+	conflict, e := root.hasCaptionPeer(image)
+	if e != nil {
+		return nil, wrapIO(e, "txt_io_error")
+	}
+	if conflict {
+		return nil, failure("txt_pair_conflict", 409)
+	}
+	relative := CaptionRelativePath(image)
 	before, disk, oldStat, e := root.ReadVersion(relative, 8<<20)
 	if e != nil {
 		return nil, wrapIO(e, "txt_io_error")

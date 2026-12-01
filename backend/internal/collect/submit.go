@@ -23,8 +23,9 @@ type submitPlan struct {
 	ReuseAssetIDs []string                 `json:"reuse_asset_ids,omitempty"`
 	DanbooruPosts []discovery.DanbooruPost `json:"danbooru_posts,omitempty"`
 	QueuedSources int                      `json:"queued_sources"`
-	QueuedCount   int                      `json:"queued_count"`
-	SkippedCount  int                      `json:"skipped_count"`
+	// QueuedCount counts only enumerated submission units, not estimated expansion of addresses.
+	QueuedCount  int `json:"queued_count"`
+	SkippedCount int `json:"skipped_count"`
 }
 
 var sitePriority = map[string]int{
@@ -226,6 +227,21 @@ func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitR
 	return plan, nil
 }
 
+func closedDanbooruSearch(query string) bool {
+	terms := strings.Fields(query)
+	if len(terms) == 0 || !danPostIDsRe.MatchString(terms[0]) {
+		return false
+	}
+	for _, term := range terms[1:] {
+		switch term {
+		case "order:score", "order:favcount", "rating:g", "-rating:e,q":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) compileDanbooruSource(
 	ctx context.Context,
 	datasetID string,
@@ -241,6 +257,7 @@ func (s *Service) compileDanbooruSource(
 ) error {
 	useExplicitPosts := rng.Mode == "explicit" ||
 		src.Kind == "pool" || src.Kind == "favorite_group" ||
+		(src.Kind == "search" && closedDanbooruSearch(src.Query)) ||
 		(rng.Mode == "top_n" && rng.TopN > 0 && rng.TopN <= 200)
 
 	var posts []discovery.DanbooruPost
@@ -278,7 +295,6 @@ func (s *Service) compileDanbooruSource(
 		}, est); err != nil {
 			return err
 		}
-		plan.QueuedCount += est
 		if len(rng.Items) > 0 {
 			extra, err := s.fetchDanbooruPostsByIDs(ctx, submitItemIDs(rng.Items))
 			if err != nil {
@@ -395,11 +411,9 @@ func (s *Service) resolveDanbooruTargetPosts(ctx context.Context, src SourceSpec
 			return nil, err
 		}
 		cursor := ""
+		limit := min(100, target)
+		boundedAll := rng.Mode == "all" && (src.Kind == "pool" || src.Kind == "favorite_group")
 		for len(collected) < target {
-			limit := min(100, target-len(collected))
-			if src.Kind == "pool" || src.Kind == "favorite_group" {
-				limit = min(100, target)
-			}
 			page, err := s.deps.DanbooruBrowse(ctx, request, discovery.DanbooruBrowseOptions{
 				Kind:      src.Kind,
 				Query:     src.Query,
@@ -409,6 +423,11 @@ func (s *Service) resolveDanbooruTargetPosts(ctx context.Context, src SourceSpec
 			})
 			if err != nil {
 				return nil, err
+			}
+			if boundedAll && ((page.Total != nil && *page.Total > target) ||
+				len(page.Items) > target-len(collected) ||
+				(len(page.Items) == target-len(collected) && page.NextCursor != "")) {
+				return nil, problem(422, "invalid_collect_range", fmt.Sprintf("Danbooru 集合超过 %d 项，无法提交全部；请选择前 N 项", target))
 			}
 			for _, p := range page.Items {
 				if len(collected) >= target {
@@ -531,8 +550,12 @@ func (s *Service) compileTimelineSource(
 ) error {
 	if src.Kind == "single_work" || rng.Mode == "explicit" {
 		items := rng.Items
-		if src.Kind == "single_work" && len(items) == 0 {
-			items = []SubmitItem{{ID: src.WorkID, URL: src.URL, Title: src.Label, MediaCount: 1}}
+		var excluded map[string]bool
+		if src.Kind == "single_work" {
+			excluded = toStringSet(rng.ExcludedIDs)
+			if len(items) == 0 {
+				items = []SubmitItem{{ID: src.WorkID, URL: src.URL, Title: src.Label, MediaCount: 1}}
+			}
 		}
 		seen := map[string]bool{}
 		for _, item := range items {
@@ -544,6 +567,10 @@ func (s *Service) compileTimelineSource(
 				continue
 			}
 			seen[target] = true
+			if len(excluded) > 0 && excluded[timelineWorkID(src.Site, item.URL)] {
+				plan.SkippedCount++
+				continue
+			}
 			if key := crawls.CandidateSourceKey(src.Site, item.ID, target); key != nil {
 				if datasetKeys[*key] || plannedSourceKeys[*key] {
 					plan.SkippedCount++
@@ -598,8 +625,6 @@ func (s *Service) compileTimelineSource(
 	}, est); err != nil {
 		return err
 	}
-	plan.QueuedCount += est
-
 	// Any extra items explicitly included outside the base range are added as individual works.
 	for _, item := range rng.Items {
 		workURL, err := canonicalWorkTarget(src.Site, item.URL)
@@ -660,7 +685,6 @@ func (s *Service) compileEHSource(
 			if err := appendAddr("exhentai", crawls.Address{URL: target, Label: &label, AddressType: &kind}, 50); err != nil {
 				return err
 			}
-			plan.QueuedCount += 50
 			return nil
 		}
 		total := 0
@@ -763,6 +787,19 @@ func canonicalSourceTarget(site, raw string) (string, error) {
 		return "", problem(422, "invalid_collect_source", err.Error())
 	}
 	return canonical, nil
+}
+
+func timelineWorkID(site, target string) string {
+	path := urlPath(target)
+	switch site {
+	case "pawchive":
+		m := pawPostPathRe.FindStringSubmatch(path)
+		return strings.ToLower(m[1]) + ":" + m[2] + ":" + m[3]
+	case "pixiv":
+		return pixivWorkPathRe.FindStringSubmatch(path)[1]
+	default: // twitter
+		return xStatusPathRe.FindStringSubmatch(path)[2]
+	}
 }
 
 func canonicalWorkTarget(site, raw string) (string, error) {

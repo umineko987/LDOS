@@ -45,7 +45,7 @@
   }}
 >
   <Command.Input placeholder={m.palette_placeholder()} bind:value={search} />
-  <Command.List class="max-h-[380px] p-1.5">
+  <Command.List class="max-h-[380px] p-1.5 pb-2">
     <Command.Empty class="py-6 text-center text-xs text-fg3">{m.palette_empty()}</Command.Empty>
     {#each groups as group (group.title)}
       <Command.Group heading={group.title}>
@@ -59,7 +59,9 @@
           >
             <span class="truncate">{label}</span>
             {#if keysOf(command).length}
-              <KbdGroup class="ml-auto">{#each keysOf(command) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+              <Command.Shortcut>
+                <KbdGroup>{#each keysOf(command) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+              </Command.Shortcut>
             {/if}
           </Command.Item>
         {/each}

@@ -169,13 +169,18 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 			return e
 		}
 		r, g, im, c := i.tables()
-		row, e := store.QueryRowTx(ctx, tx, "SELECT status FROM "+r+" WHERE "+c+"=?", i.id)
+		cols := "status"
+		if i.gallery {
+			cols = "status,non_destructive"
+		}
+		row, e := store.QueryRowTx(ctx, tx, "SELECT "+cols+" FROM "+r+" WHERE "+c+"=?", i.id)
 		if e != nil {
 			return e
 		}
 		if row == nil || text(row["status"]) != "analyzing" {
 			return conflict("审核任务未处于分析状态")
 		}
+		nonDestructive := i.gallery && truth(row["non_destructive"])
 		if _, e = tx.ExecContext(ctx, "DELETE FROM "+g+" WHERE "+c+"=?", i.id); e != nil {
 			return e
 		}
@@ -186,6 +191,10 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 			}
 			if _, e := tx.ExecContext(ctx, "INSERT INTO "+g+"("+c+",id,ordinal,kind,match_levels_json,reason,decided,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)", i.id, strings.TrimSpace(id), ordinal, kind, encode(levels), clip(safeText(reason), 1000), decided, now(), now()); e != nil {
 				return e
+			}
+			disposition := "pending"
+			if nonDestructive && decided {
+				disposition = "rejected"
 			}
 			for n, v := range items {
 				metadata := Row{}
@@ -211,7 +220,7 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 				if e != nil {
 					return e
 				}
-				if _, e = tx.ExecContext(ctx, "INSERT INTO "+im+"("+c+",id,group_id,ordinal,relative_path,file_hash,metadata_json,readable,recommended,selected,disposition,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?,?)", i.id, strings.TrimSpace(v.ID), strings.TrimSpace(id), ord, v.RelativePath, text(metadata["file_hash"]), string(b), readable, v.Recommended, !decided, now(), now()); e != nil {
+				if _, e = tx.ExecContext(ctx, "INSERT INTO "+im+"("+c+",id,group_id,ordinal,relative_path,file_hash,metadata_json,readable,recommended,selected,disposition,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", i.id, strings.TrimSpace(v.ID), strings.TrimSpace(id), ord, v.RelativePath, text(metadata["file_hash"]), string(b), readable, v.Recommended, !decided, disposition, now(), now()); e != nil {
 					return e
 				}
 			}
@@ -248,11 +257,16 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 		}
 		state := "ready"
 		var ready any = now()
+		rejectedCount := 0
 		if autoRejected > 0 {
-			state = "auto_applying"
-			ready = nil
+			if nonDestructive {
+				rejectedCount = autoRejected
+			} else {
+				state = "auto_applying"
+				ready = nil
+			}
 		}
-		_, e = tx.ExecContext(ctx, "UPDATE "+r+" SET status=?,total_image_count=?,total_group_count=?,duplicate_group_count=?,unreadable_image_count=?,automatic_group_count=?,automatic_rejected_image_count=?,kept_image_count=0,rejected_image_count=0,failed_image_count=0,error='',analysis_log_path=?,ready_at=?,updated_at=? WHERE "+c+"=?", state, imageCount, len(m.Groups), duplicateCount, unreadableCount, len(m.AutoGroups), autoRejected, logPath, ready, now(), i.id)
+		_, e = tx.ExecContext(ctx, "UPDATE "+r+" SET status=?,total_image_count=?,total_group_count=?,duplicate_group_count=?,unreadable_image_count=?,automatic_group_count=?,automatic_rejected_image_count=?,kept_image_count=0,rejected_image_count=?,failed_image_count=0,error='',analysis_log_path=?,ready_at=?,updated_at=? WHERE "+c+"=?", state, imageCount, len(m.Groups), duplicateCount, unreadableCount, len(m.AutoGroups), autoRejected, rejectedCount, logPath, ready, now(), i.id)
 		return e
 	})
 }

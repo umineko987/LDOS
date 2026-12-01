@@ -191,6 +191,18 @@ func MergeTagger(current, fresh, previous []string, mode, trigger string) []stri
 	}
 	return PinTrigger(out, trigger)
 }
+func taggerContributions(current, fresh, previous []string, mode, trigger string) []string {
+	owned := Dedupe(fresh)
+	if mode != "merge" {
+		return owned
+	}
+	trigger = strings.TrimSpace(trigger)
+	return slices.DeleteFunc(owned, func(t string) bool {
+		// Keep a still-predicted prior contribution even if it is now absent:
+		// that is how MergeTagger recognizes a manual deletion on the next run.
+		return t == trigger || (slices.Contains(current, t) && !slices.Contains(previous, t))
+	})
+}
 func validateTag(t string) bool {
 	return strings.TrimSpace(t) != "" && utf8.RuneCountInString(t) <= 512 && !strings.ContainsAny(t, ",\r\n")
 }

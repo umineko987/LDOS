@@ -387,15 +387,18 @@ func (s *Service) browseTimelineOrWork(ctx context.Context, datasetID string, sr
 	if offset > len(rows) {
 		offset = len(rows)
 	}
-	slice := rows[offset:]
+	slice := rows[offset:min(offset+limit, len(rows))]
 	items := make([]BrowseItem, 0, len(slice))
 	for _, row := range slice {
 		items = append(items, s.projectTimelineRow(src.Site, row, sourceKeys))
 	}
 	nextCursor := ""
 	nextOffset := offset + len(slice)
-	if hasMore && nextOffset < MaxBrowseLimit {
-		nextDepth := min(MaxBrowseLimit, max(depth*2, nextOffset+limit))
+	if nextOffset < MaxBrowseLimit && (nextOffset < len(rows) || hasMore) {
+		nextDepth := depth
+		if nextOffset == len(rows) {
+			nextDepth = min(MaxBrowseLimit, max(depth*2, nextOffset+limit))
+		}
 		nextCursor = fmt.Sprintf("%d:%d", nextOffset, nextDepth)
 	}
 	return BrowseResponse{
@@ -427,7 +430,11 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 		workURL, _ = row["url"].(string)
 	}
 	thumb, _ := row["thumbnail_url"].(string)
-	count := max(1, toInt(row["media_count"]))
+	downloadable := rowDownloadable(row, workURL)
+	count := toInt(row["media_count"])
+	if site != "pixiv" {
+		count = max(1, count)
+	}
 	localState := "none"
 	if key := crawls.CandidateSourceKey(site, id, workURL); key != nil && sourceKeys[*key] {
 		localState = "in_dataset"
@@ -439,7 +446,7 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 		PreviewURL:        s.signMedia(site, thumb, nil),
 		MediaCount:        count,
 		URL:               workURL,
-		Downloadable:      rowDownloadable(row, workURL),
+		Downloadable:      downloadable,
 		UnavailableReason: rowString(row, "download_unavailable_reason"),
 		nativePages:       rowImagePages(row),
 		nativePageCount:   toInt(row["native_page_count"]),

@@ -7,6 +7,7 @@ import {
   CLUSTER_PALETTE_HEX,
   clusterColorIndex,
   colorGroups,
+  hitSprite,
   MAX_PALETTE,
   neededSheets,
   readSceneColors,
@@ -69,6 +70,15 @@ describe("atlas scene", () => {
     ]);
     expect(sheetRuns(model, new Int32Array(0))).toEqual([]);
     expect(sheetRuns(model, spriteOrder(model, new Uint8Array(model.count), [0, 3]))).toEqual([{ sheet: 1, start: 0, count: 2 }]);
+  });
+
+  it("缩略图命中方形角落与顶层可见图，不选被隐藏的图", () => {
+    const flags = Uint8Array.of(0, FLAG_HIDDEN, 0, 0);
+    const viewport = { width: 100, height: 100 };
+    const scene = { model, camera: { x: 0, y: 0, k: 3 }, sprites: spriteOrder(model, flags, [0, 1, 2, 3]), spriteSize: 20 };
+    expect(hitSprite(scene, viewport, 50, 50)).toBe(3);
+    expect(hitSprite(scene, viewport, 59, 59)).toBe(3);
+    expect(hitSprite(scene, viewport, 61, 59)).toBe(-1);
   });
 
   it("点模式按颜色分组", () => {

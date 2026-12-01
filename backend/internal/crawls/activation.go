@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discovery"
@@ -20,6 +21,10 @@ import (
 )
 
 const enqueueChunkSize = 50
+
+// Bound whole-address discovery independently of the remaining media budget.
+// Leave room for every work in the largest supported batch and one lookahead.
+const maxDiscoveredWorks = 100001
 
 func (s *Service) siteLock(site string) chan struct{} {
 	s.mu.Lock()
@@ -112,10 +117,7 @@ func (s *Service) activate(ctx context.Context, batch, address map[string]any) (
 	if err != nil {
 		return err
 	}
-	remaining := integer(batch["max_tasks"]) - integer(counts["total"]) + integer(counts["own"])
-	if remaining <= 0 {
-		return &Error{Code: "crawl_plan_too_large", Message: fmt.Sprintf("批次媒体任务达到 max_tasks=%v", batch["max_tasks"])}
-	}
+	remaining := max(0, integer(batch["max_tasks"])-integer(counts["total"])+integer(counts["own"]))
 	policy, err := s.deps.PolicyFor(ctx, str(address["site"]))
 	if err != nil {
 		return err
@@ -357,31 +359,52 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 		}
 	}
 	exactWork := str(address["address_type"]) == "workbench_work" && (site == "pixiv" || site == "twitter")
-	discoveryArgs := stringsOf(address["discovery_args"])
-	discoverLimit := maximum + 1
-	if !exactWork && itemLimit > 0 {
-		discoverLimit = itemLimit
-	}
-	result, err := s.deps.Discovery.Discover(ctx, discovery.Request{Site: site, URL: target, Limit: discoverLimit, Policy: policy, ProxyMode: mode, CredentialsRef: str(address["credentials_ref"]), CookiesFile: cookies, ConfigFile: str(address["config_file"]), ExtraArgs: discoveryArgs, TimeoutSeconds: number(address["timeout_seconds"])})
-	if err != nil {
-		return nil, 0, err
-	}
-	candidates := rowsOf(result["candidates"])
+	request := discovery.Request{Site: site, URL: target, Limit: 200, Policy: policy, ProxyMode: mode, CredentialsRef: str(address["credentials_ref"]), CookiesFile: cookies, ConfigFile: str(address["config_file"]), ExtraArgs: stringsOf(address["discovery_args"]), TimeoutSeconds: number(address["timeout_seconds"])}
 	if exactWork {
-		candidates, err = exactWorkCandidates(site, target, candidates)
+		request.Limit = maxDiscoveredWorks
+	} else if itemLimit > 0 {
+		request.Limit = itemLimit
+	} else if request.TimeoutSeconds > 0 {
+		// Growing the prefix must not reset the address's discovery timeout.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(request.TimeoutSeconds*float64(time.Second)))
+		defer cancel()
+	}
+	for {
+		result, err := s.deps.Discovery.Discover(ctx, request)
 		if err != nil {
 			return nil, 0, err
 		}
-	} else if itemLimit > 0 && len(candidates) > itemLimit {
-		candidates = candidates[:itemLimit]
+		candidates := rowsOf(result["candidates"])
+		if exactWork {
+			candidates, err = exactWorkCandidates(site, target, candidates)
+			if err != nil {
+				return nil, 0, err
+			}
+		} else {
+			candidates = candidates[:min(len(candidates), request.Limit)]
+		}
+		if len(candidates) == 0 {
+			return nil, 0, &Error{Code: "address_empty", Message: fmt.Sprintf("该地址没有发现作品: %s", target)}
+		}
+		units, skipped, err := s.planDiscoveredMedia(ctx, str(batch["id"]), request, candidates, excludedSet, maximum)
+		if err != nil || exactWork || itemLimit > 0 || len(candidates) < request.Limit {
+			return units, skipped, err
+		}
+		if request.Limit == maxDiscoveredWorks {
+			return nil, skipped, &Error{Code: "crawl_discovery_limit_reached", Message: fmt.Sprintf("作品发现达到上限 %d，无法确认该地址已遍历完；请缩小采集范围", request.Limit)}
+		}
+		// Discover returns an ordered prefix, not a cursor. Replan from the
+		// larger prefix rather than treating the previous cap as exhaustion.
+		request.Limit = min(request.Limit*2, maxDiscoveredWorks)
 	}
-	if len(candidates) == 0 {
-		return nil, 0, &Error{Code: "address_empty", Message: fmt.Sprintf("该地址没有发现作品: %s", target)}
-	}
+}
+
+func (s *Service) planDiscoveredMedia(ctx context.Context, batchID string, request discovery.Request, candidates []map[string]any, excludedSet map[string]bool, maximum int) ([]Unit, int, error) {
 	skipped := 0
 	kept := make([]map[string]any, 0, len(candidates))
 	for _, item := range candidates {
-		if site == "danbooru" && item["native_image_pages"] == nil {
+		if request.Site == "danbooru" && item["native_image_pages"] == nil {
 			item["native_image_pages"] = []int{1}
 		}
 		if excludedSet[str(item["id"])] {
@@ -394,11 +417,11 @@ func (s *Service) planAddress(ctx context.Context, batch, address map[string]any
 	for _, item := range kept {
 		workIDs = append(workIDs, str(item["id"]))
 	}
-	completed, err := s.completedNativeImages(ctx, str(batch["id"]), site, workIDs)
+	completed, err := s.completedNativeImages(ctx, batchID, request.Site, workIDs)
 	if err != nil {
 		return nil, 0, err
 	}
-	units, _, err := s.planMedia(ctx, kept, policy, mode, cookies, maximum, completed, &skipped)
+	units, _, err := s.planMedia(ctx, kept, request.Policy, request.ProxyMode, request.CookiesFile, maximum, completed, &skipped)
 	return units, skipped, err
 }
 

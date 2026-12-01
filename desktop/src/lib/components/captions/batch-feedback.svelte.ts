@@ -41,7 +41,7 @@ export function useCaptionFeedback(
   async function undo(batchId: string, { lockHeld = false } = {}): Promise<boolean> {
     if (pendingUndo.has(batchId)) return false;
     if (!lockHeld && options.runUndo) return (await options.runUndo(() => undoBatch(batchId, true))) ?? false;
-    return undoBatch(batchId, !lockHeld);
+    return undoBatch(batchId, true);
   }
 
   async function undoBatch(batchId: string, offerRetry: boolean): Promise<boolean> {
@@ -72,15 +72,16 @@ export function useCaptionFeedback(
   }
 
   async function written(result: CaptionBatchResult, message: string) {
-    const batchId = result.batch_id;
+    const { batch_id: batchId, stats: { conflicts, failed } } = result;
     const refreshing = refresh(id());
-    if (batchId) {
-      quiet(`captions:${batchId}`);
-      toast(message, {
-        description: result.stats.conflicts ? m.captions_conflicts({ count: result.stats.conflicts }) : undefined,
-        action: { label: m.captions_undo(), onClick: () => void undo(batchId) },
-      });
-    } else toast(message);
+    if (batchId) quiet(`captions:${batchId}`);
+    const details = [];
+    if (conflicts) details.push(m.captions_conflicts({ count: conflicts }));
+    if (failed) details.push(m.captions_write_failed({ count: failed }));
+    toast(message, {
+      description: details.length ? details.join(" · ") : undefined,
+      action: batchId ? { label: m.captions_undo(), onClick: () => void undo(batchId) } : undefined,
+    });
     await refreshing;
   }
 

@@ -205,8 +205,18 @@ func (s *Service) write(ctx context.Context, q string, args ...any) error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, q, args...)
-		return e
+		r, e := tx.ExecContext(ctx, q, args...)
+		if e != nil {
+			return e
+		}
+		n, e := r.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n == 0 {
+			return batchNotFound()
+		}
+		return nil
 	})
 }
 func (s *Service) publish(owner captionOwner, batch, reason string, n int) {
@@ -232,7 +242,11 @@ func failureReason(e error) (string, string) {
 }
 func (s *Service) job(kind, id string, owner captionOwner, total int) {
 	if s.deps.Jobs != nil {
-		s.deps.Jobs.Start(kind, "Caption", activity.StartOptions{ID: id, Total: &total, Ref: map[string]string{owner.field(): owner.id}})
+		title := "写入标注"
+		if kind == "captions.undo" {
+			title = "撤销标注"
+		}
+		s.deps.Jobs.Start(kind, title, activity.StartOptions{ID: id, Total: &total, Ref: map[string]string{owner.field(): owner.id}})
 	}
 }
 func (s *Service) progress(id string, n, total int) {

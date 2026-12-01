@@ -203,9 +203,10 @@ func TestGalleryCaptionStudioHTTP(t *testing.T) {
 func TestGalleryManualKeepDurableAcrossTrashRestoreAndReopen(t *testing.T) {
 	f := newFixture(t)
 	cat := installGallery(t, f)
-	_, source := importCaptionSource(t, cat, "file.png", "hidden.png")
+	_, source := importCaptionSource(t, cat, "file.png", "second.png", "hidden.png")
 	_, other := importCaptionSource(t, cat, "other.png")
 	id := gallerycatalog.AssetID(source, "file.png")
+	second := gallerycatalog.AssetID(source, "second.png")
 	hidden := gallerycatalog.AssetID(source, "hidden.png")
 	foreign := gallerycatalog.AssetID(other, "other.png")
 	f.exec("UPDATE gallery_assets SET dedup_visibility='excluded' WHERE id=?", hidden)
@@ -226,9 +227,21 @@ func TestGalleryManualKeepDurableAcrossTrashRestoreAndReopen(t *testing.T) {
 	put([]string{id, hidden}, true, 422)
 	galleryRequest(t, f, http.MethodPut, path, Row{"asset_ids": []string{id}}, 422)
 	get([]any{})
-	if put([]string{id, id}, true, 200)["updated"] != float64(1) || put([]string{id}, true, 200)["updated"] != float64(0) {
-		t.Fatal("keep was not idempotent")
+	checkChanged := func(out Row, ids ...any) {
+		t.Helper()
+		if ids == nil {
+			ids = []any{}
+		}
+		if out["updated"] != float64(len(ids)) || !reflect.DeepEqual(out["changed_asset_ids"], ids) {
+			t.Fatalf("changed = %v, want %v", out, ids)
+		}
 	}
+	checkChanged(put([]string{id, id}, true, 200), id)
+	checkChanged(put([]string{id}, true, 200))
+	checkChanged(put([]string{id, second}, true, 200), second)
+	checkChanged(put([]string{second}, false, 200), second)
+	checkChanged(put([]string{second}, false, 200))
+	get([]any{id})
 	ctx := context.Background()
 	trash, e := cat.Trash(ctx, gallerycatalog.Selection{AssetIDs: []string{id}})
 	must(t, e)

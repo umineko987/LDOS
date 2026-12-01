@@ -2,11 +2,13 @@ package crawls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
 
 	"ldos/backend/internal/nativesites"
+	"ldos/backend/internal/scheduler"
 )
 
 func TestRequestItemLimitExcludedIDsAnd2000Addresses(t *testing.T) {
@@ -104,6 +106,116 @@ func TestPlanAddressAllExcludedCompletesWithoutError(t *testing.T) {
 	good(t, err)
 	if updated["status"] != "succeeded" || integer(updated["pre_dedup_skipped_count"]) != 1 {
 		t.Fatalf("expected succeeded batch with 1 skipped, got %+v", updated)
+	}
+}
+
+func TestPlanAddressDiscoveryIsIndependentOfMediaBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		itemLimit   *int
+		excluded    []string
+		limit       int
+		wantWork    string
+		wantSkipped int
+		wantError   string
+	}{
+		{name: "after two exclusions", excluded: []string{"101", "102"}, limit: 1, wantWork: "103:1", wantSkipped: 2},
+		{name: "explicit prefix does not backfill", itemLimit: ptr(2), excluded: []string{"101", "102"}, limit: 1, wantSkipped: 2},
+		{name: "actual overflow", excluded: []string{"101"}, limit: 1, wantSkipped: 1, wantError: "crawl_plan_too_large"},
+		{name: "zero with exclusions", excluded: []string{"101", "102", "103"}, limit: 0, wantSkipped: 3},
+		{name: "zero with new media", excluded: []string{"101", "102"}, limit: 0, wantSkipped: 2, wantError: "crawl_plan_too_large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+				for i := range min(3, in.Limit) {
+					if err := yield(pixivWork(101+i, 1)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			options := map[string]any{"excluded_ids": tc.excluded}
+			if tc.itemLimit != nil {
+				options["item_limit"] = *tc.itemLimit
+			}
+			address := map[string]any{"site": "pixiv", "url": "https://www.pixiv.net/users/17/artworks", "proxy_mode": "direct", "download_options": options}
+			units, skipped, err := s.planAddress(t.Context(), map[string]any{"id": "fixture"}, address, scheduler.DefaultPolicy(), tc.limit)
+			var public *Error
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (!errors.As(err, &public) || public.Code != tc.wantError) {
+				t.Fatalf("planning error = %v, want %q", err, tc.wantError)
+			}
+			if skipped != tc.wantSkipped || tc.wantWork == "" && len(units) != 0 || tc.wantWork != "" && (len(units) != 1 || units[0].SourceID != tc.wantWork) {
+				t.Fatalf("units=%+v skipped=%d", units, skipped)
+			}
+		})
+	}
+}
+
+func TestPlanAddressExpandsPastAnExcludedPrefix(t *testing.T) {
+	s, _, _ := fixture(t)
+	calls, firstLimit := 0, 0
+	s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+		calls++
+		if calls == 1 {
+			firstLimit = in.Limit
+		}
+		for range firstLimit {
+			if err := yield(pixivWork(101, 1)); err != nil {
+				return err
+			}
+		}
+		if in.Limit > firstLimit {
+			return yield(pixivWork(102, 1))
+		}
+		return nil
+	}
+	address := map[string]any{"site": "pixiv", "url": "https://www.pixiv.net/users/17/artworks", "proxy_mode": "direct", "download_options": map[string]any{"excluded_ids": []string{"101"}}}
+	units, skipped, err := s.planAddress(t.Context(), map[string]any{"id": "fixture"}, address, scheduler.DefaultPolicy(), 1)
+	good(t, err)
+	if calls != 2 || skipped != firstLimit || len(units) != 1 || units[0].SourceID != "102:1" {
+		t.Fatal(calls, skipped, units)
+	}
+}
+
+func TestDiscoveryLimitDoesNotReportAllSkipped(t *testing.T) {
+	s, _, _ := fixture(t)
+	s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+		item := pixivWork(101, 1)
+		for range in.Limit {
+			if err := yield(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	address := map[string]any{"site": "pixiv", "url": "https://www.pixiv.net/users/17/artworks", "proxy_mode": "direct", "download_options": map[string]any{"excluded_ids": []string{"101"}}}
+	units, _, err := s.planAddress(t.Context(), map[string]any{"id": "fixture"}, address, scheduler.DefaultPolicy(), 1)
+	var public *Error
+	if len(units) != 0 || !errors.As(err, &public) || public.Code != "crawl_discovery_limit_reached" {
+		t.Fatal(units, err)
+	}
+}
+
+func TestActivateAtFullMediaBudgetStillSkips(t *testing.T) {
+	s, _, _ := fixture(t)
+	s.deps.Discovery.Transport.Native.Walk = func(_ context.Context, _ *nativesites.Client, in nativesites.Input, yield func(nativesites.Item) error) error {
+		if in.URL == "https://www.pixiv.net/artworks/101" {
+			return yield(pixivWork(101, 1))
+		}
+		return yield(pixivWork(102, 1))
+	}
+	req, err := DecodeRequest([]byte(`{"max_tasks":1,"sources":[{"site":"pixiv","addresses":[{"url":"https://www.pixiv.net/artworks/101"},{"url":"https://www.pixiv.net/users/17/artworks","excluded_ids":["102"]}]}]}`))
+	good(t, err)
+	id := str(createBatch(t, s, req)["id"])
+	good(t, s.RunOnce(t.Context()))
+	markTasks(t, s, id, "succeeded")
+	good(t, s.RunOnce(t.Context())) // aggregate the first address
+	good(t, s.RunOnce(t.Context())) // plan the second at zero balance
+	batch, err := s.Get(t.Context(), id)
+	good(t, err)
+	if batch["status"] != "succeeded" || integer(batch["task_count"]) != 1 || integer(batch["pre_dedup_skipped_count"]) != 1 {
+		t.Fatal(batch)
 	}
 }
 

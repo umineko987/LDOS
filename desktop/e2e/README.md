@@ -1,6 +1,6 @@
 # 端到端测试
 
-Playwright + Chromium。后端全部在浏览器里模拟，不需要启动 Python 服务。
+在 `desktop/` 目录运行以下命令。常规套件用 Playwright + Chromium 在浏览器中模拟后端；黄金路径单独启动真实 Go 后端。
 
 ```sh
 npm run test:e2e                      # 两个项目都跑
@@ -19,8 +19,8 @@ Linux 上有 `/usr/bin/chromium` 时直接用它；别的路径用 `LDOS_CHROMIU
 
 | 项目 | 匹配 | 服务 | CSP |
 | --- | --- | --- | --- |
-| `dev` | 除 `*.dist.spec.ts` 外的全部 | `npx vite dev`，`:1420` | `devCsp` 插件（`scripts/external-boot.ts`）给每个文档响应加上 `tauri.conf.json` 的 `devCsp` |
-| `dist` | `*.dist.spec.ts` | `npm run build` 后 `scripts/serve-dist.mjs`，`:1421` | 生产 `csp`，和安装包里一致 |
+| `dev` | 常规 `*.spec.ts`，不含 `*.dist.spec.ts` | `npm run dev:web`，`:1420` | Vite 给 HTML 响应加上 [`csp.json`](../csp.json) 的 `development` 策略 |
+| `dist` | `*.dist.spec.ts` | `npm run build:web` 后用 `node scripts/serve-dist.mjs 1421` 提供静态文件 | 同一文件的 `production` 策略 |
 
 本地会复用已经在跑的服务（`reuseExistingServer`），CI 上每次重新起。
 
@@ -29,7 +29,7 @@ Linux 上有 `/usr/bin/chromium` 时直接用它；别的路径用 `LDOS_CHROMIU
 从 `./fixtures/test` 导入 `test` 和 `expect`，不要直接用 `@playwright/test` 的；下面这些对每条用例都生效：
 
 - **runtimeErrors**：出现 `pageerror`、`console.error` 或静态资源 4xx/5xx 时用例失败。接口的 4xx/5xx 不算（错误路径是要测的）。
-  只有旧版冒烟测试用 `test.use({ allowConsoleErrors: true })` 关掉它。
+  `shell.spec.ts` 模拟路由模块加载失败时用 `test.use({ allowConsoleErrors: true })` 放行预期的 `console.error`；未捕获异常和静态资源错误仍会导致用例失败。
 - **cspViolations**：页面里任何 `securitypolicyviolation` 事件都会让用例失败。
 - **backend**：默认用 `mockHealthyBackend()` 模拟一个健康的后端（`/healthz`、`/readyz`、`/api/v1/config`），启动门直接放行；
   再用 `mockQuietRealtime()` 给外壳一个空的任务快照和不发事件的 SSE 流。
@@ -89,25 +89,25 @@ const connections = await mockEvents(page, [                      // 第一次�
 `golden/pipeline.golden.ts` 在真实后端上走一遍 建数据集 → 导入文件夹 → 清洗 → 去重 → 打标 → 导出，
 最后用 Node 检查导出目录里的图片和 caption。它用单独的配置，`npm run test:e2e` 不会跑到它。
 
+首次运行可在仓库根目录执行 `./scripts/setup-linux.sh --device cpu` 准备环境。测试用根目录的 `.venv/bin/python` 生成素材和运行模型替身，也可用 `LDOS_GOLDEN_TOOL_PYTHON` 指定已装好依赖的解释器。
+
 ```sh
+npm run build:backend   # 在 desktop/ 下构建当前源码；测试不会自动重编后端
 no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1 npm run test:e2e:golden
 ```
 
 - `golden/setup.ts`（globalSetup）在系统临时目录里建数据目录、配置和 8 张生成的 PNG（含像素相同和缩小的近重复），
-  在空闲端口上启动 `python -m gdl_backend --config …`（和桌面宿主开发模式同一个入口），结束时关掉后端、删掉临时目录。
-  不碰 `~/.config` 和真实数据目录，不联网，不要 HF token。
+  在空闲回环端口上启动 `backend/build/ldos-backend --config <临时配置>`。测试不使用真实数据目录，不访问外部站点，也不需要 HF token。
 - 页面按桌面模式连后端：用例模拟 MyGo 宿主，`Host.RuntimeMetadata` 返回真实后端的 `apiOrigin`，选目录按队列返回素材和导出目录。
 - 模型是替身（`golden/fakes/`）：去重和打标跑真实的 worker / CLI 和后端流水线，只把推理换成按像素判断——
   完成度过滤按灰度 / 近白判黑白和草稿，WD 打标按底色给 `*_theme`。模型文件是占位，探测脚本直接报可用。
-- 解释器默认用 `scripts/setup-linux.sh` 建的两个虚拟环境（`gallery-dl-backend/.venv`、`.venv`），
-  可用 `LDOS_GOLDEN_BACKEND_PYTHON`、`LDOS_GOLDEN_TOOL_PYTHON` 指定；`LDOS_GOLDEN_KEEP=1` 保留临时目录（后端日志在 `backend.log`）。
-- 去重的 Python 替身是 sh 脚本，只在 Linux / macOS 上能跑。
+- 测试结束时会关闭后端并删除临时目录。调试时设置 `LDOS_GOLDEN_KEEP=1` 可保留现场，日志在该目录的 `backend.log`。
 
 ## CSP 检查
 
-- `csp.spec.ts`：开发服务器的响应头等于 `devCsp`，页面里没有内联脚本。
-- `csp.dist.spec.ts`：构建产物的响应头等于生产 `csp`，同样没有内联脚本。
+- `csp.spec.ts`：开发服务器的响应头与 `csp.json` 的 `development` 策略一致，页面没有内联脚本。
+- `csp.dist.spec.ts`：静态服务器的响应头和构建产物的 `<meta>` 均使用 `production` 策略；去掉响应头后，页面仍能靠内嵌策略启动。
 - 其余每条用例都带着 `cspViolations` 夹具，所以新页面只要被测到，就同时检查了 CSP。
 
 CSP 里不写 `http://[::1]:*`：CSP 的主机语法不接受 IPv6 字面量。后端监听 `::1` 时，桌面端给前端的源是
-`http://localhost:{port}`（见 `src-tauri/src/backend.rs` 的 `api_origin`）。
+`http://localhost:{port}`（见 [Go 宿主的 `endpoint.apiOrigin()`](../src-mygo/config.go)）。

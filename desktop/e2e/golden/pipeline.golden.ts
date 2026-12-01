@@ -73,7 +73,7 @@ test("建数据集、导入、清洗、去重、打标、导出，导出目录�
   await expect(output(page, "collect")).toHaveText("8");
   await expect.poll(() => loadedImages(page.getByTestId("virtual-grid"))).toBe(8);
 
-  // 清洗：默认选项下假完成度模型标出黑白和草稿各一张；标记默认保留，整批剔除后 Enter 提交。
+  // 清洗：默认选项下假完成度模型标出黑白和草稿各一张；标记默认剔除，直接 Enter 提交。
   await rail(page).locator('[data-stage="clean"]').click();
   await page.getByTestId("triage-run").click();
   const cleanDeck = page.getByTestId("clean-deck");
@@ -81,7 +81,6 @@ test("建数据集、导入、清洗、去重、打标、导出，导出目录�
   await expect(cleanDeck.getByTestId("deck-card")).toHaveCount(2);
   await expect(cleanDeck).toContainText("黑白");
   await expect(cleanDeck).toContainText("草稿");
-  await page.getByRole("button", { name: "全部剔除" }).click();
   await expect(cleanDeck.locator('[data-testid="deck-card"][aria-pressed="false"]')).toHaveCount(2);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("clean-done")).toBeVisible();

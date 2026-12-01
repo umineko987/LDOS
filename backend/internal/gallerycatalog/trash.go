@@ -2,6 +2,8 @@ package gallerycatalog
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"math"
 	"path"
 
@@ -61,6 +63,27 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 		next = rows[limit-1]["id"]
 		rows = rows[:limit]
 	}
+	type sourceMeta struct {
+		name string
+		path string
+	}
+	sources := map[string]sourceMeta{}
+	sourceFor := func(sourceID string) sourceMeta {
+		if meta, ok := sources[sourceID]; ok {
+			return meta
+		}
+		meta := sourceMeta{name: sourceID}
+		if src, err := s.db.QueryRow(ctx, "SELECT display_name,root_path FROM gallery_sources WHERE id=?", sourceID); err == nil && src != nil {
+			if name := str(src, "display_name"); name != "" {
+				meta.name = name
+			}
+			meta.path = str(src, "root_path")
+		}
+		sources[sourceID] = meta
+		return meta
+	}
+
+	const maxSampleNames = 5
 	out := []Row{}
 	for _, op := range rows {
 		_, items, e := s.operation(ctx, str(op, "id"))
@@ -69,7 +92,30 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 		}
 		var bytes int64
 		errors, txt := 0, 0
+		sampleNames := []string{}
+		sourceNames := []string{}
+		sourcePaths := []string{}
+		seenSourceNames := map[string]bool{}
+		seenSourcePaths := map[string]bool{}
 		for _, it := range items {
+			if len(sampleNames) < maxSampleNames && it.Origin != "" {
+				label := it.Origin
+				if it.ItemType == "directory" {
+					label += "/"
+				}
+				sampleNames = append(sampleNames, label)
+			}
+			if it.SourceID != "" {
+				meta := sourceFor(it.SourceID)
+				if meta.name != "" && !seenSourceNames[meta.name] {
+					seenSourceNames[meta.name] = true
+					sourceNames = append(sourceNames, meta.name)
+				}
+				if meta.path != "" && !seenSourcePaths[meta.path] {
+					seenSourcePaths[meta.path] = true
+					sourcePaths = append(sourcePaths, meta.path)
+				}
+			}
 			if it.HasTxt {
 				txt++
 			}
@@ -96,7 +142,17 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 		if at == 0 {
 			at = float64(num(op, "created_at"))
 		}
-		out = append(out, Row{"operation_id": op["id"], "created_at": int64(math.Round(at * 1000)), "item_count": len(items), "has_txt_count": txt, "item_error_count": errors, "disk_usage_bytes": bytes})
+		out = append(out, Row{
+			"operation_id":     op["id"],
+			"created_at":       int64(math.Round(at)),
+			"item_count":       len(items),
+			"has_txt_count":    txt,
+			"item_error_count": errors,
+			"disk_usage_bytes": bytes,
+			"sample_names":     sampleNames,
+			"source_names":     sourceNames,
+			"source_paths":     sourcePaths,
+		})
 	}
 	return Row{"operations": out, "next_cursor": next}, nil
 }
@@ -109,7 +165,19 @@ func (s *Service) PurgeAllTrash(ctx context.Context) (Row, error) {
 	for _, row := range rows {
 		result, e := s.Purge(ctx, str(row, "id"))
 		if e != nil {
-			return nil, e
+			// Earlier operations are already committed; preserve the failure of this
+			// operation and report the portion that was never attempted.
+			partial := &Error{Code: "gallery_operation_failed", Status: 500, Cause: e, Details: Row{}}
+			var cause *Error
+			if errors.As(e, &cause) {
+				partial.Code, partial.Status = cause.Code, cause.Status
+				maps.Copy(partial.Details, cause.Details)
+			}
+			partial.Details["purged_operations"] = operations
+			partial.Details["purged_items"] = count
+			partial.Details["failed_operation_id"] = row["id"]
+			partial.Details["unattempted_operations"] = len(rows) - operations - 1
+			return nil, partial
 		}
 		operations++
 		count += result.ItemCount

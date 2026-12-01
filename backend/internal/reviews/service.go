@@ -380,13 +380,20 @@ func (s *Service) runOnce(ctx context.Context) (bool, error) {
 		if e != nil {
 			msg = safeError(e)
 		}
-		var total *int
+		var current, total *int
 		if owned.Err() == nil {
 			if review, err := s.get(owned, i); err == nil {
 				total = optionalCount(int(number(review["total_image_count"])))
 			}
+			if e == nil {
+				if total != nil {
+					current = total
+				} else {
+					current = optionalCount(len(input.Images))
+				}
+			}
 		}
-		_, _ = s.deps.Jobs.Finish(jobID, activity.FinishOptions{Status: status, Message: &msg, Total: total})
+		_, _ = s.deps.Jobs.Finish(jobID, activity.FinishOptions{Status: status, Message: &msg, Current: current, Total: total})
 	}
 	return true, e
 }

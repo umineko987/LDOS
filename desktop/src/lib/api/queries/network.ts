@@ -14,6 +14,7 @@ import type {
   PolicyFields,
   PolicyViewSnapshot,
   ProxyAction,
+  VaultPixivManualStart,
   VaultStatuses,
 } from "#lib/domain/network.ts";
 
@@ -114,6 +115,25 @@ export const accounts = {
   async authorize(api: Api, site: Site, kind: "managed_browser" | "oauth"): Promise<void> {
     if (kind === "oauth") await data(api.client.POST("/api/v1/auth/pixiv/oauth/start", VAULT));
     else await data(api.client.POST("/api/v1/auth/{site}/login/start", siteParams(site)));
+  },
+  async completeLogin(api: Api, site: Site, sessionId: string): Promise<void> {
+    await data(
+      api.client.POST("/api/v1/auth/{site}/login/{session_id}/complete", {
+        params: { query: { view: "vault" }, path: { site, session_id: sessionId } },
+      }),
+    );
+  },
+  async importCookies(api: Api, site: Site, cookies: string): Promise<void> {
+    await data(api.client.PUT("/api/v1/auth/{site}/cookies", { ...siteParams(site), body: { cookies } }));
+  },
+  async importPixivToken(api: Api, refreshToken: string): Promise<void> {
+    await data(api.client.PUT("/api/v1/auth/pixiv/token", { ...VAULT, body: { refresh_token: refreshToken } }));
+  },
+  async startPixivManual(api: Api): Promise<VaultPixivManualStart> {
+    return data(api.client.POST("/api/v1/auth/pixiv/oauth/manual", VAULT));
+  },
+  async completePixivOAuth(api: Api, code: string): Promise<void> {
+    await data(api.client.POST("/api/v1/auth/pixiv/oauth/complete", { ...VAULT, body: { code } }));
   },
   async cancel(api: Api, site: Site, kind: "managed_browser" | "oauth", sessionId: string): Promise<void> {
     if (kind === "oauth") await data(api.client.DELETE("/api/v1/auth/pixiv/oauth/session", VAULT));

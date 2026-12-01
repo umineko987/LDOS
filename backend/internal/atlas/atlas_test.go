@@ -200,6 +200,31 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 		t.Fatal(stale)
 	}
 }
+func TestCaptionScopeProjectionChangesETagWithoutChangingAtlasInput(t *testing.T) {
+	s, ds := fixture(t)
+	ctx := context.Background()
+	_, e := s.Run(ctx, "d", RunRequest{})
+	must(t, e)
+	waitRun(t, s, "d")
+	before, etag, e := s.Payload(ctx, "d", "")
+	must(t, e)
+	for _, item := range before["items"].([]Record) {
+		if item["caption_writable"] != true {
+			t.Fatal(item)
+		}
+	}
+	_, e = ds.Decide(ctx, "d", "tag", []string{"b"}, "exclude", "manual")
+	must(t, e)
+	after, next, e := s.Payload(ctx, "d", etag)
+	must(t, e)
+	if after == nil || next == etag || after["current_digest"] != before["current_digest"] || after["stale"] != false {
+		t.Fatal(after, next)
+	}
+	if items := after["items"].([]Record); len(items) != 2 || items[0]["caption_writable"] != true || items[1]["caption_writable"] != false {
+		t.Fatal(items)
+	}
+}
+
 func TestFailedRunPreservesCurrentAndValidatesOutput(t *testing.T) {
 	s, _ := fixture(t)
 	_, e := s.Run(context.Background(), "d", RunRequest{})

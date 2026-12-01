@@ -126,16 +126,21 @@ func (s *Service) Update(ctx context.Context, id string, changes Record) (Record
 	return s.Get(ctx, id)
 }
 func (s *Service) Delete(ctx context.Context, id string) error {
-	e := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		r, e := tx.ExecContext(ctx, "DELETE FROM datasets WHERE id=?", id)
-		if e != nil {
-			return e
-		}
-		n, _ := r.RowsAffected()
-		if n == 0 {
-			return failure(404, "dataset_not_found", "数据集不存在")
-		}
-		return nil
+	e := s.deps.Store.WithDatasetDeletionLock(ctx, id, func() error {
+		return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+			r, e := tx.ExecContext(ctx, "DELETE FROM datasets WHERE id=?", id)
+			if e != nil {
+				return e
+			}
+			n, e := r.RowsAffected()
+			if e != nil {
+				return e
+			}
+			if n == 0 {
+				return failure(404, "dataset_not_found", "数据集不存在")
+			}
+			return nil
+		})
 	})
 	if e == nil {
 		s.PublishUpdated(id, "deleted")
@@ -312,7 +317,16 @@ func (s *Service) StageInput(ctx context.Context, id, stage string, liveOnly ...
 	return out, nil
 }
 func (s *Service) StageInputDigest(ctx context.Context, id, stage string) (string, error) {
-	m, e := s.StageInput(ctx, id, stage, false)
+	var m []Record
+	var e error
+	if stage == "export" {
+		if e = s.Require(ctx, id); e != nil {
+			return "", e
+		}
+		m, e = s.exportInput(ctx, id)
+	} else {
+		m, e = s.StageInput(ctx, id, stage, false)
+	}
 	if e != nil {
 		return "", e
 	}
@@ -349,7 +363,18 @@ func (s *Service) funnel(ctx context.Context, id string, members []Record) (Reco
 			}
 			next = append(next, m)
 		}
-		digest := InputDigest(stage, current)
+		digestRows := current
+		if stage == "export" {
+			// The export run fingerprints the live rows in the copy manifest,
+			// not rows excluded by the export stage itself.
+			digestRows = []Record{}
+			for _, m := range next {
+				if live(m) {
+					digestRows = append(digestRows, m)
+				}
+			}
+		}
+		digest := InputDigest(stage, digestRows)
 		var last any
 		status := "idle"
 		stale := false
@@ -529,6 +554,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 		return nil, failure(422, "invalid_dataset_decision", "未知决定")
 	}
 	updated := int64(0)
+	updatedIDs := []string{}
 	ids = unique(ids)
 	e = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		if allowDetached {
@@ -565,6 +591,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 					return e
 				}
 				updated++
+				updatedIDs = append(updatedIDs, a)
 			case "set_aside":
 				args := []any{id, a}
 				for _, v := range Stages[:idx+1] {
@@ -582,6 +609,7 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 					return e
 				}
 				updated++
+				updatedIDs = append(updatedIDs, a)
 			default:
 				_, e := tx.ExecContext(ctx, `INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(dataset_id,stage,asset_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,updated_at=excluded.updated_at`, id, stage, a, decision, reason, t, t)
 				if e != nil {
@@ -609,7 +637,11 @@ func (s *Service) decide(ctx context.Context, id, stage string, ids []string, de
 	if e != nil {
 		return nil, e
 	}
-	return Record{"updated": updated, "funnel": f}, nil
+	result := Record{"updated": updated, "funnel": f}
+	if decision == "set_aside" || decision == "put_back" {
+		result["updated_asset_ids"] = updatedIDs
+	}
+	return result, nil
 }
 
 type StageRunOptions struct {
@@ -639,12 +671,15 @@ func (s *Service) StartStageRun(ctx context.Context, id, stage string, opts ...S
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	digest, e := s.StageInputDigest(ctx, id, stage)
-	if e != nil {
-		return nil, e
-	}
-	if o.InputDigest != "" {
-		digest = o.InputDigest
+	digest := o.InputDigest
+	if stage != "export" || digest == "" {
+		current, e := s.StageInputDigest(ctx, id, stage)
+		if e != nil {
+			return nil, e
+		}
+		if digest == "" {
+			digest = current
+		}
 	}
 	if o.Stats == nil {
 		o.Stats = Record{}

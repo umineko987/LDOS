@@ -9,6 +9,7 @@
   import { toast } from "svelte-sonner";
 
   import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
@@ -29,7 +30,6 @@
     type DatasetRootCreate,
     type MemberFilter,
   } from "#lib/api/queries/datasets.ts";
-  import OnlineWorkbench from "#lib/components/collect/online-workbench.svelte";
   import LibraryPicker from "#lib/components/collect/library-picker.svelte";
   import PathDialog from "#lib/components/collect/path-dialog.svelte";
   import RootsBar from "#lib/components/collect/roots-bar.svelte";
@@ -66,7 +66,6 @@
 
   let pathOpen = $state(false);
   let libraryOpen = $state(false);
-  let workbenchOpen = $state(false);
   let removing = $state<DatasetRoot | null>(null);
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
@@ -171,11 +170,7 @@
   }
 
   function openWorkbench() {
-    workbenchOpen = true;
-  }
-
-  function viewCrawl(batchId: string) {
-    void goto(`#/jobs/crawls/${encodeURIComponent(batchId)}`);
+    void goto(resolve("/datasets/[id]/collect/online", { id }));
   }
 
   async function hash() {
@@ -315,7 +310,7 @@
   <Button variant="outline" {size} onclick={() => (libraryOpen = true)} data-testid="collect-add-library">
     <LibraryIcon />{m.collect_add_library()}
   </Button>
-  <Button variant="outline" {size} onclick={openWorkbench} data-testid="collect-add-crawl">
+  <Button variant="outline" {size} href={resolve("/datasets/[id]/collect/online", { id })} data-testid="collect-add-crawl">
     <GlobeIcon />{m.collect_add_crawl()}
   </Button>
 {/snippet}
@@ -328,7 +323,7 @@
       <div class="flex gap-2">{@render addButtons("default")}</div>
     </div>
   {:else}
-    <div class="flex items-start gap-3 border-b border-line px-7 py-2.5">
+    <div class="flex items-center gap-3 border-b border-line bg-bg1/25 px-7 py-2">
       <div class="min-w-0 flex-1">
         {#if roots.isError}
           <p class="text-xs text-danger" role="alert">{apiErrorMessage(roots.error)}</p>
@@ -339,7 +334,7 @@
       <div class="flex flex-none gap-1.5">{@render addButtons("sm")}</div>
     </div>
 
-    <div class="flex h-11 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
+    <div class="flex h-10 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
       <Segmented
         options={filters}
         value={filter}
@@ -352,7 +347,12 @@
         data-testid="collect-filter"
       />
       {#if selection.size > 0}
-        <span class="text-xs text-fg2" data-testid="collect-selection">{m.collect_selected({ count: selection.size })}</span>
+        <span
+          class="rounded-full border border-gold/30 bg-gold-12/70 px-2.5 py-0.5 text-2xs font-medium text-fg tabular-nums"
+          data-testid="collect-selection"
+        >
+          {m.collect_selected({ count: selection.size })}
+        </span>
         <Button variant="outline" size="sm" onclick={() => selectionExcluded(true)}>
           {m.collect_exclude()} <Kbd>X</Kbd>
         </Button>
@@ -466,7 +466,6 @@
 
 <PathDialog bind:open={pathOpen} onsubmit={(path) => addRoot({ path }, path)} />
 <LibraryPicker bind:open={libraryOpen} onsubmit={addRoot} />
-<OnlineWorkbench datasetId={id} bind:open={workbenchOpen} onjobs={viewCrawl} />
 
 <Dialog.Root
   open={removing !== null}

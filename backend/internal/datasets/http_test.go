@@ -80,7 +80,7 @@ func TestCrawlReconciliationRetriesCallbackFailures(t *testing.T) {
 	f := newFixture(t, map[string]string{"batch/a.png": "image"})
 	output := filepath.Join(f.root, "batch")
 	f.exec(`INSERT INTO crawl_batches(id,status,output_dir,concurrency,max_tasks,created_at,updated_at) VALUES('retry','succeeded',?,1,100,1,1)`, output)
-	f.s.deps.Catalog = CatalogCallbacks{Scan: func(context.Context, string) error { return errors.New("temporary catalog failure") }}
+	f.s.deps.Catalog = CatalogCallbacks{BatchScan: func(context.Context, string, float64) error { return errors.New("temporary catalog failure") }}
 	row, err := f.s.RegisterCrawl(f.ctx, f.dataset, "retry")
 	if err != nil || row["state"] != "pending" {
 		t.Fatal(row, err)
@@ -88,7 +88,7 @@ func TestCrawlReconciliationRetriesCallbackFailures(t *testing.T) {
 	if _, err = f.s.Reconcile(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	f.s.deps.Catalog = CatalogCallbacks{Scan: func(context.Context, string) error { return nil }}
+	f.s.deps.Catalog = CatalogCallbacks{BatchScan: func(context.Context, string, float64) error { return nil }}
 	if err = f.s.OnBatchFinished(f.ctx, "retry"); err != nil {
 		t.Fatal(err)
 	}

@@ -481,7 +481,7 @@ def run_analysis(args: Any, started_at: float, stack: ExitStack) -> int:
     selection = json.loads(args.input.read_text(encoding="utf-8")) if args.input else None
     inputs = None
     reference_handles = []
-    original_extensions = {}
+    original_paths = {}
     if selection is not None:
         inputs = {}
         roots = {}
@@ -518,7 +518,7 @@ def run_analysis(args: Any, started_at: float, stack: ExitStack) -> int:
                 path = Path(f"/proc/self/fd/{handle.fileno()}")
             key = normalized_path(path)
             held_images[key] = handle
-            original_extensions[key] = original_path.suffix.lower()
+            original_paths[key] = original_path
             if key in inputs:
                 raise ValueError("图库审核图片路径重复")
             inputs[key] = {"asset_id": image["asset_id"], "relative_path": image["source_id"] + "/" + image["relative_path"]}
@@ -622,10 +622,12 @@ def run_analysis(args: Any, started_at: float, stack: ExitStack) -> int:
             result = future.result()
             if result is not None:
                 if inputs is not None:
-                    result["ext"] = original_extensions[normalized_path(futures[future])]
+                    original_path = original_paths[normalized_path(futures[future])]
+                    result["ext"] = original_path.suffix.lower()
+                    result["logical_path"] = normalized_path(original_path)
                 image_infos.append(result)
 
-    image_infos.sort(key=lambda info: normalized_path(info["path"]))
+    image_infos.sort(key=lambda info: normalized_path(info.get("logical_path", info["path"])))
     preprocess_elapsed = time.perf_counter() - preprocess_started
     analysis_started = time.perf_counter()
     references = []

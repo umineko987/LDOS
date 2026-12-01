@@ -5,7 +5,7 @@
 // 并且只在有变化时才请求重画，没有每帧循环。
 
 import { FLAG_HIDDEN, type AtlasModel, type SpriteSheets } from "#lib/domain/atlas-model.ts";
-import type { Camera, LodMode } from "#lib/domain/atlas-view.ts";
+import { pixelsPerUnit, screenToWorld, type Camera, type LodMode, type Viewport } from "#lib/domain/atlas-view.ts";
 
 import { parseHexColor, type Rgb } from "../bench/sprites.ts";
 
@@ -93,6 +93,20 @@ export function spriteOrder(model: AtlasModel, flags: Uint8Array, indices: reado
   };
   kept.sort((a, b) => sheetOf(a) - sheetOf(b) || a - b);
   return Int32Array.from(kept);
+}
+
+/** 命中已绘制的方形图块（含占位图），从顶层往下找。 */
+export function hitSprite(scene: Pick<AtlasScene, "model" | "camera" | "sprites" | "spriteSize">, viewport: Viewport, x: number, y: number): number {
+  const { model, camera, sprites, spriteSize } = scene;
+  const [wx, wy] = screenToWorld(camera, viewport, x, y);
+  const half = spriteSize / (2 * pixelsPerUnit(camera, viewport));
+  for (let i = sprites.length - 1; i >= 0; i -= 1) {
+    const index = sprites[i]!;
+    if (Math.abs(wx - model.positions[index * 2]!) <= half && Math.abs(wy - model.positions[index * 2 + 1]!) <= half) {
+      return index;
+    }
+  }
+  return -1;
 }
 
 /** `sprites` 里用到的雪碧图编号，升序。 */

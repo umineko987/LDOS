@@ -8,16 +8,17 @@ import (
 	"strings"
 )
 
-// RegisterDatasetExport imports a committed copy, or scans its existing source.
-// It never writes gallery files; Scan preserves trash state for known assets.
-func (s *Service) RegisterDatasetExport(ctx context.Context, outputPath string, committed *os.File) error {
+// RegisterDatasetExport imports a committed copy, or scans its existing source,
+// and returns the IDs of the source and the exact output directory. It never
+// writes gallery files; Scan preserves trash state for known assets.
+func (s *Service) RegisterDatasetExport(ctx context.Context, outputPath string, committed *os.File) (string, string, error) {
 	expected, err := fileStat(committed)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	root, err := openExportRoot(outputPath, expected)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	outputPath = root.path
 	root.Close()
@@ -29,13 +30,13 @@ func (s *Service) RegisterDatasetExport(ctx context.Context, outputPath string, 
 	} else {
 		var conflict *Error
 		if !errors.As(err, &conflict) || conflict.Code != "source_conflict" {
-			return err
+			return "", "", err
 		}
 		switch str(conflict.Details, "relation") {
 		case "same", "descendant":
 			sourceID = str(conflict.Details, "conflicting_source_id")
 		default:
-			return err
+			return "", "", err
 		}
 	}
 
@@ -67,11 +68,11 @@ func (s *Service) RegisterDatasetExport(ctx context.Context, outputPath string, 
 	for {
 		_, scan, err := s.startScan(ctx, sourceID, validate)
 		if err != nil && errorCode(err) != "scan_in_progress" {
-			return &Error{Code: "gallery_scan_failed", Status: 409, Cause: err}
+			return "", "", &Error{Code: "gallery_scan_failed", Status: 409, Cause: err}
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", "", ctx.Err()
 		case <-scan.done:
 		}
 		if err != nil {
@@ -81,10 +82,18 @@ func (s *Service) RegisterDatasetExport(ctx context.Context, outputPath string, 
 		}
 		stats, _ := scan.row["stats"].(Row)
 		if str(scan.row, "state") != "succeeded" || truth(stats, "offline") {
-			return failure("gallery_scan_failed", 409)
+			return "", "", failure("gallery_scan_failed", 409)
 		}
-		return nil
+		break
 	}
+
+	directory, err := s.db.QueryRow(ctx, `SELECT d.id FROM gallery_directories d JOIN gallery_sources s ON s.id=d.source_id
+		WHERE d.source_id=? AND d.lifecycle_state='active'
+		AND (CASE WHEN d.relative_path='' THEN s.root_path ELSE rtrim(s.root_path,'/')||'/'||d.relative_path END)=?`, sourceID, outputPath)
+	if err != nil || directory == nil {
+		return "", "", &Error{Code: "gallery_scan_failed", Status: 409, Cause: err}
+	}
+	return sourceID, str(directory, "id"), nil
 }
 
 func openExportRoot(path string, expected fileIdentity) (*SafeRoot, error) {

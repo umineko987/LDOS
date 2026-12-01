@@ -156,8 +156,9 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 	}
 	b.datasets, err = datasets.New(ctx, datasets.Dependencies{Store: db, Settings: initial, Jobs: jobs, Events: events,
 		Catalog: datasetCatalog{b.gallery}, Images: datasetImages{b.gallery},
-		RegisterExport: func(ctx context.Context, path string, committed *os.File) error {
-			return datasetPeerError(b.gallery.RegisterDatasetExport(ctx, path, committed))
+		RegisterExport: func(ctx context.Context, path string, committed *os.File) (string, string, error) {
+			sourceID, directoryID, err := b.gallery.RegisterDatasetExport(ctx, path, committed)
+			return sourceID, directoryID, datasetPeerError(err)
 		},
 		Crawls: datasets.CrawlCallback(func(ctx context.Context, raw json.RawMessage, key string) (string, error) {
 			request, err := crawls.DecodeRequest(raw)
@@ -379,6 +380,10 @@ func (a datasetCatalog) StartScan(ctx context.Context, id string) error {
 		return nil
 	}
 	return datasetPeerError(e)
+}
+
+func (a datasetCatalog) StartBatchScan(ctx context.Context, id string, finished float64) error {
+	return datasetPeerError(a.catalog.StartBatchScan(ctx, id, finished))
 }
 
 type datasetImages struct{ catalog *gallerycatalog.Service }

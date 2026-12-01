@@ -23,6 +23,23 @@ func TestConfigurationRequired(t *testing.T) {
 	}
 }
 
+func TestPixivCallbackHelperShortCircuitsServer(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pixiv-callback")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	callbackFile := filepath.Join(dir, "callback")
+	t.Setenv("LDOS_PIXIV_CALLBACK_FILE", callbackFile)
+	want := "pixiv://account/login?code=test-code&state=test-state"
+	if err := run([]string{want}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(callbackFile)
+	if err != nil || strings.TrimSpace(string(got)) != want {
+		t.Fatalf("got %q, err %v", string(got), err)
+	}
+}
+
 func TestBackendProcessHelper(t *testing.T) {
 	if os.Getenv("LDOS_GO_TEST_HELPER") != "1" {
 		return

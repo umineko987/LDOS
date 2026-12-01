@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ldos/backend/internal/store"
 )
 
 func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
@@ -44,6 +46,22 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	const legacyURL = "https://x.com/example/status/42"
+	const legacyRange = "--range=1-3"
+	// A task persisted before the new admission check must still follow the old execution path.
+	db, err := store.Open(filepath.Join(runtimeDir, "backend.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, _, err := db.CreateTask(t.Context(), map[string]any{
+		"url": legacyURL, "site": "twitter", "proxy_mode": "direct", "max_attempts": 1,
+		"output_dir": filepath.Join(runtimeDir, "downloads", "legacy"), "extra_args": []string{legacyRange},
+	}, "legacy")
+	closeErr := db.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("seed legacy task: %v, %v", err, closeErr)
+	}
+	id := legacy["id"].(string)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -75,13 +93,16 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 	})
 	client := &http.Client{Timeout: time.Second}
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
-	request := func(method, route, input string) (int, map[string]any, error) {
+	request := func(method, route, input string, key ...string) (int, map[string]any, error) {
 		t.Helper()
 		req, err := http.NewRequest(method, base+route, strings.NewReader(input))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if len(key) != 0 {
+			req.Header.Set("Idempotency-Key", key[0])
+		}
 		res, err := client.Do(req)
 		if err != nil {
 			return 0, nil, err
@@ -111,11 +132,18 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 	if status, body, err := request("POST", "/api/v1/tasks", `{"url":"https://www.deviantart.com/fixture/art/101"}`); err != nil || status != http.StatusUnprocessableEntity {
 		t.Fatalf("unsupported site should be rejected on admission: HTTP %d, %+v, %v", status, body, err)
 	}
-	status, task, err := request("POST", "/api/v1/tasks", `{"url":"https://x.com/example/status/42", "extra_args":["--unsupported-native-option=1"]}`)
-	if err != nil || status != http.StatusAccepted || task["site"] != "twitter" || task["subcategory"] != "tweet" {
-		t.Fatalf("create native task: HTTP %d, %+v, %v", status, task, err)
+	for _, args := range []string{`["--range=1-3"]`, `["--image-range","1,3"]`, `["--post-filter","True"]`, `["--unsupported-native-option=1"]`} {
+		payload := `{"url":"` + legacyURL + `", "extra_args":` + args + `}`
+		if status, row, err := request("POST", "/api/v1/tasks", payload); err != nil || status != http.StatusUnprocessableEntity || row["error"] == nil {
+			t.Fatalf("unsupported args %s admitted: HTTP %d, %+v, %v", args, status, row, err)
+		}
 	}
-	id := task["id"].(string)
+	if status, row, err := request("POST", "/api/v1/tasks", `{"url":"`+legacyURL+`", "extra_args":["`+legacyRange+`"]}`, "legacy"); err != nil || status != http.StatusOK || row["id"] != id {
+		t.Fatalf("legacy idempotency replay: HTTP %d, %+v, %v", status, row, err)
+	}
+	if status, row, err := request("GET", "/api/v1/tasks", ""); err != nil || status != http.StatusOK || len(row["items"].([]any)) != 1 {
+		t.Fatalf("rejected requests must not add tasks: HTTP %d, %+v, %v", status, row, err)
+	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		status, row, err := request("GET", "/api/v1/tasks/"+id, "")
@@ -132,6 +160,9 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 			t.Fatalf("native attempt did not finish: %+v", row)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if status, row, err := request("POST", "/api/v1/tasks", `{"url":"`+legacyURL+`", "proxy_mode":"required", "extra_args":["--range=2", "--post-filter", "tweet_id == 42 and not (retweet_id or quote_id)"]}`); err != nil || status != http.StatusAccepted || row["subcategory"] != "tweet" {
+		t.Fatalf("supported native options: HTTP %d, %+v, %v", status, row, err)
 	}
 	input.Close()
 	select {

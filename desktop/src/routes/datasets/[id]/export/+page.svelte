@@ -2,15 +2,18 @@
   import FolderSearchIcon from "@lucide/svelte/icons/folder-search";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
   import {
     cancelExport,
     datasetExportsQuery,
+    exportPreflightQuery,
     isActiveExport,
     previewExport,
     resumeExport,
@@ -24,11 +27,14 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
+  import PreflightRadar from "#lib/components/export/preflight-radar.svelte";
   import Segmented from "#lib/components/segmented.svelte";
+  import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import {
+    appendTagList,
     EXPORT_REPEATS_MAX,
     EXPORT_REPEATS_MIN,
     exportFormDefaults,
@@ -38,6 +44,7 @@
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
+  import { buildPreflightReport } from "#lib/domain/preflight.ts";
   import { storedBlacklist } from "#lib/domain/studio.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
@@ -53,15 +60,27 @@
   const jobs = useJobs();
   const dataset = useDataset();
   const id = $derived(dataset.id);
+  // A -> B -> A is a new visit even if the first A request is still pending.
+  const scope = $derived({ id });
+  let owner = $state.raw<typeof scope | null>(null);
+  let mounted = true;
+  onDestroy(() => (mounted = false));
+  const isCurrent = (visit: typeof scope) => mounted && visit === scope;
 
   type Form = { -readonly [K in keyof ExportForm]: ExportForm[K] };
 
   const history = createQuery(() => datasetExportsQuery(api, id));
-  useExportEvents(() => id);
+  const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const preflightMembers = createQuery(() => exportPreflightQuery(api, id));
+  let inputRevision = $state(0);
+  useExportEvents(() => id, (captionsOnly) => {
+    if (!captionsOnly || form.captions) inputRevision += 1;
+  });
+  useCaptionEvents(() => id);
 
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
-  // 黑名单默认跟着标签工作室（数据集 config）走，用户在这里改过以后就不再跟。
+  // 黑名单默认同步打标阶段「标签工作室」（dataset.config.tag_blacklist），用户在这里改过以后仅作用于本次导出。
   const studioBlacklist = $derived(storedBlacklist(dataset.detail?.config));
   let blacklistEdited = $state(false);
   let plan = $state.raw<ExportPlan | null>(null);
@@ -72,10 +91,25 @@
   let acting = $state(false);
   let currentId = $state<string | null>(null);
 
-  // 选项默认沿用上一次导出；历史读回来（或读失败）之后只初始化一次。
   $effect(() => {
-    if (initialized || history.isPending || dataset.loading) return;
-    const last = history.data?.[0]?.options ?? null;
+    owner = scope;
+    form = exportFormDefaults("");
+    initialized = false;
+    blacklistEdited = false;
+    plan = null;
+    planKey = null;
+    planError = null;
+    planning = false;
+    starting = false;
+    acting = false;
+    currentId = null;
+  });
+
+  // 选项默认沿用本数据集的上一次导出；只初始化一次。
+  $effect(() => {
+    if (owner !== scope || initialized || history.isPending || dataset.loading) return;
+    if (dataset.detail && dataset.detail.dataset_id !== id) return;
+    const last = history.data?.find((record) => record.dataset_id === id)?.options ?? null;
     untrack(() => {
       form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist) };
       initialized = true;
@@ -89,11 +123,15 @@
   });
 
   const request = $derived(exportRequest(form));
-  const requestKey = $derived(JSON.stringify(request));
   const issue = $derived(exportFormIssue(form));
-  const fresh = $derived(plan !== null && planKey === requestKey);
   const hint = $derived(folderHint(form, dataset.name));
-  const records = $derived(history.data ?? []);
+  const exportStage = $derived(dataset.funnel.find(({ stage }) => stage === "export"));
+  const previewKey = $derived(JSON.stringify([
+    request, inputRevision, exportStage?.input_digest, exportStage?.output, preflightMembers.data?.total,
+    form.captions ? captions.data?.etag : null, hint,
+  ]));
+  const fresh = $derived(plan !== null && planKey === previewKey);
+  const records = $derived((history.data ?? []).filter((record) => record.dataset_id === id));
   const current = $derived(
     records.find((record) => record.export_id === currentId) ?? records.find((record) => isActiveExport(record.status)) ?? null,
   );
@@ -101,10 +139,25 @@
   const pinned = $derived(current ?? resumable);
   const past = $derived(records.filter((record) => record.export_id !== pinned?.export_id));
   const exporting = $derived(records.some((record) => isActiveExport(record.status)));
-  const canPreview = $derived(initialized && issue === null && !planning && !starting);
+  const canPreview = $derived(owner === scope && initialized && issue === null && !planning && !starting);
   const canStart = $derived(
     canPreview && !acting && !exporting &&
       (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
+  );
+  const preflightReport = $derived(
+    preflightMembers.data && dataset.kind
+      ? buildPreflightReport({
+          kind: dataset.kind,
+          members: preflightMembers.data.items,
+          totalSurviving: preflightMembers.data.total,
+          sampledCap: preflightMembers.data.capped,
+          captions: captions.data?.list.items ?? null,
+          triggerWord: form.trigger,
+          pinTrigger: form.pinTrigger,
+          blacklist: form.blacklist,
+          currentRepeats: form.repeats,
+        })
+      : null,
   );
 
   const ISSUES: Record<ExportFormIssue, () => string> = {
@@ -116,64 +169,73 @@
 
   // 宿主的失败都报成 PlatformCapabilityError（取消选择是 null，不算失败）。
   async function pickTarget() {
+    const visit = scope;
     try {
       const path = await platform.selectDirectory("export_target");
-      if (path) form.target = path;
+      if (path && isCurrent(visit)) form.target = path;
     } catch {
-      toast.error(m.export_target_pick_failed());
+      if (isCurrent(visit)) toast.error(m.export_target_pick_failed());
     }
   }
 
   async function preview() {
     if (!canPreview) return;
+    const visit = scope;
     planning = true;
     planError = null;
-    const key = requestKey;
+    const key = previewKey;
     try {
-      plan = await previewExport(api, id, request);
+      const result = await previewExport(api, visit.id, request);
+      if (!isCurrent(visit)) return;
+      plan = result;
       planKey = key;
     } catch (error) {
+      if (!isCurrent(visit)) return;
       planError = apiErrorMessage(error);
       plan = null;
       planKey = null;
     } finally {
-      planning = false;
+      if (isCurrent(visit)) planning = false;
     }
   }
 
   async function start() {
     if (!canStart) return;
+    const visit = scope;
     starting = true;
     planError = null;
     try {
-      const record = await startExport(api, id, request);
+      const record = await startExport(api, visit.id, request);
       // 页面自己给反馈：成功时不再弹通用的任务完成提示。
       jobs.silence(record.job_id);
       upsertExport(client, record);
+      if (!isCurrent(visit)) return;
       currentId = record.export_id;
       plan = null;
       planKey = null;
       toast(m.export_started());
     } catch (error) {
+      if (!isCurrent(visit)) return;
       toast.error(m.export_start_failed({ reason: apiErrorMessage(error) }));
       // 导出开始时已重算；之前的预览不再代表当前状态。
       planKey = null;
     } finally {
-      starting = false;
+      if (isCurrent(visit)) starting = false;
     }
   }
 
   async function act(action: () => Promise<DatasetExport>, failure: (reason: string) => string) {
-    if (acting) return;
+    if (owner !== scope || acting) return;
+    const visit = scope;
     acting = true;
     try {
       const record = await action();
       upsertExport(client, record);
-      return record;
+      return isCurrent(visit) ? record : undefined;
     } catch (error) {
-      toast.error(failure(apiErrorMessage(error)));
+      if (isCurrent(visit)) toast.error(failure(apiErrorMessage(error)));
     } finally {
-      acting = false;
+      if (isCurrent(visit)) acting = false;
     }
   }
 
@@ -191,11 +253,18 @@
   }
 
   async function reveal(record: DatasetExport) {
+    const visit = scope;
     try {
       await platform.revealInFileManager(record.output_path);
     } catch {
-      toast.error(m.export_reveal_failed());
+      if (isCurrent(visit)) toast.error(m.export_reveal_failed());
     }
+  }
+
+  function reviewHrefFor(record: DatasetExport): string | null {
+    const location = record.gallery_location;
+    if (record.status !== "succeeded" || !location?.source_id || !location.directory_id) return null;
+    return `#${galleryStudioPath(location.source_id, location.directory_id)}`;
   }
 
   const layouts = [
@@ -286,21 +355,25 @@
     {#if form.captions}
       {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_pin_trigger(), "export-pin-trigger")}
       {@render check(form.underscores, (value) => (form.underscores = value), m.export_underscores(), "export-underscores")}
-      <Input
-        bind:value={form.blacklist}
-        oninput={() => (blacklistEdited = true)}
-        class="h-8 text-xs"
-        placeholder={m.export_blacklist_placeholder()}
-        aria-label={m.export_blacklist()}
-        data-testid="export-blacklist"
-      />
+      <label class="flex flex-col gap-1 pt-1 text-xs text-fg2">
+        {m.export_blacklist()}
+        <Input
+          bind:value={form.blacklist}
+          oninput={() => (blacklistEdited = true)}
+          class="h-8 text-xs text-fg"
+          placeholder={m.export_blacklist_placeholder()}
+          data-testid="export-blacklist"
+        />
+        <span class="text-2xs text-fg3" data-testid="export-blacklist-hint">{m.export_blacklist_sync_hint()}</span>
+      </label>
     {/if}
   </div>
 {/snippet}
 
+{#if owner === scope}
 <div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] overflow-hidden" data-testid="export">
   <form
-    class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line px-7 py-5"
+    class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
     onsubmit={(event) => {
       event.preventDefault();
       void preview();
@@ -315,7 +388,9 @@
     {/if}
     {@render field(m.export_folder(), folderControl, hint ? m.export_folder_hint({ name: hint }) : undefined)}
     {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
-    {@render field(m.export_captions_section(), captionControl)}
+    <div class="border-t border-line/80 pt-4">
+      {@render field(m.export_captions_section(), captionControl)}
+    </div>
 
     <!-- 还没填目录只是提示；其余是填错了。 -->
     {#if issue}
@@ -323,7 +398,7 @@
     {/if}
     {#if planError}<p class="text-xs text-danger" role="alert" data-testid="export-plan-error">{planError}</p>{/if}
 
-    <div class="flex items-center gap-2">
+    <div class="mt-1 flex items-center gap-2 border-t border-line/80 pt-4">
       <Button type="submit" variant="outline" disabled={!canPreview} data-testid="export-preview">
         {#if planning}<LoaderCircleIcon class="animate-spin" />{/if}{m.export_preview()}
       </Button>
@@ -334,6 +409,18 @@
   </form>
 
   <div class="flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
+    <PreflightRadar
+      report={preflightReport}
+      loading={preflightMembers.isPending || dataset.loading}
+      captionsUnavailable={captions.isError}
+      layout={form.layout}
+      onapplyRepeats={(repeats) => (form.repeats = repeats)}
+      onaddBlacklist={(tags) => {
+        form.blacklist = appendTagList(form.blacklist, tags);
+        blacklistEdited = true;
+      }}
+    />
+
     <!-- 这一页开始的导出、进行中的导出，或者可以续传的中断导出（后端重启过）。 -->
     {#if pinned}
       <ExportRecord
@@ -341,6 +428,7 @@
         job={isActiveExport(pinned.status) ? jobs.get(pinned.job_id) : null}
         prominent
         canReveal={platform.capabilities.revealInFileManager}
+        reviewHref={reviewHrefFor(pinned)}
         busy={acting}
         oncancel={cancel}
         onresume={resume}
@@ -351,33 +439,43 @@
     {#if plan}
       <ExportPlanView {plan} stale={!fresh} />
     {:else if !pinned}
-      <p class="text-xs leading-5 text-fg3" data-testid="export-plan-empty">{m.export_plan_hint()}</p>
+      <div class="flex max-w-[540px] flex-col gap-1.5 rounded-lg border border-dashed border-line2 bg-bg1/50 px-5 py-4" data-testid="export-plan-empty">
+        <h2 class="text-sm font-semibold text-fg">{m.export_preview_guide_title()}</h2>
+        <p class="text-xs leading-5 text-fg2">{m.export_plan_hint()}</p>
+        <p class="text-xs leading-5 text-fg3">{m.export_preview_guide_body()}</p>
+      </div>
     {/if}
 
-    <section class="flex flex-col" data-testid="export-history">
-      <h2 class="mb-1 text-xs font-medium text-fg2">{m.export_history()}</h2>
-      {#if history.isPending}
-        <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
-      {:else if history.isError}
-        <p class="flex items-center gap-3 text-xs text-danger" role="alert">
-          {apiErrorMessage(history.error)}
-          <Button variant="ghost" size="xs" onclick={() => history.refetch()}>{m.common_retry()}</Button>
-        </p>
-      {:else if past.length === 0}
-        <span class="text-xs text-fg3">{m.export_history_empty()}</span>
-      {:else}
-        {#each past as record (record.export_id)}
-          <ExportRecord
-            {record}
-            job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
-            canReveal={platform.capabilities.revealInFileManager}
-            busy={acting}
-            oncancel={cancel}
-            onresume={resume}
-            onreveal={reveal}
-          />
-        {/each}
-      {/if}
-    </section>
+    {#if history.isPending || history.isError || past.length > 0 || !pinned}
+      <section class="flex flex-col gap-2" data-testid="export-history">
+        <h2 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.export_history()}</h2>
+        {#if history.isPending}
+          <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
+        {:else if history.isError}
+          <p class="flex items-center gap-3 text-xs text-danger" role="alert">
+            {apiErrorMessage(history.error)}
+            <Button variant="ghost" size="xs" onclick={() => history.refetch()}>{m.common_retry()}</Button>
+          </p>
+        {:else if past.length === 0}
+          <span class="text-xs text-fg3">{m.export_history_empty()}</span>
+        {:else}
+          <div class="overflow-hidden rounded-lg border border-line bg-bg1/60 px-4">
+            {#each past as record (record.export_id)}
+              <ExportRecord
+                {record}
+                job={isActiveExport(record.status) ? jobs.get(record.job_id) : null}
+                canReveal={platform.capabilities.revealInFileManager}
+                reviewHref={reviewHrefFor(record)}
+                busy={acting}
+                oncancel={cancel}
+                onresume={resume}
+                onreveal={reveal}
+              />
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
   </div>
 </div>
+{/if}

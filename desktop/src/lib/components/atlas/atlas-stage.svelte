@@ -31,6 +31,7 @@
   import {
     CLUSTER_PALETTE,
     clusterColorIndex,
+    hitSprite,
     neededSheets,
     readSceneColors,
     rgbCss,
@@ -72,6 +73,7 @@
   let sheets: SheetCache | null = null;
   let sheetsKey = "";
   let raf = 0;
+  let drawnSprites: { scene: AtlasScene; viewport: Viewport } | null = null;
 
   let camera = $state.raw<Camera>(HOME_CAMERA);
   let viewport = $state.raw<Viewport>({ width: 0, height: 0 });
@@ -150,7 +152,7 @@
       }
     }
     mode = next;
-    host.draw({
+    const scene: AtlasScene = {
       model,
       flags,
       camera,
@@ -161,7 +163,9 @@
       sheetsVersion: cache?.version ?? 0,
       palette: CLUSTER_PALETTE,
       colors,
-    });
+    };
+    host.draw(scene);
+    drawnSprites = next === "sprites" ? { scene, viewport } : null;
     frames += 1;
   }
 
@@ -179,9 +183,11 @@
   }
 
   function hit(x: number, y: number): number {
+    if (drawnSprites) {
+      return drawnSprites.scene.model === model ? hitSprite(drawnSprites.scene, drawnSprites.viewport, x, y) : -1;
+    }
     const [wx, wy] = screenToWorld(camera, viewport, x, y);
-    const reach = mode === "sprites" ? spriteSize(camera.k) / 2 : POINT_RADIUS + HOVER_SLOP;
-    return tree.nearest(wx, wy, reach / pixelsPerUnit(camera, viewport), shown);
+    return tree.nearest(wx, wy, (POINT_RADIUS + HOVER_SLOP) / pixelsPerUnit(camera, viewport), shown);
   }
 
   function selectMode(event: PointerEvent): SelectMode {

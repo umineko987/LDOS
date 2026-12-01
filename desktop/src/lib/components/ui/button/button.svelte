@@ -4,16 +4,21 @@
 	import type { HTMLAnchorAttributes, HTMLButtonAttributes } from "svelte/elements";
 
 	export const buttonVariants = tv({
-		base: "group/button inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent text-sm font-medium whitespace-nowrap transition-colors select-none disabled:pointer-events-none disabled:opacity-45 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+		base: "group/button inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-(--t-color) ease-ldos select-none active:scale-[0.985] disabled:pointer-events-none disabled:opacity-45 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
 		variants: {
 			variant: {
-				default: "border-line2 bg-bg2 text-fg hover:border-line3 aria-expanded:border-line3",
-				primary: "border-gold bg-gold font-semibold text-gold-ink hover:border-gold-hover hover:bg-gold-hover",
-				outline: "border-line2 bg-transparent text-fg hover:border-line3 aria-expanded:border-line3",
-				secondary: "border-line bg-bg3 text-fg hover:border-line2 aria-expanded:border-line2",
+				default:
+					"border-line2 bg-bg2 text-fg shadow-[inset_0_1px_0_rgb(255_255_255/0.05)] hover:border-line3 hover:bg-bg3 aria-expanded:border-line3 aria-expanded:bg-bg3",
+				primary:
+					"border-gold bg-gold font-semibold text-gold-ink shadow-[inset_0_1px_0_rgb(255_255_255/0.28)] hover:border-gold-hover hover:bg-gold-hover",
+				outline:
+					"border-line2 bg-transparent text-fg hover:border-line3 hover:bg-bg2/60 aria-expanded:border-line3 aria-expanded:bg-bg2/60",
+				secondary:
+					"border-line bg-bg3 text-fg hover:border-line2 hover:bg-bg4 aria-expanded:border-line2",
 				ghost: "bg-transparent text-fg2 hover:bg-bg2 hover:text-fg aria-expanded:bg-bg2 aria-expanded:text-fg",
-				destructive: "border-line2 bg-bg2 text-danger hover:border-line3",
-				link: "h-auto! px-0! text-fg underline-offset-4 hover:underline",
+				destructive:
+					"border-danger/30 bg-danger-12/60 text-danger hover:border-danger/55 hover:bg-danger-12",
+				link: "h-auto! px-0! text-fg underline-offset-4 hover:underline active:scale-100",
 			},
 			size: {
 				default: "h-control px-[11px]",

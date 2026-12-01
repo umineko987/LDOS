@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createQuery } from "@tanstack/svelte-query";
 
-  import { goto } from "$app/navigation";
+  import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { useApi } from "#lib/api/context.ts";
   import { isApiError } from "#lib/api/errors.ts";
@@ -16,6 +16,7 @@
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
   import { STAGES, stageOf, type Stage } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import { writeDatasetStage } from "#lib/prefs/dataset-stage.ts";
 
   // 数据集外框：标题栏（名称 · 类型 · 触发词）+ 阶段轨道。每个阶段页只渲染自己的内容，放在下面的 children 里，
   // 通过 useDataset()（#lib/components/dataset/context.ts）拿数据集、触发词和各段计数。
@@ -30,6 +31,10 @@
 
   const stages = $derived(railStages(detail.data?.funnel));
   const notFound = $derived(isApiError(detail.error) && detail.error.status === 404);
+
+  $effect(() => {
+    if (id && current) writeDatasetStage(id, current);
+  });
 
   const dataset: DatasetContext = {
     get id() {
@@ -63,13 +68,21 @@
   };
   setDataset(dataset);
 
-  // 连按 [ / ] 时从上一次要去的段算起，不等路由切换完。
-  let pending: { from: Stage | null; to: Stage } | null = null;
-  function step(delta: 1 | -1) {
-    const from = pending && pending.from === current ? pending.to : current;
+  // 连按 [ / ] 只在同一轮未完成的导航中累积；提交下一页后以可见路由为准。
+  let pending: { from: typeof page.url; to: Stage } | null = null;
+  afterNavigate(() => (pending = null));
+
+  async function step(delta: 1 | -1) {
+    if (notFound) return;
+    const from = pending?.from === page.url ? pending.to : current;
     const to = adjacentStage(STAGES, from, delta);
-    pending = { from: current, to };
-    void goto(`#/datasets/${encodeURIComponent(id)}/${to}`);
+    const intent = { from: page.url, to };
+    pending = intent;
+    try {
+      await goto(`#/datasets/${encodeURIComponent(id)}/${to}`);
+    } finally {
+      if (pending === intent) pending = null;
+    }
   }
 
   const group = m.keys_group_dataset;
@@ -79,21 +92,23 @@
       keys: "[",
       label: m.dataset_key_prev_stage,
       group,
-      run: () => step(-1),
+      run: () => void step(-1),
     },
     {
       id: "dataset.stage.next",
       keys: "]",
       label: m.dataset_key_next_stage,
       group,
-      run: () => step(1),
+      run: () => void step(1),
     },
   ]);
 </script>
 
-<DatasetHeader {dataset} showExport={current !== "export"}>
-  <StageRail {id} {current} {stages} />
-</DatasetHeader>
+{#if !notFound}
+  <DatasetHeader {dataset} showExport={current !== "export"}>
+    <StageRail {id} {current} {stages} />
+  </DatasetHeader>
+{/if}
 
 <div class="flex min-h-0 flex-1 flex-col">
   {#if notFound}

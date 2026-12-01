@@ -315,6 +315,41 @@ func TestCookiesAndTwitterLoginReady(t *testing.T) {
 	}
 }
 
+func TestChromiumEHExportMatchesLimitedSiteRule(t *testing.T) {
+	b, _ := fakeCDP(t, func(ws *websocket.Conn) {
+		defer ws.Close()
+		var request cdpMessage
+		if websocket.JSON.Receive(ws, &request) != nil {
+			return
+		}
+		cookies := []Cookie{
+			{Domain: "forums.e-hentai.org", Name: "ipb_member_id", Value: "fixture-id", Secure: true},
+			{Domain: "forums.e-hentai.org", Name: "ipb_pass_hash", Value: "fixture-hash"},
+			{Domain: "forums.e-hentai.org", Name: "preferences", Value: "fixture-pref"},
+			{Domain: ".exhentai.org", Name: "ipb_pass_hash", Value: "expired-fixture", Expires: 1},
+			{Domain: ".exhentai.org", Name: "igneous", Value: "fixture-ex-only"},
+			{Domain: "e-hentai.org.example", Name: "ipb_member_id", Value: "unrelated-fixture"},
+		}
+		_ = websocket.JSON.Send(ws, map[string]any{"id": request.ID, "result": map[string]any{"cookies": cookies}})
+	})
+	cookies, err := b.Cookies(context.Background(), "exhentai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cookies) != 6 {
+		t.Fatalf("unexpected synthetic export: %#v", cookies)
+	}
+	got := make(map[string]Cookie)
+	for _, cookie := range cookies {
+		if cookie.Domain == ".exhentai.org" {
+			got[cookie.Name] = cookie
+		}
+	}
+	if len(got) != 3 || got["ipb_member_id"].Value != "fixture-id" || !got["ipb_member_id"].Secure || got["ipb_member_id"].Path != "/" || got["ipb_pass_hash"].Value != "fixture-hash" || got["igneous"].Value != "fixture-ex-only" {
+		t.Fatalf("unexpected synthetic restricted-domain export: %#v", got)
+	}
+}
+
 func TestPixivCallbackValidation(t *testing.T) {
 	base := "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback"
 	if !pixivCallback(base + "?code=one&state=two") {

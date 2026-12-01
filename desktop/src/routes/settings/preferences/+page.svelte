@@ -39,10 +39,10 @@
 
 <PageHeader title={m.nav_settings_preferences()} subtitle={m.prefs_subtitle()} />
 
-<div class="flex max-w-[860px] flex-col px-7 py-5" data-testid="preferences">
-  <dl class="grid grid-cols-[180px_minmax(0,1fr)] gap-x-4 border-t border-line">
-    <dt class="flex min-h-row items-center border-b border-line py-2.5 text-sm text-fg2">{m.prefs_language()}</dt>
-    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-2.5">
+<div class="flex max-w-[900px] flex-col px-7 py-5" data-testid="preferences">
+  <dl class="grid grid-cols-[188px_minmax(0,1fr)] gap-x-5 overflow-hidden rounded-lg border border-line bg-bg1/70 px-5">
+    <dt class="flex min-h-row items-center border-b border-line py-3 text-sm font-medium text-fg2">{m.prefs_language()}</dt>
+    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-3">
       <Segmented
         size="sm"
         label={m.prefs_language()}
@@ -54,8 +54,8 @@
       />
     </dd>
 
-    <dt class="flex min-h-row items-center border-b border-line py-2.5 text-sm text-fg2">{m.prefs_motion()}</dt>
-    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-2.5">
+    <dt class="flex min-h-row items-center border-b border-line py-3 text-sm font-medium text-fg2">{m.prefs_motion()}</dt>
+    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-3">
       <Segmented
         size="sm"
         label={m.prefs_motion()}
@@ -68,8 +68,8 @@
       <p class="text-2xs text-fg3" data-testid="prefs-motion-hint">{motionHint}</p>
     </dd>
 
-    <dt class="flex min-h-row items-center border-b border-line py-2.5 text-sm text-fg2">{m.prefs_density()}</dt>
-    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-2.5">
+    <dt class="flex min-h-row items-center border-b border-line py-3 text-sm font-medium text-fg2">{m.prefs_density()}</dt>
+    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-3">
       <Segmented
         size="sm"
         label={m.prefs_density()}
@@ -81,8 +81,8 @@
       />
     </dd>
 
-    <dt class="flex min-h-row items-center border-b border-line py-2.5 text-sm text-fg2">{m.prefs_renderer()}</dt>
-    <dd class="flex min-h-row flex-col justify-center gap-1 border-b border-line py-2.5">
+    <dt class="flex min-h-row items-center py-3 text-sm font-medium text-fg2">{m.prefs_renderer()}</dt>
+    <dd class="flex min-h-row flex-col justify-center gap-1 py-3">
       <Segmented
         size="sm"
         label={m.prefs_renderer()}

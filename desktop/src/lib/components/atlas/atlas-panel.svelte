@@ -146,11 +146,11 @@
 
   {#each over as cluster (cluster.id)}
     <section
-      class="flex flex-col items-start gap-2 rounded-lg border border-line bg-bg2 p-3 text-xs leading-5 text-fg2"
+      class="flex flex-col items-start gap-2 rounded-lg border border-warn/35 bg-warn-12/45 p-3 text-xs leading-5 text-fg2"
       data-testid="atlas-hint-cluster"
       data-cluster={cluster.id}
     >
-      <p>{m.atlas_hint_over({ cluster: clusterLabel(cluster.id), share: percent(cluster.liveShare) })}</p>
+      <p class="text-fg">{m.atlas_hint_over({ cluster: clusterLabel(cluster.id), share: percent(cluster.liveShare) })}</p>
       <Button variant="outline" size="sm" onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}>
         {m.atlas_hint_select()}
       </Button>
@@ -159,8 +159,8 @@
 
   {#if outliers.length}
     <section class="flex flex-col gap-2" data-testid="atlas-outliers" data-count={model.outliers.length}>
-      <h3 class="text-xs font-medium text-fg2">{m.atlas_outliers({ count: model.outliers.length })}</h3>
-      <div class="flex flex-wrap gap-1">
+      <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_outliers({ count: model.outliers.length })}</h3>
+      <div class="flex flex-wrap gap-1.5">
         {#each outliers as index (index)}
           <button
             type="button"
@@ -177,25 +177,32 @@
   {/if}
 
   {#if clusters.length}
-    <section class="flex flex-col" data-testid="atlas-clusters">
+    <section class="flex flex-col gap-0.5" data-testid="atlas-clusters">
       <div class="flex items-baseline gap-2 pb-1">
-        <h3 class="text-xs font-medium text-fg2">{m.atlas_clusters()}</h3>
+        <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_clusters()}</h3>
         <span class="grow"></span>
         <span class="text-2xs text-fg3">{m.atlas_share_threshold({ share: percent(model.shareThreshold) })}</span>
       </div>
       {#each clusters as cluster (cluster.id)}
         <button
           type="button"
-          class="grid h-7 grid-cols-[10px_minmax(0,1fr)_auto_36px] items-center gap-2 rounded-sm px-1.5 text-left text-xs text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
+          class="relative grid h-7 grid-cols-[10px_minmax(0,1fr)_auto_36px] items-center gap-2 overflow-hidden rounded-sm px-2 text-left text-xs text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
           onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}
           data-testid="atlas-cluster"
           data-cluster={cluster.id}
           data-over={cluster.overRepresented || undefined}
         >
-          <span class="size-2.5 rounded-full" style:background={swatch(cluster.id)}></span>
-          <span class="truncate">{clusterLabel(cluster.id)}</span>
-          <span class="text-fg3 tabular-nums">{cluster.liveSize}</span>
-          <span class="text-right tabular-nums {cluster.overRepresented ? 'text-warn' : 'text-fg3'}">{percent(cluster.liveShare)}%</span>
+          <span
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-sm {cluster.overRepresented ? 'bg-warn-12/60' : 'bg-bg2/80'}"
+            style:transform="scaleX({Math.min(1, cluster.liveShare)})"
+          ></span>
+          <span class="relative size-2.5 rounded-full" style:background={swatch(cluster.id)}></span>
+          <span class="relative truncate">{clusterLabel(cluster.id)}</span>
+          <span class="relative font-mono text-2xs text-fg3 tabular-nums">{cluster.liveSize}</span>
+          <span class="relative text-right font-mono text-2xs tabular-nums {cluster.overRepresented ? 'font-medium text-warn' : 'text-fg3'}">
+            {percent(cluster.liveShare)}%
+          </span>
         </button>
       {/each}
     </section>

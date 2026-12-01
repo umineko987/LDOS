@@ -31,13 +31,13 @@ get along, so we shut typescript up by casting `value` to `never`.
 			data-slot="slider-track"
 			data-orientation={orientation}
 			class={cn(
-				"relative grow overflow-hidden rounded-full bg-line2 data-horizontal:h-0.5 data-horizontal:w-full data-vertical:h-full data-vertical:w-0.5"
+				"relative grow overflow-hidden rounded-full bg-line2 data-horizontal:h-[3px] data-horizontal:w-full data-vertical:h-full data-vertical:w-[3px]"
 			)}
 		>
 			<SliderPrimitive.Range
 				data-slot="slider-range"
 				class={cn(
-					"absolute bg-fg3 select-none data-horizontal:h-full data-vertical:w-full"
+					"absolute bg-fg2 select-none data-horizontal:h-full data-vertical:w-full"
 				)}
 			/>
 		</span>
@@ -45,7 +45,7 @@ get along, so we shut typescript up by casting `value` to `never`.
 			<SliderPrimitive.Thumb
 				data-slot="slider-thumb"
 				index={thumb.index}
-				class="block size-3 shrink-0 rounded-full bg-fg2 transition-colors select-none hover:bg-fg focus-visible:bg-gold focus-visible:outline-none active:bg-gold data-active:bg-gold disabled:pointer-events-none disabled:opacity-50"
+				class="block size-3.5 shrink-0 rounded-full border border-bg0 bg-fg transition-[background-color,transform] select-none hover:scale-110 hover:bg-fg focus-visible:scale-110 focus-visible:bg-gold focus-visible:outline-none active:scale-110 active:bg-gold data-active:bg-gold disabled:pointer-events-none disabled:opacity-50"
 			/>
 		{/each}
 	{/snippet}

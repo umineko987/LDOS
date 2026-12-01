@@ -169,37 +169,44 @@ func (s *Service) kept(ctx context.Context, sourceID string) ([]string, error) {
 	return ids, nil
 }
 
-func (s *Service) setKept(ctx context.Context, sourceID string, ids []string, kept bool) (int64, error) {
+func (s *Service) setKept(ctx context.Context, sourceID string, ids []string, kept bool) ([]string, error) {
 	if e := ValidateIDs(ids, 1, 50000); e != nil {
-		return 0, e
+		return nil, e
 	}
 	ctx, done, e := s.begin(ctx)
 	if e != nil {
-		return 0, e
+		return nil, e
 	}
 	defer done()
 	owner := captionOwner{id: sourceID, source: true}
-	return withCaptionOwner(ctx, s, owner, func(ctx context.Context) (int64, error) {
+	return withCaptionOwner(ctx, s, owner, func(ctx context.Context) ([]string, error) {
 		if e := s.ensureSource(ctx, sourceID); e != nil {
-			return 0, e
+			return nil, e
 		}
 		ids, e := s.selectSourceIDs(ctx, owner, ids)
 		if e != nil {
-			return 0, e
+			return nil, e
 		}
-		q := "DELETE FROM gallery_asset_keeps WHERE asset_id IN (SELECT value FROM json_each(?))"
+		q := "DELETE FROM gallery_asset_keeps WHERE asset_id IN (SELECT value FROM json_each(?)) RETURNING asset_id"
 		if kept {
-			q = "INSERT OR IGNORE INTO gallery_asset_keeps(asset_id) SELECT value FROM json_each(?)"
+			q = "INSERT OR IGNORE INTO gallery_asset_keeps(asset_id) SELECT value FROM json_each(?) RETURNING asset_id"
 		}
-		var n int64
+		changed := []string{}
 		e = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-			r, e := tx.ExecContext(ctx, q, encode(ids))
+			rows, e := tx.QueryContext(ctx, q, encode(ids))
 			if e != nil {
 				return e
 			}
-			n, e = r.RowsAffected()
-			return e
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if e := rows.Scan(&id); e != nil {
+					return e
+				}
+				changed = append(changed, id)
+			}
+			return rows.Err()
 		})
-		return n, e
+		return changed, e
 	})
 }

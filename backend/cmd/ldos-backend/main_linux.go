@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ldos/backend/internal/activity"
+	"ldos/backend/internal/authbrowser"
 	"ldos/backend/internal/config"
 	"ldos/backend/internal/diagnostics"
 	"ldos/backend/internal/downloads"
@@ -31,6 +32,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if handled, err := authbrowser.MaybeHandleCallbackHelper(args, os.Getenv); handled {
+		return err
+	}
 	flags := flag.NewFlagSet("ldos-backend", flag.ContinueOnError)
 	configPath := flags.String("config", "", "existing JSON configuration path")
 	doctor := flags.Bool("doctor", false, "check backend and model dependencies")

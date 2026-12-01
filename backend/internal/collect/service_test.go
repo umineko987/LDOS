@@ -648,6 +648,11 @@ func TestSubmitIdempotencyRecheckReuseDedupAndOrdering(t *testing.T) {
 		},
 		DanbooruReq: func(context.Context) (discovery.Request, error) { return discovery.Request{}, nil },
 		DanbooruBrowse: func(_ context.Context, _ discovery.Request, opts discovery.DanbooruBrowseOptions) (*discovery.DanbooruBrowsePage, error) {
+			if opts.Query == "id:201" || opts.Query == "id:201 rating:g" {
+				return &discovery.DanbooruBrowsePage{Items: []discovery.DanbooruPost{
+					{ID: "201", Title: "Reuse", FileExt: "png", Downloadable: true, URL: "https://danbooru.donmai.us/posts/201"},
+				}}, nil
+			}
 			if strings.HasPrefix(opts.Query, "id:") {
 				// 201 is reused from library, 202 is valid with pixiv:800 source, 203 fails recheck (omitted).
 				return &discovery.DanbooruBrowsePage{
@@ -747,6 +752,23 @@ func TestSubmitIdempotencyRecheckReuseDedupAndOrdering(t *testing.T) {
 		t.Fatal("expected 409 conflict on reused key with different body")
 	} else if own, ok := err.(*Error); !ok || own.Status != 409 {
 		t.Fatalf("expected 409, got %v", err)
+	}
+
+	// Pasting the same closed post set with its default selection uses the same membership checks.
+	resolved, err := svc.Resolve(ctx, "ds-sub", ResolveRequest{Input: "https://danbooru.donmai.us/posts/201"})
+	if err != nil || len(resolved.Sources) != 1 {
+		t.Fatalf("resolve pasted post: %+v err=%v", resolved, err)
+	}
+	closed := SubmitRequest{Sources: []SubmitSource{{Source: resolved.Sources[0], Range: SubmitRange{Mode: "all"}}}}
+	if got, err := svc.Submit(ctx, "ds-sub", closed, "closed-reuse"); err != nil || got.ReusedCount != 1 || got.BatchID != nil || startCalls != 1 {
+		t.Fatalf("pasted post was not reused: %+v err=%v", got, err)
+	}
+	svc.deps.MemberRows = func(context.Context, string) ([]map[string]any, error) {
+		return []map[string]any{{"asset_id": "asset-reuse"}}, nil
+	}
+	closed.Sources[0].Source.Query += " rating:g"
+	if got, err := svc.Submit(ctx, "ds-sub", closed, "closed-member"); err != nil || got.SkippedCount != 1 || got.ReusedCount != 0 || got.BatchID != nil || startCalls != 1 {
+		t.Fatalf("pasted member was not skipped: %+v err=%v", got, err)
 	}
 
 	// Verify HTTP Register routes & error mapping quickly

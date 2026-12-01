@@ -101,7 +101,6 @@ type Service struct {
 	triage        sync.Mutex
 	starting      map[string]bool
 	owners        map[string]Row
-	undo          map[string][]*undoBatch
 	tags          map[string]*tagJob
 	reviewBinding sync.RWMutex
 	candidateMu   sync.Mutex
@@ -118,7 +117,7 @@ func New(ctx context.Context, deps Dependencies) (*Service, error) {
 		return nil, errors.New("datasetstages requires Store, StageInput and StageInputDigest")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &Service{deps: deps, ctx: ctx, cancel: cancel, starting: map[string]bool{}, owners: map[string]Row{}, undo: map[string][]*undoBatch{}, tags: map[string]*tagJob{}}, nil
+	return &Service{deps: deps, ctx: ctx, cancel: cancel, starting: map[string]bool{}, owners: map[string]Row{}, tags: map[string]*tagJob{}}, nil
 }
 func (s *Service) Start() error { _, e := s.Recover(s.ctx); return e }
 func (s *Service) Stop() error {

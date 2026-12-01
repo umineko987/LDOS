@@ -15,43 +15,49 @@
 :root {
   color-scheme: dark;
 
-  --bg0: #0c0d0f;
+  --bg0: #0b0c0e;
   --bg1: #121418;
-  --bg2: #181b20;
-  --bg3: #1e2127;
-  --line: #262a31;
-  --line2: #333842;
-  --line3: #444a55;
-  --fg: #e8e6e1;
-  --fg2: #a19f99;
-  --fg3: #6e6c67;
+  --bg2: #181b21;
+  --bg3: #21252e;
+  --bg4: #2a2f3a;
+  --line: #22262f;
+  --line2: #313643;
+  --line3: #454c5d;
+  --fg: #f0eee9;
+  --fg2: #b5b2aa;
+  --fg3: #908d85;
   --gold: #e6bd75;
-  --gold-hover: #ecc888;
-  --gold-ink: #1a1408;
+  --gold-hover: #efd092;
+  --gold-ink: #161108;
   --gold-12: rgb(230 189 117 / 0.12);
+  --gold-20: rgb(230 189 117 / 0.2);
   --gold-30: rgb(230 189 117 / 0.3);
-  --danger: #d77a6e;
-  --danger-12: rgb(215 122 110 / 0.12);
-  --ok: #8db58a;
-  --warn: #d9a86b;
-  --scrim: rgb(5 6 7 / 0.6);
+  --danger: #e46c5c;
+  --danger-12: rgb(228 108 92 / 0.14);
+  --ok: #68c48d;
+  --ok-12: rgb(104 196 141 / 0.13);
+  --warn: #e0a352;
+  --warn-12: rgb(224 163 82 / 0.14);
+  --info: #78a9e6;
+  --info-12: rgb(120 169 230 / 0.13);
+  --scrim: rgb(5 6 8 / 0.68);
 
   --tag-character: #e6bd75;
-  --tag-copyright: #b39be0;
-  --tag-artist: #72c0be;
-  --tag-general: #cfccc5;
-  --tag-meta: #6e6c67;
-  --tag-rating: #8e98a8;
+  --tag-copyright: #bda5ea;
+  --tag-artist: #6ecac6;
+  --tag-general: #dedbd4;
+  --tag-meta: #909bb0;
+  --tag-rating: #9daec6;
 
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --t-color: 120ms;
   --t-move: 180ms;
-  --t-over: 220ms;
+  --t-over: 200ms;
 
   --row: 32px;
   --control: 28px;
   --radius: 6px;
-  --shadow-overlay: 0 18px 48px rgb(0 0 0 / 0.55), 0 0 0 1px var(--line2);
+  --shadow-overlay: 0 20px 52px rgb(0 0 0 / 0.62), 0 0 0 1px var(--line2);
 
   /* shadcn-svelte 的语义变量，映射到上面的调色板。 */
   --background: var(--bg0);
@@ -95,6 +101,7 @@
   --color-bg1: var(--bg1);
   --color-bg2: var(--bg2);
   --color-bg3: var(--bg3);
+  --color-bg4: var(--bg4);
   --color-line: var(--line);
   --color-line2: var(--line2);
   --color-line3: var(--line3);
@@ -105,10 +112,16 @@
   --color-gold-hover: var(--gold-hover);
   --color-gold-ink: var(--gold-ink);
   --color-gold-12: var(--gold-12);
+  --color-gold-20: var(--gold-20);
+  --color-gold-30: var(--gold-30);
   --color-danger: var(--danger);
   --color-danger-12: var(--danger-12);
   --color-ok: var(--ok);
+  --color-ok-12: var(--ok-12);
   --color-warn: var(--warn);
+  --color-warn-12: var(--warn-12);
+  --color-info: var(--info);
+  --color-info-12: var(--info-12);
   --color-scrim: var(--scrim);
 
   --color-tag-character: var(--tag-character);
@@ -188,17 +201,18 @@
   }
 
   :focus-visible {
-    outline: 1.5px solid var(--gold);
-    outline-offset: 1px;
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
   }
 
   ::selection {
-    background: var(--line2);
+    background: var(--gold-20);
+    color: var(--fg);
   }
 
   input,
   textarea {
-    caret-color: var(--fg);
+    caret-color: var(--gold);
   }
 
   ::-webkit-scrollbar {
@@ -210,6 +224,11 @@
     border: 3px solid transparent;
     border-radius: 5px;
     background: var(--line2);
+    background-clip: padding-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--line3);
     background-clip: padding-box;
   }
 

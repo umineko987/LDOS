@@ -22,6 +22,8 @@ import (
 const (
 	loginURL         = "https://app-api.pixiv.net/web/v1/login"
 	callbackURL      = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback"
+	appCallbackHost  = "account"
+	appCallbackPath  = "/login"
 	tokenURL         = "https://oauth.secure.pixiv.net/auth/token"
 	clientID         = "MOBrBDS8blbauoSck0ZfDbtuzpyT"
 	clientSecret     = "lsACyCD94FhDUtGTXi3QzcFE2uU1hqtDaKeqrdwj"
@@ -59,14 +61,36 @@ func NewFlow() (Flow, error) {
 	return Flow{AuthorizationURL: loginURL + "?" + query.Encode(), Verifier: verifier}, nil
 }
 
+func validAutoCallbackTarget(u *url.URL) bool {
+	if u == nil || u.User != nil || u.RawPath != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "https" && u.Host == "app-api.pixiv.net" && u.Path == "/web/v1/users/auth/pixiv/callback" {
+		return true
+	}
+	return u.Scheme == "pixiv" && u.Host == appCallbackHost && u.Path == appCallbackPath
+}
+
+func validCodeValue(value string) bool {
+	return len(value) > 0 && len(value) <= 1024 && strings.TrimSpace(value) != "" &&
+		utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func validTokenChars(value string) bool {
+	for _, c := range value {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
+			return false
+		}
+	}
+	return true
+}
+
 func callbackCode(callback string) (string, error) {
-	if len(callback) > maxCallbackBytes || !utf8.ValidString(callback) {
+	if len(callback) > maxCallbackBytes || !utf8.ValidString(callback) || strings.Contains(callback, "#") {
 		return "", ErrCallback
 	}
 	u, err := url.Parse(callback)
-	if err != nil || u.Scheme != "https" || u.Host != "app-api.pixiv.net" ||
-		u.User != nil || u.Path != "/web/v1/users/auth/pixiv/callback" ||
-		u.RawPath != "" || u.Fragment != "" || strings.Contains(callback, "#") {
+	if err != nil || !validAutoCallbackTarget(u) {
 		return "", ErrCallback
 	}
 	query, err := url.ParseQuery(u.RawQuery)
@@ -75,24 +99,67 @@ func callbackCode(callback string) (string, error) {
 	}
 	for _, name := range []string{"code", "state"} {
 		values := query[name]
-		if len(values) != 1 || len(values[0]) > 1024 || strings.TrimSpace(values[0]) == "" ||
-			!utf8.ValidString(values[0]) || strings.ContainsFunc(values[0], unicode.IsControl) {
+		if len(values) != 1 || !validCodeValue(values[0]) {
 			return "", ErrCallback
 		}
 	}
 	return query.Get("code"), nil
 }
 
+// ExtractManualCode parses a user-supplied Pixiv callback URL, query snippet, or raw PKCE code.
+func ExtractManualCode(input string) (string, error) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" || len(trimmed) > maxCallbackBytes || !utf8.ValidString(trimmed) {
+		return "", ErrCallback
+	}
+	if code, err := callbackCode(trimmed); err == nil {
+		return code, nil
+	}
+	if strings.Contains(trimmed, "://") {
+		if strings.Contains(trimmed, "#") {
+			return "", ErrCallback
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil || !validAutoCallbackTarget(u) {
+			return "", ErrCallback
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(query["code"]) != 1 || !validCodeValue(query.Get("code")) {
+			return "", ErrCallback
+		}
+		return strings.TrimSpace(query.Get("code")), nil
+	}
+	if strings.HasPrefix(trimmed, "code=") || strings.HasPrefix(trimmed, "?code=") {
+		query, err := url.ParseQuery(strings.TrimPrefix(trimmed, "?"))
+		if err != nil || len(query["code"]) != 1 || !validCodeValue(query.Get("code")) {
+			return "", ErrCallback
+		}
+		code := strings.TrimSpace(query.Get("code"))
+		if !validTokenChars(code) {
+			return "", ErrCallback
+		}
+		return code, nil
+	}
+	if len(trimmed) > 1024 || !validTokenChars(trimmed) {
+		return "", ErrCallback
+	}
+	return trimmed, nil
+}
+
+// ValidateRefreshToken normalizes and checks a directly imported Pixiv OAuth refresh token.
+func ValidateRefreshToken(raw string) (string, error) {
+	token := strings.TrimSpace(raw)
+	if len(token) < 16 || len(token) > 512 || !validSavedToken(token) || !validTokenChars(token) {
+		return "", ErrToken
+	}
+	return token, nil
+}
+
 func validVerifier(verifier string) bool {
 	if len(verifier) < 43 || len(verifier) > 128 {
 		return false
 	}
-	for _, c := range verifier {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
-			return false
-		}
-	}
-	return true
+	return validTokenChars(verifier)
 }
 
 type clientFactory func(context.Context, string, time.Duration) (*http.Client, func(), error)
@@ -103,12 +170,25 @@ func (f Flow) Exchange(ctx context.Context, callback, proxyURL string) (string, 
 	return f.exchange(ctx, callback, proxyURL, tokenURL, proxytransport.NewHTTPClient)
 }
 
+// ExchangeManual exchanges a user-pasted Pixiv callback URL or authorization code.
+func (f Flow) ExchangeManual(ctx context.Context, input, proxyURL string) (string, error) {
+	code, err := ExtractManualCode(input)
+	if err != nil {
+		return "", err
+	}
+	return f.exchangeCode(ctx, code, proxyURL, tokenURL, proxytransport.NewHTTPClient)
+}
+
 // The endpoint and factory are private, per-call seams for offline tests.
 func (f Flow) exchange(ctx context.Context, callback, proxyURL, endpoint string, factory clientFactory) (string, error) {
 	code, err := callbackCode(callback)
 	if err != nil {
 		return "", err
 	}
+	return f.exchangeCode(ctx, code, proxyURL, endpoint, factory)
+}
+
+func (f Flow) exchangeCode(ctx context.Context, code, proxyURL, endpoint string, factory clientFactory) (string, error) {
 	if !validVerifier(f.Verifier) {
 		return "", ErrFlow
 	}

@@ -64,6 +64,20 @@ export function parseTagList(text: string): string[] {
   return tags;
 }
 
+/** 把新增标签追加到黑名单文本里，按小写去重并保留原有顺序。 */
+export function appendTagList(text: string, additions: readonly string[]): string {
+  const existing = parseTagList(text);
+  const seen = new Set(existing.map((tag) => tag.toLowerCase()));
+  for (const raw of additions) {
+    const tag = raw.trim();
+    const key = tag.toLowerCase();
+    if (!tag || seen.has(key)) continue;
+    seen.add(key);
+    existing.push(tag);
+  }
+  return existing.join(", ");
+}
+
 /** POSIX `/…`、Windows `C:\…` / `C:/…`、UNC `\\server\…`。 */
 export function isAbsolutePath(path: string): boolean {
   return /^\//.test(path) || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\]/.test(path);

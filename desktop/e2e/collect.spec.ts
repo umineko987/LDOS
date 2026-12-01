@@ -340,7 +340,7 @@ test("画师目录先消歧再加载登记账号，不回退到关键词搜索",
   await pixiv.click();
   await danbooru.click();
   await page.reload();
-  await page.getByTestId("collect-add-crawl").click();
+  await expect(page).toHaveURL(`#/datasets/${dsId}/collect/online`);
   await expect(danbooru).toHaveAttribute("aria-pressed", "false");
   await expect(pixiv).toHaveAttribute("aria-pressed", "true");
   await input.fill("Alice");
@@ -639,4 +639,76 @@ test("Pawchive 和 EH 将仅别名命中的结果分别收起，展开不改变�
   await expect(oldPaw).toBeVisible();
   await expect(oldPaw.getByRole("checkbox")).toBeChecked();
   await expect(paw.locator("summary")).toHaveCount(0);
+});
+
+test("独立在线采集工作区保留跨页草稿、支持 Esc 返回且提供未收录兜底引导", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const dsId = backend.add({ name: "独立工作区", kind: "character" });
+  await backend.install(page);
+  await mockApi(page, "get", "/api/v1/auth", VAULT);
+  await mockApi(page, "get", "/api/v1/collect/preview-capacity/{site}", { limit: 0 });
+
+  const requests: Schemas["CollectResolveRequest"][] = [];
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/collect/resolve", (req) => {
+    const body = req.postDataJSON() as Schemas["CollectResolveRequest"];
+    requests.push(body);
+    if (body.sites?.includes("pawchive")) {
+      return {
+        body: {
+          resolved_mode: "keyword",
+          sources: [{
+            id: "pawchive:creator:1",
+            site: "pawchive",
+            kind: "timeline",
+            label: "Creator #1",
+            unit_kind: "work",
+            default_mode: "top_n",
+          }],
+          site_statuses: [{ site: "pawchive", authorized: true, state: "ready", summary: "OK" }],
+          warnings: [],
+        },
+      };
+    }
+    return {
+      body: { resolved_mode: "keyword", sources: [], site_statuses: [], warnings: [] },
+    };
+  });
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/collect/browse", (req) => {
+    const { source } = req.postDataJSON() as Schemas["CollectBrowseRequest"];
+    return { body: { source, items: [makeItem(source.site, 0)], next_cursor: "", warnings: [] } };
+  });
+
+  await page.goto(`/#/datasets/${dsId}/collect`);
+  await page.getByTestId("collect-add-crawl").click();
+  await expect(page).toHaveURL(`#/datasets/${dsId}/collect/online`);
+
+  const workbench = page.getByTestId("collect-workbench");
+  await expect(workbench.getByTestId("collect-rail-idle")).toBeVisible();
+  await expect(workbench.getByTestId("collect-entry-guide")).toBeVisible();
+
+  const omnibox = workbench.getByTestId("collect-omnibox");
+  await omnibox.fill("obscure_artist");
+  await workbench.getByTestId("collect-resolve-btn").click();
+
+  const fallback = workbench.getByTestId("collect-fallback-guide");
+  await expect(fallback).toBeVisible();
+  await expect(fallback.getByTestId("collect-fallback-paste")).toBeVisible();
+  await fallback.getByTestId("collect-fallback-site-search").click();
+
+  await expect(workbench.locator('[data-source-id="pawchive:creator:1"]')).toBeVisible();
+  await expect(workbench.locator('[data-collect-card="pawchive-1"]')).toBeVisible();
+
+  // 跳到网络设置后再返回，搜索词、渠道与已解析来源应完整保留。
+  await workbench.getByTestId("collect-network-settings").click();
+  await expect(page).toHaveURL("#/settings/network");
+  await page.goBack();
+  await expect(page).toHaveURL(`#/datasets/${dsId}/collect/online`);
+  await expect(workbench.getByTestId("collect-omnibox")).toHaveValue("obscure_artist");
+  await expect(workbench.locator('[data-source-id="pawchive:creator:1"]')).toBeVisible();
+  await expect(workbench.locator('[data-collect-card="pawchive-1"]')).toBeVisible();
+
+  // 按 Esc 回到 /collect 主页。
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(`#/datasets/${dsId}/collect`);
+  expect(requests.map((r) => r.sites)).toEqual([["danbooru"], ["danbooru"], ["exhentai"], ["pawchive"]]);
 });

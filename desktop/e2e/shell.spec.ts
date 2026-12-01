@@ -1,5 +1,6 @@
 import type { Locator } from "@playwright/test";
 
+import { FakeDatasets } from "./fixtures/datasets";
 import { expect, test } from "./fixtures/test";
 
 /** 圆点中心和当前项锚点中心的纵向距离。 */
@@ -37,12 +38,15 @@ test("侧栏导航切换页面，金色圆点跟到当前项", async ({ page }) 
 });
 
 test("数据集阶段和设置分区各有自己的圆点", async ({ page }) => {
-  await page.goto("/#/datasets/demo/tag");
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "圆点数据集" });
+  await backend.install(page);
+  await page.goto(`/#/datasets/${id}/tag`);
   const rail = page.getByTestId("stage-rail");
-  await expect(page.getByRole("heading", { name: "数据集 demo" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "圆点数据集" })).toBeVisible();
   await expect(rail.locator('[data-stage="tag"]')).toHaveAttribute("aria-current", "page");
-  await rail.getByRole("link", { name: "导出" }).click();
-  await expect(page).toHaveURL(/#\/datasets\/demo\/export$/);
+  await rail.getByRole("link", { name: /^导出/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
   await expect
     .poll(() => dotOffset(rail.getByTestId("nav-dot"), rail.locator('[data-stage="export"] [data-dot-anchor]')))
     .toBeLessThan(1);
@@ -125,6 +129,25 @@ test("Ctrl+J 打开活动抽屉，Esc 依次关闭浮层、回到上一级", asy
 test("未知路由显示 404 页面", async ({ page }) => {
   await page.goto("/#/no/such/page");
   await expect(page.getByRole("heading", { name: "页面不存在" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试" })).toHaveCount(0);
   await page.getByRole("link", { name: "回到数据集" }).click();
   await expect(page.getByTestId("sidebar").getByRole("link", { name: "数据集" })).toHaveAttribute("aria-current", "page");
+});
+
+test.describe("路由模块加载故障", () => {
+  // 主动断开模块请求会产生预期的浏览器和 SvelteKit console.error。
+  test.use({ allowConsoleErrors: true });
+
+  test("显示 500 而非页面不存在，重试留在原路由", async ({ page }) => {
+    const routeModule = (url: URL) => url.pathname.endsWith("/routes/jobs/+page.svelte");
+    await page.route(routeModule, (route) => route.abort(), { times: 1 });
+    await page.goto("/#/library");
+    await page.getByTestId("sidebar").getByRole("link", { name: "任务" }).click();
+    await expect(page.getByRole("heading", { name: "页面加载失败" })).toBeVisible();
+    await expect(page.getByText("500", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("not-found")).toHaveCount(0);
+    await page.getByTestId("page-load-failed").getByRole("button", { name: "重试" }).click();
+    await expect(page).toHaveURL(/#\/jobs$/);
+    await expect(page.getByTestId("jobs-tabs")).toBeVisible();
+  });
 });

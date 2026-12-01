@@ -51,7 +51,7 @@ function fakeApi(reply: (request: Request, body: unknown) => Reply) {
   return { api, requests };
 }
 
-const decision = (updated: number) => ({ updated, funnel: { dataset_id: "d1", member_count: 10, stages: [] } });
+const decision = (ids: string[]) => ({ updated: ids.length, updated_asset_ids: ids, funnel: { dataset_id: "d1", member_count: 10, stages: [] } });
 
 describe("atlasQuery", () => {
   it("带上一次的 ETag；304 时沿用同一个缓存对象", async () => {
@@ -105,18 +105,40 @@ describe("atlas actions", () => {
   it("移除和恢复去重后按批提交，累计 updated", async () => {
     const { api, requests } = fakeApi((_request, body) => ({
       status: 200,
-      body: decision((body as { asset_ids: string[] }).asset_ids.length),
+      body: decision((body as { asset_ids: string[] }).asset_ids),
     }));
     const ids = Array.from({ length: ATLAS_ASSET_BATCH + 2 }, (_, index) => `a${index}`);
     const result = await removeFromAtlas(api, "d1", [...ids, "a0"]);
-    expect(result?.updated).toBe(ATLAS_ASSET_BATCH + 2);
+    expect(result).toEqual({ updated: ATLAS_ASSET_BATCH + 2, updatedIds: ids, skipped: 0, failure: null });
     expect(requests.map(({ body }) => (body as { asset_ids: string[] }).asset_ids.length)).toEqual([ATLAS_ASSET_BATCH, 2]);
     expect(new URL(requests[0]!.request.url).pathname).toBe("/api/v1/datasets/d1/atlas/remove");
 
     await restoreToAtlas(api, "d1", ["a1"]);
     expect(new URL(requests[2]!.request.url).pathname).toBe("/api/v1/datasets/d1/atlas/restore");
-    expect(await removeFromAtlas(api, "d1", [])).toBeNull();
+    expect(await removeFromAtlas(api, "d1", [])).toEqual({ updated: 0, updatedIds: [], skipped: 0, failure: null });
     expect(requests).toHaveLength(3);
+  });
+
+  it.each([removeFromAtlas, restoreToAtlas])("后续请求失败时保留实改 ID，不猜被跳过、失败或未提交的 ID", async (mutate) => {
+    const ids = Array.from({ length: ATLAS_ASSET_BATCH * 2 + 1 }, (_, i) => `a${i}`);
+    const { api, requests } = fakeApi((_request, body) => {
+      const batch = (body as { asset_ids: string[] }).asset_ids;
+      if (batch[0] !== "a0") return { status: 422, body: { error: { code: "fixture", message: "batch rejected" } } };
+      return { status: 200, body: decision(batch.slice(1)) };
+    });
+    const result = await mutate(api, "d1", ids);
+    expect(result).toMatchObject({
+      updated: ATLAS_ASSET_BATCH - 1,
+      updatedIds: ids.slice(1, ATLAS_ASSET_BATCH),
+      skipped: 1,
+      failure: { error: { status: 422 }, unconfirmed: ATLAS_ASSET_BATCH, unattempted: 1 },
+    });
+    expect(requests).toHaveLength(2);
+  });
+
+  it("旧响应只有计数时不能据此推导实改 ID", async () => {
+    const { api } = fakeApi(() => ({ status: 200, body: { updated: 1 } }));
+    expect(await removeFromAtlas(api, "d1", ["a1"])).toEqual({ updated: 1, updatedIds: [], skipped: 0, failure: null });
   });
 
   it("加标签走 captions/ops 的 add；撤销走 caption-batches", async () => {

@@ -37,8 +37,13 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   await expect(options.getByTestId("clean-filter_monochrome")).toHaveAttribute("aria-checked", "true");
   await expect(options.getByTestId("clean-filter_sketch")).toHaveAttribute("aria-checked", "true");
   await expect(options.getByTestId("clean-filter_character")).toHaveAttribute("aria-checked", "false");
-  await expect(options.getByTestId("clean-filter_monochrome")).toHaveAccessibleDescription(/deepghs\/monochrome_detect.*mobilenetv3_large_100_dist.*0\.50/);
-  await expect(options.getByTestId("clean-filter_sketch")).toHaveAccessibleDescription(/Anime Completeness.*384 × 384.*不设分数阈值.*若同时命中，只显示为草稿/);
+  await expect(options.getByTestId("clean-filter_monochrome")).toHaveAccessibleDescription(/黑白|单色|CPU/);
+  await expect(options.getByTestId("clean-filter_sketch")).toHaveAccessibleDescription(/草稿|未完稿|若同时命中，只显示为草稿/);
+  await expect(options.getByTestId("clean-tech-filter_monochrome")).not.toHaveAttribute("open", "");
+  await options.getByTestId("clean-tech-filter_monochrome").locator("summary").click();
+  await expect(options.getByTestId("clean-tech-filter_monochrome")).toContainText(/mobilenetv3_large_100_dist.*0\.50/);
+  await options.getByTestId("clean-tech-filter_sketch").locator("summary").click();
+  await expect(options.getByTestId("clean-tech-filter_sketch")).toContainText(/completeness_mobilenetv3_v2\.2_dist\.onnx.*384 × 384/);
   await expect(options.getByText(/CCIP/)).toHaveCount(0);
   await page.getByTestId("triage-run").click();
 
@@ -123,13 +128,15 @@ test("按原因筛选；重新运行只提交独立勾选的角色筛选和参�
   await page.getByTestId("clean-rerun").click();
   await page.getByTestId("clean-filter_monochrome").click();
   await page.getByTestId("clean-filter_sketch").click();
-  await expect(page.getByTestId("clean-options").getByText(/Anime Completeness/)).toHaveCount(0);
+  await expect(page.getByTestId("clean-options").getByText(/completeness_mobilenetv3/)).toHaveCount(0);
   await expect(page.getByTestId("clean-run-issue")).toBeVisible();
   await expect(page.getByTestId("triage-run")).toBeDisabled();
 
   // 角色筛选可以单独开启，但要先选参考图。
   await page.getByTestId("clean-filter_character").click();
-  await expect(page.getByTestId("clean-filter_character")).toHaveAccessibleDescription(/CCIP.*384 × 384.*每张参考图的距离都大于 0\.35/);
+  await expect(page.getByTestId("clean-filter_character")).toHaveAccessibleDescription(/参考图|角色一致/);
+  await page.getByTestId("clean-tech-filter_character").locator("summary").click();
+  await expect(page.getByTestId("clean-tech-filter_character")).toContainText(/CCIP.*384 × 384.*0\.35/);
   await expect(page.getByTestId("clean-run-issue")).toHaveText("角色筛选需要先选参考图。");
   await expect(page.getByTestId("triage-run")).toBeDisabled();
 

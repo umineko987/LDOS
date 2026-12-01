@@ -32,10 +32,20 @@ func (s *Service) AdoptGroup(ctx context.Context, id, group string, selected []s
 	defer done()
 	s.op.Lock()
 	defer s.op.Unlock()
+	i := identity{id, true}
+	row, e := s.deps.Store.QueryRow(ctx, "SELECT non_destructive FROM gallery_reviews WHERE review_id=?", id)
+	if e != nil {
+		return nil, e
+	}
+	if row != nil && truth(row["non_destructive"]) {
+		if e = s.adoptNonDestructive(ctx, i, group, selected, version, allowAutomatic); e != nil {
+			return nil, e
+		}
+		return s.get(ctx, i)
+	}
 	if s.deps.Gallery.TrashAsset == nil || s.deps.Gallery.RestoreTrash == nil {
 		return nil, conflict("图库文件操作未配置")
 	}
-	i := identity{id, true}
 	if e = s.decisions(ctx, i, []Decision{{GroupID: group, SelectedImageIDs: selected}}, version, allowAutomatic); e != nil {
 		return nil, e
 	}
@@ -50,6 +60,76 @@ func (s *Service) AdoptGroup(ctx context.Context, id, group string, selected []s
 		return nil, e
 	}
 	return s.get(ctx, i)
+}
+func (s *Service) adoptNonDestructive(ctx context.Context, i identity, group string, selected []string, version int64, allowAutomatic bool) error {
+	if e := validateDecisions([]Decision{{GroupID: group, SelectedImageIDs: selected}}, 100000); e != nil {
+		return e
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if e := ensureModern(ctx, tx, i); e != nil {
+			return e
+		}
+		review, e := store.QueryRowTx(ctx, tx, "SELECT status,version,non_destructive FROM gallery_reviews WHERE review_id=?", i.id)
+		if e != nil {
+			return e
+		}
+		if review == nil {
+			return missing()
+		}
+		if !truth(review["non_destructive"]) {
+			return conflict("当前审核模式不支持无损定夺")
+		}
+		if text(review["status"]) != "ready" {
+			return conflict("当前审核状态不允许修改选择")
+		}
+		if version < 1 || number(review["version"]) != version {
+			return conflict("审核版本冲突")
+		}
+		groupRow, e := store.QueryRowTx(ctx, tx, "SELECT kind FROM gallery_review_groups WHERE review_id=? AND id=?", i.id, group)
+		if e != nil {
+			return e
+		}
+		if groupRow == nil {
+			return missing()
+		}
+		if strings.HasPrefix(text(groupRow["kind"]), "auto_") && !allowAutomatic {
+			return conflict("不能修改自动去重组的选择")
+		}
+		rows, e := store.QueryRowsTx(ctx, tx, "SELECT id FROM gallery_review_images WHERE review_id=? AND group_id=?", i.id, group)
+		if e != nil {
+			return e
+		}
+		if len(rows) == 0 {
+			return missing()
+		}
+		available := map[string]bool{}
+		for _, row := range rows {
+			available[text(row["id"])] = true
+		}
+		for _, id := range selected {
+			if !available[id] {
+				return conflict("审核决策包含不属于当前组的图片 ID")
+			}
+		}
+		t := now()
+		if _, e = tx.ExecContext(ctx, "UPDATE gallery_review_images SET selected=0,disposition='rejected',final_relative_path='',error='',updated_at=? WHERE review_id=? AND group_id=?", t, i.id, group); e != nil {
+			return e
+		}
+		for _, id := range selected {
+			if _, e = tx.ExecContext(ctx, "UPDATE gallery_review_images SET selected=1,disposition='kept',final_relative_path='',error='',updated_at=? WHERE review_id=? AND group_id=? AND id=?", t, i.id, group, id); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE gallery_review_groups SET decided=1,updated_at=? WHERE review_id=? AND id=?", t, i.id, group); e != nil {
+			return e
+		}
+		counts, e := store.QueryRowTx(ctx, tx, "SELECT COALESCE(SUM(disposition='kept'),0) kept,COALESCE(SUM(disposition='rejected'),0) rejected,COALESCE(SUM(disposition='failed'),0) failed FROM gallery_review_images WHERE review_id=?", i.id)
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, "UPDATE gallery_reviews SET status='ready',kept_image_count=?,rejected_image_count=?,failed_image_count=?,error='',updated_at=?,ready_at=COALESCE(ready_at,?),applied_at=NULL,version=version+1 WHERE review_id=?", counts["kept"], counts["rejected"], counts["failed"], t, t, i.id)
+		return e
+	})
 }
 func (s *Service) currentTrash(ctx context.Context, id, image string, asset Row) (string, error) {
 	if text(asset["lifecycle_state"]) != "trashed" {
@@ -241,6 +321,22 @@ func (s *Service) applyAutomatic(ctx context.Context, input WorkerInput) error {
 		return e
 	}
 	if i.gallery {
+		row, err := s.deps.Store.QueryRow(ctx, "SELECT non_destructive FROM gallery_reviews WHERE review_id=?", i.id)
+		if err != nil {
+			return err
+		}
+		if row != nil && truth(row["non_destructive"]) {
+			for _, image := range images {
+				disposition := "rejected"
+				if truth(image["selected"]) {
+					disposition = "kept"
+				}
+				if e = s.finishImage(ctx, i, image, disposition, "", nil); e != nil {
+					return e
+				}
+			}
+			return s.finishCounts(ctx, i, true, false)
+		}
 		e = s.processGallery(ctx, i, images, true)
 	} else {
 		e = s.processCrawl(ctx, i, input.OutputDir, images)

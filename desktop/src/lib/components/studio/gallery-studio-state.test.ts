@@ -68,6 +68,21 @@ describe("gallery review actions", () => {
     expect(busy.mock.calls).toEqual([[true], [false]]);
   });
 
+  it("does not let a no-op Keep replace the undo for actually changed IDs", async () => {
+    const available = vi.fn();
+    const actions = createGalleryReviewActions(() => {}, available);
+    const restore = vi.fn();
+    actions.remember({ kind: "keep", assetIds: [], kept: false });
+    await expect(actions.undo(restore)).resolves.toBe(false);
+    expect(available).not.toHaveBeenCalled();
+    const changed = { kind: "keep", assetIds: ["changed-by-this-save"], kept: false } as const;
+    actions.remember(changed);
+    actions.remember({ kind: "keep", assetIds: [], kept: false });
+    await expect(actions.undo(restore)).resolves.toBe(true);
+    expect(restore.mock.calls).toEqual([[changed]]);
+    await expect(actions.undo(restore)).resolves.toBe(false);
+  });
+
   it("keeps an exact Trash operation retryable on failed undo and starts clean in a new scope", async () => {
     const available = vi.fn();
     const actions = createGalleryReviewActions(() => {}, available);

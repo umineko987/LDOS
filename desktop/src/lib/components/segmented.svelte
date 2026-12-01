@@ -33,7 +33,7 @@
 <div
   role="group"
   aria-label={label}
-  class={cn("inline-flex overflow-hidden rounded-[5px] border border-line", className)}
+  class={cn("inline-flex gap-0.5 overflow-hidden rounded-md border border-line bg-bg0/65 p-0.5", className)}
   {...rest}
 >
   {#each options as option (option.value)}
@@ -43,7 +43,7 @@
       aria-pressed={value === option.value}
       data-value={option.value}
       class={cn(
-        "text-fg3 transition-colors hover:text-fg2 aria-pressed:bg-bg3 aria-pressed:text-fg",
+        "rounded-[4px] font-medium text-fg3 transition-[color,background-color] hover:text-fg aria-pressed:bg-bg3 aria-pressed:text-fg aria-pressed:shadow-[inset_0_1px_0_rgb(255_255_255/0.07)]",
         size === "xs" ? "px-2 py-0.5 text-2xs" : "px-2.5 py-1 text-xs",
       )}
       onclick={() => onchange(option.value)}

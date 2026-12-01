@@ -16,6 +16,9 @@ import (
 	"ldos/backend/internal/nativesites"
 )
 
+// MaxDanbooruQueryBytes is shared by the browse, count and paste boundaries.
+const MaxDanbooruQueryBytes = 1000
+
 type DanbooruBrowseOptions struct {
 	Kind      string `json:"kind"`
 	Query     string `json:"query"`
@@ -232,7 +235,7 @@ func (a *DanbooruAdapter) Browse(ctx context.Context, request Request, opt Danbo
 	if opt.Limit == 0 {
 		opt.Limit = 48
 	}
-	if opt.Limit < 1 || opt.Limit > 100 || len(opt.Query) > 1000 || len(opt.Reference) > 1000 || len(opt.Cursor) > 2048 {
+	if opt.Limit < 1 || opt.Limit > 100 || len(opt.Query) > MaxDanbooruQueryBytes || len(opt.Reference) > 1000 || len(opt.Cursor) > 2048 {
 		return nil, danBrowseInvalid("Danbooru 浏览参数超出允许范围")
 	}
 	opt.Query, opt.Reference = strings.TrimSpace(opt.Query), strings.TrimSpace(opt.Reference)
@@ -393,7 +396,7 @@ const danBrowseCountTimeout = 3 * time.Second
 // CountSearch uses the same authenticated, rate-limited count endpoint as Browse,
 // without reading posts or resolving collection membership.
 func (a *DanbooruAdapter) CountSearch(ctx context.Context, request Request, query string) (*int, error) {
-	if len(query) > 1000 {
+	if len(query) > MaxDanbooruQueryBytes {
 		return nil, danBrowseInvalid("Danbooru 浏览参数超出允许范围")
 	}
 	query = strings.TrimSpace(query)

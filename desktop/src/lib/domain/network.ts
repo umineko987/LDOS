@@ -16,6 +16,7 @@ export type VaultStatuses = Schemas["VaultStatuses"];
 export type LegacyAuthStatuses = Schemas["LegacyAuthStatuses"];
 export type VaultSiteStatus = Schemas["VaultSiteStatus"];
 export type VaultSession = Schemas["VaultSession"];
+export type VaultPixivManualStart = Schemas["VaultPixivManualStart"];
 export type PolicyViewSnapshot = Schemas["PolicyViewSnapshot"];
 export type LegacySitePolicies = Schemas["LegacySitePolicies"];
 export type PolicyFields = Schemas["PolicyFields"];
@@ -310,6 +311,8 @@ export interface AccountSession {
   readonly state: VaultSession["state"];
 }
 
+export type AccountSessionOutcome = "authorized" | "cancelled" | "timed_out" | "failed" | "token_ready";
+
 export interface AccountView {
   readonly site: string;
   readonly label: string;
@@ -318,18 +321,30 @@ export interface AccountView {
   readonly authorized: boolean;
   readonly summary: string;
   readonly updatedAt: number | null;
+  readonly invalidatedAt: number | null;
   readonly cookieCount: number | null;
   /** 可以发起授权：managed_browser 走项目浏览器登录，oauth 走 Pixiv OAuth。 */
   readonly authorize: AuthorizeKind | null;
+  /** 支持手动导入日常浏览器 Cookie 或 Pixiv 令牌/回调码。 */
+  readonly importable: boolean;
   readonly clear: boolean;
   /** 正在进行的授权会话（等待用户在浏览器里登录）。 */
   readonly session: AccountSession | null;
+  readonly sessionOutcome: AccountSessionOutcome | null;
+}
+
+export interface AuthorizationProxyView {
+  readonly proxyUrl: string | null;
+  readonly browserRunning: boolean;
+  readonly restartPending: boolean;
+  readonly legacySelectionRequired: boolean;
 }
 
 export interface AccountsView {
   readonly legacy: boolean;
   readonly accounts: readonly AccountView[];
   readonly profileResetting: boolean;
+  readonly authorizationProxy: AuthorizationProxyView;
 }
 
 const MANAGED_ACTIVE: ReadonlySet<string> = new Set(["starting", "awaiting_login"]);
@@ -348,6 +363,21 @@ function activeSession(method: string, login: Loose | null, oauth: Loose | null)
   const active = method === "oauth" ? OAUTH_ACTIVE : MANAGED_ACTIVE;
   if (!id || !state || !active.has(state)) return null;
   return { id, kind: method === "oauth" ? "oauth" : "managed_browser", state: state as VaultSession["state"] };
+}
+
+function sessionOutcome(session: Loose | null): AccountSessionOutcome | null {
+  if (!text(session?.session_id)) return null;
+  const state = session?.state;
+  switch (state) {
+    case "authorized":
+    case "cancelled":
+    case "timed_out":
+    case "failed":
+    case "token_ready":
+      return state;
+    default:
+      return null;
+  }
 }
 
 function account(item: Loose, legacy: boolean): AccountView | null {
@@ -371,11 +401,14 @@ function account(item: Loose, legacy: boolean): AccountView | null {
     authorized: flag(item.authorized),
     summary: text(item.summary) ?? "",
     updatedAt: integer(item.updated_at) ?? integer(record(item.cookies)?.updated_at),
+    invalidatedAt: integer(item.invalidated_at),
     cookieCount: integer(record(item.cookies)?.cookie_count),
     // 旧结构只展示，不发起会改状态的操作。
     authorize: legacy ? null : authorize,
+    importable: !legacy && actions.includes("import"),
     clear: !legacy && actions.includes("clear"),
     session: activeSession(knownMethod, record(item.login), record(item.oauth)),
+    sessionOutcome: legacy ? null : sessionOutcome(record(knownMethod === "oauth" ? item.oauth : item.login)),
   };
 }
 
@@ -385,12 +418,25 @@ export function accountsView(value: VaultStatuses | LegacyAuthStatuses): Account
       legacy: false,
       accounts: value.items.flatMap((item) => account(item, false) ?? []),
       profileResetting: value.browser_profile.resetting,
+      authorizationProxy: {
+        proxyUrl: value.authorization_proxy.proxy_url ?? null,
+        browserRunning: value.authorization_proxy.browser_running,
+        restartPending: value.authorization_proxy.restart_pending,
+        legacySelectionRequired: value.authorization_proxy.legacy_selection_required === true,
+      },
     };
   }
+  const authProxy = record(value.authorization_proxy);
   return {
     legacy: true,
     accounts: records(value.items).flatMap((item) => account(item, true) ?? []),
     profileResetting: flag(record(value.browser_profile)?.resetting),
+    authorizationProxy: {
+      proxyUrl: text(authProxy?.proxy_url),
+      browserRunning: flag(authProxy?.browser_running),
+      restartPending: flag(authProxy?.restart_pending),
+      legacySelectionRequired: false,
+    },
   };
 }
 

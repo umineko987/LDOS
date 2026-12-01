@@ -11,12 +11,12 @@
 
 import type { Page, Request } from "@playwright/test";
 
+import type { DatasetExport as ExportRecord } from "../../src/lib/api/queries/exports.ts";
 import type { components } from "../../src/lib/api/schema";
 import { errorEnvelope, mockApi } from "./api";
 import type { FakeDatasets } from "./datasets";
 
 type Schemas = components["schemas"];
-type ExportRecord = Schemas["DatasetExportJobResponse"];
 type ExportRequest = Schemas["DatasetExportRequest"];
 type ExportPlan = Schemas["DatasetExportPlanResponse"];
 
@@ -84,7 +84,7 @@ export class FakeExports {
     const trigger = body.trigger_word ?? dataset.trigger_word;
     const folder = layout === "kohya" ? `${repeats}_${body.folder_name || trigger}` : body.folder_name || dataset.name;
     const captions = body.include_captions ?? true;
-    const items = dataset.members.map((member, index) => {
+    const items = dataset.members.filter((member) => !dataset.excluded.has(member.asset_id)).map((member, index) => {
       const stem = body.rename === "sequential" ? String(index + 1).padStart(4, "0") : member.name.replace(/\.[^.]+$/, "");
       return {
         asset_id: member.asset_id,

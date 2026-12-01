@@ -85,6 +85,15 @@
       },
     },
     {
+      id: "shell.sidebar",
+      keys: "mod+b",
+      label: m.keys_sidebar,
+      group: general,
+      run: () => {
+        shell.toggleSidebar();
+      },
+    },
+    {
       id: "shell.shortcuts",
       keys: "?",
       label: m.keys_sheet,
@@ -137,7 +146,11 @@
   });
 </script>
 
-<div class="grid h-screen grid-cols-[196px_minmax(0,1fr)]" data-shell>
+<div
+  class="grid h-screen {shell.sidebarCollapsed ? 'grid-cols-[56px_minmax(0,1fr)]' : 'grid-cols-[208px_minmax(0,1fr)]'}"
+  data-shell
+  data-sidebar={shell.sidebarCollapsed ? "collapsed" : "expanded"}
+>
   <Sidebar />
   <main class="flex min-h-0 min-w-0 flex-col bg-bg0">
     {@render children()}

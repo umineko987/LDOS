@@ -2,7 +2,7 @@
 
 # LDOS
 
-**LoRA Dataset Operating System**
+**LoRA Dataset Operating Station**
 
 [简体中文](README.md)
 
@@ -30,3 +30,7 @@ The desktop app supports Linux x86_64. Follow the [development guide](docs/devel
 ## Acknowledgments
 
 Some LDOS site adapters draw on [gallery-dl](https://codeberg.org/mikf/gallery-dl) extractors. Thank you to Mike Fährmann and all gallery-dl contributors for their years of work researching these sites and maintaining the extractors.
+
+## License
+
+LDOS is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and third-party notices.

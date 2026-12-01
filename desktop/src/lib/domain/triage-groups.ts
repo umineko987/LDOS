@@ -15,6 +15,12 @@ export function memberKept(member: Pick<TriageMember, "disposition" | "selected"
   return member.disposition === "kept" || (member.disposition === "pending" && member.selected);
 }
 
+/** 清洗里待定且未定夺的图默认剔除（不因为后端 selected=true 而默认保留）；已落地的仍看 disposition。 */
+function cleanItemKept(member: Pick<CleanItem, "decided" | "disposition" | "selected">): boolean {
+  if (!member.decided && member.disposition === "pending") return false;
+  return memberKept(member);
+}
+
 export interface CleanBatch extends TriageGroupInit {
   readonly members: readonly CleanItem[];
 }
@@ -24,7 +30,7 @@ export function cleanBatches(items: readonly CleanItem[], size = CLEAN_BATCH): C
   const batches: CleanBatch[] = [];
   for (let start = 0; start < items.length; start += step) {
     const members = items.slice(start, start + step);
-    const kept = members.filter(memberKept).map((member) => member.asset_id);
+    const kept = members.filter(cleanItemKept).map((member) => member.asset_id);
     batches.push({
       // 第一张图的 id：列表顺序固定（按审核里的组序），同一批跨翻页、重新拉取都不变。
       id: `batch:${members[0]!.asset_id}`,

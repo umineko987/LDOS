@@ -23,7 +23,12 @@
   const timeTitle = $derived(active ? formatTimestamp(job.started_at, i18n.current) : `${formatTimestamp(ended, i18n.current)} · ${m.jobs_duration({ time: elapsed })}`);
 </script>
 
-<li class={cn("flex flex-col gap-1 border-b border-line py-2.5", className)} data-job={job.id} data-kind={job.kind} data-status={job.status}>
+<li
+  class={cn("flex flex-col gap-1.5 border-b border-line py-3 transition-colors", className)}
+  data-job={job.id}
+  data-kind={job.kind}
+  data-status={job.status}
+>
   <div class="flex min-w-0 items-center gap-2">
     <StatusIcon status={job.status} />
     <span class="min-w-0 flex-1 truncate text-sm text-fg" title={job.title}>{job.title}</span>
@@ -38,7 +43,7 @@
     {/if}
   </div>
   <div class="flex min-w-0 items-center gap-1.5 pl-[22px] text-2xs text-fg3">
-    <span class="truncate">{kindLabel(job.kind)}</span>
+    <span class="truncate">{kindLabel(job.kind, job.ref)}</span>
     <span aria-hidden="true">·</span>
     <span class={cn("flex-none", TONE_TEXT[statusTone(job.status)])} data-testid="job-status">{statusLabel(job.status)}</span>
     {#if job.total !== null && job.total !== undefined && job.total > 0}

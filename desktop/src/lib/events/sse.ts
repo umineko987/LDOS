@@ -3,7 +3,7 @@
 // - 每条事件先按 DomainEvents 校验，合格的交给总线；不认识的事件和坏载荷直接丢掉。
 // - 断线时自己关掉 EventSource（不让浏览器按 3s 自动重连），按封顶的指数退避重连，
 //   带上最后收到的事件 id（`?last_event_id=`），后端从那里补发。
-// - 补不上时后端发 `resync`：转发给总线（页面重拉自己的查询），同时重拉任务快照。
+// - 补不上时后端发 `resync`：关闭有缺口的流，重拉快照成功后通知总线，再从快照游标接续。
 // EventSource 由工厂注入，单元测试不需要真实连接。
 
 import { fetchJobSnapshot, plainText, sanitizeEventId, sanitizeJob, type Job, type JobSnapshot } from "#lib/api/queries/jobs.ts";
@@ -191,14 +191,13 @@ export function startRealtime({
 
   /** 返回快照是否成功；失败时不动现有任务表。 */
   async function refreshSnapshot(): Promise<boolean> {
-    snapshot?.abort();
     const controller = new AbortController();
     snapshot = controller;
     try {
       const result = await loadSnapshot(controller.signal);
       if (stopped || controller.signal.aborted) return false;
       onSnapshot(result.items);
-      if (!cursor) cursor = result.lastEventId;
+      cursor = result.lastEventId;
       return true;
     } catch {
       return false;
@@ -231,26 +230,34 @@ export function startRealtime({
       if (openedAt !== null && now() - openedAt >= stableMs) attempt = 0;
       retry(open);
     });
-    current.addEventListener("hello", track);
+    current.addEventListener("hello", (event) => {
+      if (source === current) track(event);
+    });
     for (const kind of DOMAIN_EVENT_KINDS) {
       current.addEventListener(kind, (event) => {
         if (source !== current) return;
         const payload = parseDomainEvent(kind, (event as MessageEvent).data);
-        track(event);
-        if (payload === null) return;
-        if (kind === "resync") {
-          const marker = payload as DomainEvents["resync"];
-          if (marker.last_event_id) cursor = marker.last_event_id;
-          void refreshSnapshot();
+        if (kind === "resync" && payload !== null) {
+          source = null;
+          current.close();
+          setState("connecting");
+          void begin(payload as DomainEvents["resync"]);
+          return;
         }
-        bus.dispatch(kind, payload);
+        track(event);
+        if (payload !== null) bus.dispatch(kind, payload);
       });
     }
   }
 
-  async function begin() {
-    if (await refreshSnapshot()) open();
-    else retry(() => void begin());
+  async function begin(marker?: DomainEvents["resync"]) {
+    if (stopped) return;
+    if (await refreshSnapshot()) {
+      if (marker) bus.dispatch("resync", marker);
+      open();
+    } else {
+      retry(() => void begin(marker));
+    }
   }
 
   void begin();

@@ -33,12 +33,14 @@ func fail(w http.ResponseWriter, err error, vault bool) {
 		}
 	}
 	if vault {
-		switch status {
-		case 404:
+		switch {
+		case code == "authorization_legacy_proxy_unselected":
+			message = legacyProxyUnselectedMessage
+		case status == 404:
 			message = "授权目标或会话不存在"
-		case 422:
+		case status == 422:
 			message = "授权请求不符合安全约束"
-		case 413:
+		case status == 413:
 			message = "授权请求体过大"
 		default:
 			message = "授权状态冲突或操作暂时不可用"
@@ -136,7 +138,32 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/auth/{site}/login/{session}", wrap(200, vaultLogin, func(r *http.Request) (map[string]any, error) {
 		return s.CancelLogin(r.Context(), r.PathValue("site"), r.PathValue("session"))
 	}))
+	mux.HandleFunc("POST /api/v1/auth/{site}/login/{session}/complete", wrap(200, vaultLogin, func(r *http.Request) (map[string]any, error) {
+		return s.CompleteLogin(r.Context(), r.PathValue("site"), r.PathValue("session"))
+	}))
+	mux.HandleFunc("PUT /api/v1/auth/{site}/cookies", wrap(200, VaultStatus, func(r *http.Request) (map[string]any, error) {
+		value, err := bodyString(r, "cookies", true, 512<<10, 512<<10)
+		if err != nil {
+			return nil, err
+		}
+		return s.ImportCookies(r.Context(), r.PathValue("site"), value)
+	}))
+	mux.HandleFunc("PUT /api/v1/auth/pixiv/token", wrap(200, VaultStatus, func(r *http.Request) (map[string]any, error) {
+		value, err := bodyString(r, "refresh_token", true, 4096, 1024)
+		if err != nil {
+			return nil, err
+		}
+		return s.ImportPixivToken(r.Context(), value)
+	}))
 	mux.HandleFunc("POST /api/v1/auth/pixiv/oauth/start", wrap(200, func(row map[string]any) map[string]any { return object(vaultSession(row, "pixiv")) }, func(r *http.Request) (map[string]any, error) { return s.Start(r.Context(), "pixiv") }))
+	mux.HandleFunc("POST /api/v1/auth/pixiv/oauth/manual", wrap(200, vaultPixivManual, func(r *http.Request) (map[string]any, error) { return s.StartPixivManual(r.Context()) }))
+	mux.HandleFunc("POST /api/v1/auth/pixiv/oauth/complete", wrap(200, VaultStatus, func(r *http.Request) (map[string]any, error) {
+		value, err := bodyString(r, "code", false, 8192, 8192)
+		if err != nil {
+			return nil, err
+		}
+		return s.CompletePixivOAuth(r.Context(), value)
+	}))
 	mux.HandleFunc("DELETE /api/v1/auth/pixiv/oauth/session", wrap(200, VaultStatus, func(r *http.Request) (map[string]any, error) { return s.CancelPixiv(r.Context()) }))
 	return mux
 }

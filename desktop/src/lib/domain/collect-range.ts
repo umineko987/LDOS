@@ -331,6 +331,7 @@ export function detectNewItemsBoundary(items: readonly CollectBrowseItem[]): num
 }
 
 export function selectOnlyNewItems(
+  source: Pick<CollectSourceSpec, "unit_kind">,
   state: SourceSelectionState,
   items: readonly CollectBrowseItem[],
 ): SourceSelectionState {
@@ -344,6 +345,12 @@ export function selectOnlyNewItems(
       includedItems: {},
       excludedIds: [],
     };
+  }
+  if (source.unit_kind === "page") {
+    const includedItems = Object.fromEntries(
+      items.slice(0, boundary).filter(isCollectableItem).map((item) => [item.id, toSubmitItem(item)]),
+    );
+    return { ...state, enabled: true, mode: "explicit", includedItems, excludedIds: [], anchorId: null };
   }
   return {
     ...state,
@@ -413,8 +420,8 @@ export function estimateSelectedCount(
       return { count: extraCount, approximate: false };
     case "top_n":
       return {
-        count: Math.max(0, state.topN - excludedCount) + extraCount,
-        approximate: excludedCount > 0 || extraCount > 0 || (source.total ?? 0) === 0,
+        count: Math.max(0, Math.min(state.topN, source.total ?? state.topN) - excludedCount) + extraCount,
+        approximate: excludedCount > 0 || extraCount > 0 || source.total == null,
       };
     case "pages":
       return {
@@ -422,7 +429,7 @@ export function estimateSelectedCount(
         approximate: false,
       };
     case "all":
-      if (source.total && source.total > 0) {
+      if (source.total != null) {
         return {
           count: Math.max(0, source.total - excludedCount),
           approximate: false,
@@ -457,7 +464,7 @@ export function compileSourceRange(
   source: CollectSourceSpec,
   state: SourceSelectionState,
 ): CollectSubmitRange | null {
-  if (!state.enabled) return null;
+  if (!state.enabled || (source.kind === "single_work" && state.excludedIds.length > 0)) return null;
   const items = Object.values(state.includedItems);
 
   if (source.site === "exhentai") {
@@ -482,6 +489,7 @@ export function compileSourceRange(
         ...(extraPages.length > 0 ? { extra_pages: extraPages } : {}),
       };
     }
+    if (state.mode !== "all") return null;
     return {
       mode: "all",
       ...(excludedPages.length > 0 ? { excluded_pages: excludedPages } : {}),

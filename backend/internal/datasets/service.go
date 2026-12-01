@@ -22,10 +22,12 @@ type Record = map[string]any
 
 // Catalog performs catalog-owned mutations. ImportSource must enforce source
 // overlap policy; datasets resolves already indexed ancestors before calling it.
-// StartScan should treat an already running scan as success.
+// StartScan should treat an already running scan as success. StartBatchScan
+// must arrange a scan that covers the given terminal batch timestamp.
 type Catalog interface {
 	ImportSource(context.Context, string, string) (string, error)
 	StartScan(context.Context, string) error
+	StartBatchScan(context.Context, string, float64) error
 }
 
 // Images allows main to supply gallery's safe reader and shared filesystem lock.
@@ -52,7 +54,8 @@ type Dependencies struct {
 	Crawls   Crawls
 
 	// RegisterExport receives the final path and a borrowed descriptor for the durable copy.
-	RegisterExport func(context.Context, string, *os.File) error
+	// On success it returns the indexed source ID and directory ID of that copy.
+	RegisterExport func(context.Context, string, *os.File) (sourceID, directoryID string, err error)
 }
 
 type Error struct {
