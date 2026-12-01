@@ -9,7 +9,7 @@ import (
 func TestModelSettingsAndDesktopRelocation(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config.json")
-	content := `{"runtime_dir":"/obsolete/runtime","database_path":"/obsolete/db","gallery":{"cache_file":"/obsolete/cache.sqlite3","migrate_default_auth":true},"dedup":{"device":"cpu","workers":2,"python_executable":"custom/bin/python","model_dir":"/obsolete/models"},"tagger":{"python_executable":"python-custom","cache_path":"/obsolete/tags.sqlite3"}}`
+	content := `{"runtime_dir":"/obsolete/runtime","settings_dir":"/obsolete/settings","database_path":"/obsolete/db","gallery":{"cache_file":"/obsolete/cache.sqlite3","migrate_default_auth":true},"dedup":{"device":"cpu","workers":2,"python_executable":"custom/bin/python","model_dir":"/obsolete/models"},"tagger":{"python_executable":"python-custom","cache_path":"/obsolete/tags.sqlite3"}}`
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestModelSettingsAndDesktopRelocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.DatabasePath != filepath.Join(data, "runtime/backend.sqlite3") || loaded.Gallery.CacheFile != filepath.Join(data, "credentials", "managed", "gallery-dl-cache.sqlite3") || loaded.Dedup.PythonExecutable != python || loaded.Tagger.PythonExecutable != python || loaded.Gallery.MigrateDefaultAuth || loaded.Tagger.CachePath != filepath.Join(data, "tagger/tags.sqlite3") || loaded.Dedup.ModelDir != filepath.Join(data, "models") || loaded.Dedup.WorkerScript != filepath.Join(resource, "app/dedup_review_worker.py") {
+	if loaded.DatabasePath != filepath.Join(data, "runtime/backend.sqlite3") || loaded.SettingsDir != filepath.Join(data, "runtime") || loaded.Gallery.CacheFile != filepath.Join(data, "credentials", "managed", "gallery-dl-cache.sqlite3") || loaded.Dedup.PythonExecutable != python || loaded.Tagger.PythonExecutable != python || loaded.Gallery.MigrateDefaultAuth || loaded.Tagger.CachePath != filepath.Join(data, "tagger/tags.sqlite3") || loaded.Dedup.ModelDir != filepath.Join(data, "models") || loaded.Dedup.WorkerScript != filepath.Join(resource, "app/dedup_review_worker.py") {
 		t.Fatal("packaged paths were not relocated")
 	}
 	if loaded.Dedup.Device != "cpu" || loaded.Dedup.Workers != 2 {

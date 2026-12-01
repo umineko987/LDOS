@@ -271,3 +271,44 @@ func TestProbeUsesControlledResults(t *testing.T) {
 		t.Fatal(string(encoded))
 	}
 }
+
+func TestSettingsDirDiagnosticsAndProxySources(t *testing.T) {
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"runtime_dir":"runtime","settings_dir":"settings","proxy":{"enabled":true,"auto_start":false},"dedup":{"enabled":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := config.Load(cfgPath, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.RuntimeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := proxysources.New(s.Proxy.SourceSettings(), s.EffectiveSettingsDir(), s.ProjectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managed.AddSubscription("https://managed.example.test/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ProjectProxy(s, nil, nil); got["status"] != "ok" || got["source_count"] != 1 {
+		t.Fatalf("ProjectProxy did not read from settings_dir: %v", got)
+	}
+	diagCfg, err := json.Marshal(Config(s, "diagnostics"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(diagCfg), s.SettingsDir) {
+		t.Fatal("diagnostics config leaked settings_dir")
+	}
+	service := New(context.Background(), func() config.Settings { return s })
+	defer service.Stop()
+	doctor := service.Doctor(context.Background())["components"].(Snapshot)
+	if got, ok := doctor["settings_permissions"]; !ok || got["status"] != "ok" {
+		t.Fatalf("expected settings_permissions=ok when settings_dir differs from runtime_dir: %v", got)
+	}
+	if got := doctor["project_proxy"]; got["status"] != "ok" || got["source_count"] != 1 {
+		t.Fatalf("doctor project_proxy did not read settings_dir: %v", got)
+	}
+}

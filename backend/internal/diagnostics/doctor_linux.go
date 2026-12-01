@@ -63,6 +63,9 @@ func (s *Service) Doctor(ctx context.Context) map[string]any {
 	items := Snapshot{"linux": check(runtime.GOOS == "linux", "Linux 主机"), "backend_go": component("ok", "Go 业务后端 "+runtime.Version(), true),
 		"gallery_native": component("ok", "使用内置采集引擎", true), "config": check(configOK, "正式配置文件及 0600 权限"), "sqlite": database,
 		"sqlite_file_permissions": privateFiles("SQLite 主文件与 sidecar", settings.DatabasePath, settings.DatabasePath+"-wal", settings.DatabasePath+"-shm"), "runtime_permissions": privateDirectory(settings.RuntimeDir, "runtime 目录"), "credentials_permissions": privateDirectory(filepath.Dir(settings.Gallery.CacheFile), "credentials/managed 目录"), "model_cache_permissions": modelPermissions, "external_output_permissions": output, "install_proxy": install, "project_proxy": ProjectProxy(settings, nil, nil), "mihomo": Core(settings), "chrome": chrome(settings)}
+	if settings.EffectiveSettingsDir() != settings.RuntimeDir {
+		items["settings_permissions"] = privateDirectory(settings.EffectiveSettingsDir(), "settings 目录")
+	}
 	for name, item := range s.Models(ctx, true) {
 		items[name] = item
 	}

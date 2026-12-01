@@ -89,7 +89,7 @@ func run(args []string) error {
 		}
 	}()
 	proxy.start(ctx, settings.Proxy)
-	downloadSettings := downloads.NewWithPool(settings.RuntimeDir, downloadPool{pool: proxy.pool})
+	downloadSettings := downloads.NewWithPool(settings.EffectiveSettingsDir(), downloadPool{pool: proxy.pool})
 	auth, vault, err := newAuthorizationRuntime(ctx, settings, downloadSettings)
 	if err != nil {
 		return fmt.Errorf("initialize native authorization: %w", err)

@@ -23,6 +23,9 @@ func TestExistingConfigurationAndEnvironment(t *testing.T) {
 	if s.DatabasePath != filepath.Join(dir, "runtime", "backend.sqlite3") || s.DefaultOutputRoot != filepath.Join(dir, "runtime", "downloads") {
 		t.Fatal(s)
 	}
+	if s.SettingsDir != s.RuntimeDir || s.EffectiveSettingsDir() != s.RuntimeDir {
+		t.Fatalf("default settings_dir should match runtime_dir: %+v", s)
+	}
 	if len(s.Server.CORSOrigins) != 2 || s.Server.CORSOrigins[1] != "http://localhost:1420" {
 		t.Fatal(s.Server.CORSOrigins)
 	}
@@ -59,5 +62,27 @@ func TestNormalizeOrigin(t *testing.T) {
 		if _, err := NormalizeOrigin(raw); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
+	}
+}
+
+func TestSettingsDirResolutionAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"runtime_dir":"runtime-ephemeral","settings_dir":"persistent-settings"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.RuntimeDir != filepath.Join(dir, "runtime-ephemeral") {
+		t.Fatalf("unexpected runtime_dir: %s", s.RuntimeDir)
+	}
+	if s.SettingsDir != filepath.Join(dir, "persistent-settings") || s.EffectiveSettingsDir() != s.SettingsDir {
+		t.Fatalf("unexpected settings_dir: %s", s.SettingsDir)
+	}
+	direct := Settings{RuntimeDir: filepath.Join(dir, "runtime-only")}
+	if direct.EffectiveSettingsDir() != direct.RuntimeDir {
+		t.Fatalf("direct Settings fallback failed: %s", direct.EffectiveSettingsDir())
 	}
 }
