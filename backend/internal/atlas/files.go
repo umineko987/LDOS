@@ -93,7 +93,13 @@ func readRecord(path string) (Record, error) {
 	return v, nil
 }
 func (s *Service) current(id string) string {
-	v, e := readRecord(filepath.Join(s.root, id, "current.json"))
+	return s.pointer(id, "current.json")
+}
+func (s *Service) latest(id string) string {
+	return s.pointer(id, "latest.json")
+}
+func (s *Service) pointer(id, name string) string {
+	v, e := readRecord(filepath.Join(s.root, id, name))
 	if e != nil {
 		return ""
 	}
@@ -136,7 +142,7 @@ func (s *Service) loadRun(id, run string) (loadedRun, bool) {
 	return loaded, true
 }
 func (s *Service) discard(id, run string) {
-	if !runID.MatchString(run) || run == s.current(id) {
+	if !runID.MatchString(run) || run == s.current(id) || run == s.latest(id) {
 		return
 	}
 	path := s.runDir(id, run)
@@ -203,13 +209,14 @@ func (s *Service) cleanupOrphans(ctx context.Context) error {
 			continue
 		}
 		current := s.current(id)
+		latest := s.latest(id)
 		runs, e := os.ReadDir(filepath.Join(path, "runs"))
 		if e != nil {
 			continue
 		}
 		completed := []string{}
 		for _, r := range runs {
-			if r.Name() != current && runID.MatchString(r.Name()) {
+			if r.Name() != current && r.Name() != latest && runID.MatchString(r.Name()) {
 				dir := s.runDir(id, r.Name())
 				if safePath(dir) == nil && regularFile(filepath.Join(dir, "atlas.json")) && regularFile(filepath.Join(dir, "run.json")) {
 					completed = append(completed, r.Name())
@@ -217,7 +224,13 @@ func (s *Service) cleanupOrphans(ctx context.Context) error {
 			}
 		}
 		sort.Strings(completed)
-		keep := map[string]bool{current: true}
+		keep := map[string]bool{}
+		if current != "" {
+			keep[current] = true
+		}
+		if latest != "" {
+			keep[latest] = true
+		}
 		if len(completed) > 0 {
 			keep[completed[len(completed)-1]] = true
 		}

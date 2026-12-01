@@ -137,8 +137,16 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 		return nil, "", e
 	}
 	snapshot := s.State(id)
-	run := s.current(id)
-	loaded, ok := s.loadRun(id, run)
+	activeRunID := s.current(id)
+	activeLoaded, activeOK := s.loadRun(id, activeRunID)
+	latestRunID := s.latest(id)
+	latestLoaded, latestOK := s.loadRun(id, latestRunID)
+	run := activeRunID
+	loaded, ok := activeLoaded, activeOK
+	if !ok && latestOK {
+		run, loaded, ok = latestRunID, latestLoaded, true
+	}
+	showingPrevious := activeOK && latestOK && latestRunID != activeRunID
 	members, e := s.members(ctx, id)
 	if e != nil {
 		return nil, "", e
@@ -177,39 +185,59 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 		}
 	}
 	captionWritable := map[string]bool{}
-	if full && len(atlasItems) > 0 {
-		exportable, err := s.deps.Datasets.StageInput(ctx, id, "export")
-		if err != nil {
-			return nil, "", err
-		}
-		for _, m := range exportable {
-			captionWritable[text(m["asset_id"])] = true
+	for aid := range current {
+		captionWritable[aid] = true
+	}
+	overlayVersions := map[string]string{}
+	if ovRows, ovErr := s.deps.Store.QueryRows(ctx, "SELECT asset_id,row_version FROM dataset_captions WHERE dataset_id=?", id); ovErr == nil {
+		for _, r := range ovRows {
+			overlayVersions[text(r["asset_id"])] = scalar(r["row_version"])
 		}
 	}
 	trigger := strings.TrimSpace(text(dataset["trigger_word"]))
 	captionSignature := sha1.New()
 	captionSignature.Write([]byte(trigger + "\n"))
 	for _, m := range members {
+		aid := text(m["asset_id"])
 		parts := []string{}
 		for _, k := range []string{"asset_id", "name", "txt_version", "txt_state", "txt_size_bytes", "txt_modified_ns"} {
 			parts = append(parts, scalar(m[k]))
 		}
-		parts = append(parts, strconv.FormatBool(captionWritable[text(m["asset_id"])]))
+		parts = append(parts, strconv.FormatBool(captionWritable[aid]))
+		if ov, ok := overlayVersions[aid]; ok {
+			parts = append(parts, "ov:"+ov)
+		}
 		captionSignature.Write([]byte(strings.Join(parts, "\x00") + "\n"))
 	}
-	var runValue any
+	var runValue, latestValue any
 	if run != "" {
 		runValue = run
 	}
-	etagInput, _ := json.Marshal([]any{runValue, status, snapshot["progress"], snapshot["error"], digest, snapshot["availability"], hex.EncodeToString(captionSignature.Sum(nil))})
+	if latestOK && latestRunID != "" {
+		latestValue = latestRunID
+	}
+	etagInput, _ := json.Marshal([]any{runValue, latestValue, showingPrevious, status, snapshot["progress"], snapshot["error"], digest, snapshot["availability"], hex.EncodeToString(captionSignature.Sum(nil))})
 	sum := sha1.Sum(etagInput)
 	etag := "W/\"" + hex.EncodeToString(sum[:])[:32] + "\""
 	if full && ETagMatches(condition, etag) {
 		return nil, etag, nil
 	}
-	result := Record{"dataset_id": id, "status": status, "progress": snapshot["progress"], "error": snapshot["error"], "availability": snapshot["availability"], "running_run_id": snapshot["run_id"], "cached": false, "run": nil, "stale": stale, "current_digest": digest, "delta": Record{"added": added, "changed": changed, "removed_asset_ids": removed}}
+	result := Record{"dataset_id": id, "status": status, "progress": snapshot["progress"], "error": snapshot["error"], "availability": snapshot["availability"], "running_run_id": snapshot["run_id"], "cached": false, "run": nil, "latest_run": nil, "showing_previous": showingPrevious, "stale": stale, "current_digest": digest, "delta": Record{"added": added, "changed": changed, "removed_asset_ids": removed}}
 	if ok {
 		result["run"] = Record{"run_id": run, "input_digest": loaded.meta["input_digest"], "started_at": loaded.meta["started_at"], "finished_at": loaded.meta["finished_at"], "options": options, "method": loaded.payload["method"], "params": object(loaded.payload["params"]), "counts": object(loaded.payload["counts"])}
+	}
+	if showingPrevious {
+		latestSkipped := append(append([]any{}, array(latestLoaded.meta["skipped"])...), array(latestLoaded.payload["skipped"])...)
+		result["latest_run"] = Record{
+			"run_id":       latestRunID,
+			"input_digest": latestLoaded.meta["input_digest"],
+			"started_at":   latestLoaded.meta["started_at"],
+			"finished_at":  latestLoaded.meta["finished_at"],
+			"options":      object(latestLoaded.meta["options"]),
+			"counts":       object(latestLoaded.payload["counts"]),
+			"empty":        len(array(latestLoaded.payload["items"])) == 0,
+			"skipped":      latestSkipped,
+		}
 	}
 	if !full {
 		return result, etag, nil
@@ -235,7 +263,7 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 			sizes[int(number(item["cluster"]))]++
 		}
 	}
-	captions, e := s.captions(ctx, live)
+	captions, e := s.captions(ctx, id, live)
 	if e != nil {
 		return nil, "", e
 	}
@@ -300,29 +328,44 @@ func (s *Service) build(ctx context.Context, id string, full bool, condition str
 	result["hints"] = Record{"share_threshold": .08, "outlier_threshold": threshold, "over_represented": over, "outliers": outlierIDs}
 	return result, etag, nil
 }
-func (s *Service) captions(ctx context.Context, items []Record) (map[string]string, error) {
+func (s *Service) captions(ctx context.Context, datasetID string, items []Record) (map[string]string, error) {
 	ids := []string{}
 	for _, v := range items {
 		ids = append(ids, text(v["asset_id"]))
 	}
+	var result map[string]string
 	if s.deps.Gallery.Captions != nil {
-		return s.deps.Gallery.Captions(ctx, ids)
-	}
-	result := map[string]string{}
-	for start := 0; start < len(ids); start += 400 {
-		end := min(start+400, len(ids))
-		args := []any{}
-		marks := []string{}
-		for _, id := range ids[start:end] {
-			args = append(args, id)
-			marks = append(marks, "?")
-		}
-		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,txt_content FROM gallery_search_index WHERE asset_id IN ("+strings.Join(marks, ",")+")", args...)
+		var e error
+		result, e = s.deps.Gallery.Captions(ctx, ids)
 		if e != nil {
 			return nil, e
 		}
-		for _, r := range rows {
-			result[text(r["asset_id"])] = text(r["txt_content"])
+	} else {
+		result = map[string]string{}
+		for start := 0; start < len(ids); start += 400 {
+			end := min(start+400, len(ids))
+			args := []any{}
+			marks := []string{}
+			for _, id := range ids[start:end] {
+				args = append(args, id)
+				marks = append(marks, "?")
+			}
+			rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,txt_content FROM gallery_search_index WHERE asset_id IN ("+strings.Join(marks, ",")+")", args...)
+			if e != nil {
+				return nil, e
+			}
+			for _, r := range rows {
+				result[text(r["asset_id"])] = text(r["txt_content"])
+			}
+		}
+	}
+	if len(ids) > 0 {
+		ovRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id=?", datasetID)
+		if e != nil {
+			return nil, e
+		}
+		for _, r := range ovRows {
+			result[text(r["asset_id"])] = text(r["caption_text"])
 		}
 	}
 	return result, nil

@@ -161,6 +161,14 @@ func (s *Service) Apply(ctx context.Context, id, stage, runID string, groups []G
 		return nil, e
 	}
 	rid := text(run["ref_id"])
+	findingRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id FROM dataset_run_findings WHERE run_id=? AND recommended=0", runID)
+	if e != nil {
+		return nil, e
+	}
+	autoFindings := map[string]bool{}
+	for _, r := range findingRows {
+		autoFindings[text(r["asset_id"])] = true
+	}
 	plans := []groupPlan{}
 	for _, g := range groups {
 		r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM gallery_review_groups WHERE review_id=? AND id=?", rid, g.GroupID)
@@ -233,12 +241,25 @@ func (s *Service) Apply(ctx context.Context, id, stage, runID string, groups []G
 					}
 					kept = append(kept, aid)
 				case "rejected":
-					reason := "triage"
-					if prev := old[aid]; auto && prev != nil && prev.Decision == "exclude" {
-						reason = prev.Reason
-					}
-					if e := setDecision(ctx, tx, id, stage, aid, "exclude", reason); e != nil {
-						return e
+					if auto && autoFindings[aid] {
+						// Asset is already auto-excluded by the active run's findings;
+						// only remove a prior user override instead of writing a sticky user row.
+						if old[aid] != nil {
+							if _, e := tx.ExecContext(ctx, "DELETE FROM dataset_decisions WHERE dataset_id=? AND stage=? AND asset_id=?", id, stage, aid); e != nil {
+								return e
+							}
+							if _, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", now(), id); e != nil {
+								return e
+							}
+						}
+					} else {
+						reason := "triage"
+						if prev := old[aid]; auto && prev != nil && prev.Decision == "exclude" {
+							reason = prev.Reason
+						}
+						if e := setDecision(ctx, tx, id, stage, aid, "exclude", reason); e != nil {
+							return e
+						}
 					}
 					rejected = append(rejected, aid)
 				case "failed":

@@ -21,15 +21,16 @@ var categories = []string{"general", "character", "copyright", "quality", "meta"
 var plainTag = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 type FromTaggerOptions struct {
-	Models          []string                      `json:"models"`
-	Mode            string                        `json:"mode"`
-	Thresholds      map[string]map[string]float64 `json:"thresholds"`
-	Categories      []string                      `json:"categories"`
-	KeepUnderscores bool                          `json:"keep_underscores"`
-	EscapeParens    bool                          `json:"escape_parens"`
-	AssetIDs        []string                      `json:"asset_ids"`
-	DryRun          bool                          `json:"dry_run"`
-	SampleLimit     int                           `json:"sample_limit"`
+	Models           []string                      `json:"models"`
+	Mode             string                        `json:"mode"`
+	Thresholds       map[string]map[string]float64 `json:"thresholds"`
+	Categories       []string                      `json:"categories"`
+	KeepUnderscores  bool                          `json:"keep_underscores"`
+	EscapeParens     bool                          `json:"escape_parens"`
+	AssetIDs         []string                      `json:"asset_ids"`
+	DryRun           bool                          `json:"dry_run"`
+	ExpectedVersions map[string]string             `json:"expected_versions"`
+	SampleLimit      int                           `json:"sample_limit"`
 }
 
 func modelList(models []string) ([]string, error) {
@@ -93,7 +94,7 @@ func (s *Service) RunTag(ctx context.Context, id string, models []string, batchS
 	if s.deps.Tagger.Tag == nil || s.deps.Tagger.Cancel == nil {
 		return nil, fail(503, "tagger_unavailable", "打标服务未接入")
 	}
-	inputs, e := s.Inputs(ctx, id, "tag", nil)
+	inputs, e := s.Inputs(ctx, id, "export", nil)
 	if e != nil {
 		return nil, e
 	}
@@ -132,7 +133,7 @@ func (s *Service) RunTag(ctx context.Context, id string, models []string, batchS
 		_ = s.deps.Tagger.Cancel(context.Background(), jobID)
 		return nil, e
 	}
-	j := &tagJob{runID: text(run["run_id"]), jobID: jobID, cancel: cancel, done: make(chan struct{})}
+	j := &tagJob{datasetID: id, runID: text(run["run_id"]), jobID: jobID, cancel: cancel, done: make(chan struct{})}
 	s.mu.Lock()
 	if s.stopped {
 		cancel()
@@ -309,7 +310,7 @@ func (s *Service) Candidates(ctx context.Context, id string, models []string, fl
 	if e != nil {
 		return "", nil, e
 	}
-	inputs, e := s.Inputs(ctx, id, "tag", nil)
+	inputs, e := s.Inputs(ctx, id, "export", nil)
 	if e != nil {
 		return "", nil, e
 	}
@@ -565,5 +566,5 @@ func (s *Service) CaptionsFromTagger(ctx context.Context, id string, o FromTagge
 		return nil, fail(503, "captions_unavailable", "caption 服务未接入")
 	}
 	params := Row{"models": models, "thresholds": o.Thresholds, "categories": o.Categories, "keep_underscores": o.KeepUnderscores, "escape_parens": o.EscapeParens, "effective": effective}
-	return s.deps.ApplyCaptions(ctx, id, captions.TaggerOptions{Tags: tags, Unavailable: unavailable, AssetIDs: ids, Mode: o.Mode, Params: params, DryRun: o.DryRun, SampleLimit: o.SampleLimit})
+	return s.deps.ApplyCaptions(ctx, id, captions.TaggerOptions{Tags: tags, Unavailable: unavailable, AssetIDs: ids, Mode: o.Mode, Params: params, DryRun: o.DryRun, ExpectedVersions: o.ExpectedVersions, SampleLimit: o.SampleLimit})
 }

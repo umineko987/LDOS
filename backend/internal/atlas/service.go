@@ -131,7 +131,7 @@ func (s *Service) require(ctx context.Context, id string) (Record, error) {
 	if !datasetID.MatchString(id) {
 		return nil, failure(404, "dataset_not_found", "数据集不存在")
 	}
-	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=?", id)
+	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=? AND lifecycle_state='active'", id)
 	if e != nil {
 		return nil, e
 	}
@@ -140,8 +140,45 @@ func (s *Service) require(ctx context.Context, id string) (Record, error) {
 	}
 	return r, nil
 }
+
+// CancelForDeletion cancels any in-flight Atlas run for a dataset being deleted
+// and cleans up its on-disk artifacts without requiring lifecycle_state='active'.
+func (s *Service) CancelForDeletion(ctx context.Context, id string) error {
+	s.mu.Lock()
+	active := s.active[id]
+	if active != nil {
+		active.cancel()
+	}
+	delete(s.failures, id)
+	s.mu.Unlock()
+	if active != nil {
+		select {
+		case <-active.finished:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.cacheMu.Lock()
+	order := []string{}
+	for _, key := range s.cacheOrder {
+		if len(key) > len(id)+1 && key[:len(id)+1] == id+"/" {
+			delete(s.cache, key)
+		} else {
+			order = append(order, key)
+		}
+	}
+	s.cacheOrder = order
+	s.cacheMu.Unlock()
+	if datasetID.MatchString(id) {
+		dir := filepath.Join(s.root, id)
+		if safePath(dir) == nil {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	return nil
+}
 func (s *Service) members(ctx context.Context, id string) ([]Record, error) {
-	return s.deps.Datasets.StageInput(ctx, id, "tag")
+	return s.deps.Datasets.StageInput(ctx, id, "export")
 }
 func (s *Service) runDir(id, run string) string { return filepath.Join(s.root, id, "runs", run) }
 func (s *Service) publish(id, status, run string) {

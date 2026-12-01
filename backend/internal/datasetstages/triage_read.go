@@ -100,7 +100,7 @@ func (s *Service) DedupGroups(ctx context.Context, id string, o PageOptions) (Ro
 	}
 	total := len(selected)
 	selected = selected[min(o.Offset, total):min(o.Offset+o.Limit, total)]
-	decisions, e := s.decisions(ctx, id, "dedup")
+	decisions, e := s.effectiveDecisions(ctx, id, "dedup")
 	if e != nil {
 		return nil, e
 	}
@@ -156,7 +156,7 @@ func (s *Service) CleanItems(ctx context.Context, id string, o PageOptions) (Row
 	if e != nil {
 		return nil, e
 	}
-	decisions, e := s.decisions(ctx, id, "clean")
+	decisions, e := s.effectiveDecisions(ctx, id, "clean")
 	if e != nil {
 		return nil, e
 	}

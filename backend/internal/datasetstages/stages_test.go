@@ -396,9 +396,14 @@ func TestTriageRunGroupsApplyUndoFunnelAndActualFailures(t *testing.T) {
 	if u["undone_groups"] != 1 {
 		t.Fatal(u)
 	}
-	d, e := f.s.decisions(context.Background(), "d", "dedup")
+	rawUser, e := f.s.decisions(context.Background(), "d", "dedup")
 	must(t, e)
-	if d["a"] != nil || d["b"] != nil || text(d["c"]["reason"]) != "auto_exact" {
+	if len(rawUser) != 0 {
+		t.Fatalf("expected no sticky user decisions after undo, got %v", rawUser)
+	}
+	d, e := f.s.effectiveDecisions(context.Background(), "d", "dedup")
+	must(t, e)
+	if d["a"] != nil || d["b"] != nil || text(d["c"]["reason"]) != "auto_exact" || text(d["c"]["origin"]) != "auto" {
 		t.Fatal(d)
 	}
 	f.failAsset = "b"
@@ -505,9 +510,9 @@ func TestCleanFiltersAutomaticRestoreAndExpiredRuns(t *testing.T) {
 	}
 	_, e = f.s.Undo(context.Background(), "d", "clean", "")
 	must(t, e)
-	d, e := f.s.decisions(context.Background(), "d", "clean")
+	d, e := f.s.effectiveDecisions(context.Background(), "d", "clean")
 	must(t, e)
-	if text(d["c"]["reason"]) != "filter_character" {
+	if text(d["c"]["reason"]) != "filter_character" || text(d["c"]["origin"]) != "auto" {
 		t.Fatal(d)
 	}
 	f.exec("DELETE FROM gallery_reviews WHERE review_id=?", run["ref_id"])
@@ -647,9 +652,9 @@ func TestUndoPersistsAcrossServiceRestart(t *testing.T) {
 	if u2["undone_groups"] != 1 {
 		t.Fatal(u2)
 	}
-	d, e := f.s.decisions(context.Background(), "d", "dedup")
+	d, e := f.s.effectiveDecisions(context.Background(), "d", "dedup")
 	must(t, e)
-	if text(d["c"]["decision"]) != "exclude" || text(d["c"]["reason"]) != "auto_exact" {
+	if text(d["c"]["decision"]) != "exclude" || text(d["c"]["reason"]) != "auto_exact" || text(d["c"]["origin"]) != "auto" {
 		t.Fatalf("auto-excluded decision not restored: %v", d["c"])
 	}
 
@@ -675,5 +680,83 @@ func TestUndoPersistsAcrossServiceRestart(t *testing.T) {
 		if text(a["lifecycle_state"]) != "active" {
 			t.Fatalf("expected active gallery asset, got %v", a)
 		}
+	}
+}
+
+func TestT02DecisionLayeringRerunReturnsClearedAutoFindingsAndPreservesDedupUserApproval(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	// Run 1: c is auto-excluded by dedup.
+	summary1 := f.run("dedup")
+	run1 := object(summary1["run"])
+	run1ID := text(run1["run_id"])
+
+	// Machine auto-exclusion must live in dataset_run_findings, NOT dataset_decisions.
+	userOnly, e := f.s.decisions(ctx, "d", "dedup")
+	must(t, e)
+	if len(userOnly) != 0 {
+		t.Fatalf("machine finding polluted user dataset_decisions: %v", userOnly)
+	}
+	inTag, e := f.ds.StageInput(ctx, "d", "tag")
+	must(t, e)
+	if slices.ContainsFunc(inTag, func(r Row) bool { return text(r["asset_id"]) == "c" }) {
+		t.Fatalf("expected auto-excluded c to be absent from tag input: %v", inTag)
+	}
+
+	// User explicitly restores c in dedup.
+	_, e = f.s.Apply(ctx, "d", "dedup", run1ID, []GroupDecision{{GroupID: "auto", Keep: []string{"c"}}})
+	must(t, e)
+
+	// Run 2: dedup re-runs and still flags c as auto_exact; user's explicit approve must survive in BOTH dedup review and funnel!
+	summary2 := f.run("dedup")
+	if summary2["counts"].(map[string]int)["automatic_excluded"] != 0 {
+		t.Fatalf("dedup re-run overwrote user approval in review counts: %v", summary2["counts"])
+	}
+	inTag, e = f.ds.StageInput(ctx, "d", "tag")
+	must(t, e)
+	if !slices.ContainsFunc(inTag, func(r Row) bool { return text(r["asset_id"]) == "c" }) {
+		t.Fatalf("expected user-approved c to remain in tag input after dedup re-run: %v", inTag)
+	}
+
+	// Clearing user decisions for dedup restores active machine finding immediately.
+	cleared, e := f.ds.ClearStageDecisions(ctx, "d", "dedup")
+	must(t, e)
+	if cleared["cleared"] != int64(1) {
+		t.Fatalf("expected 1 cleared user decision, got %v", cleared)
+	}
+	inTag, e = f.ds.StageInput(ctx, "d", "tag")
+	must(t, e)
+	if slices.ContainsFunc(inTag, func(r Row) bool { return text(r["asset_id"]) == "c" }) {
+		t.Fatalf("expected c to revert to active machine auto-exclusion after clearing user overrides: %v", inTag)
+	}
+
+	// Run 3: re-run where c is NO LONGER flagged as auto-excluded -> c must automatically return!
+	f.createStatus = "analyzing"
+	summary3 := f.run("dedup")
+	run3 := object(summary3["run"])
+	f.exec("DELETE FROM gallery_review_images WHERE review_id=? AND group_id='auto'", run3["ref_id"])
+	f.exec("DELETE FROM gallery_review_groups WHERE review_id=? AND id='auto'", run3["ref_id"])
+	f.exec("UPDATE gallery_reviews SET status='ready' WHERE review_id=?", run3["ref_id"])
+	f.s.OnReviewChanged(text(run3["ref_id"]))
+	f.s.wg.Wait()
+
+	inTag, e = f.ds.StageInput(ctx, "d", "tag")
+	must(t, e)
+	if !slices.ContainsFunc(inTag, func(r Row) bool { return text(r["asset_id"]) == "c" }) {
+		t.Fatalf("expected c to automatically return after re-run without auto-exclusion: %v", inTag)
+	}
+
+	// Failed run 4 must not clobber active_run_id (run3).
+	f.createStatus = "analyzing"
+	summary4 := f.run("dedup")
+	run4 := object(summary4["run"])
+	f.exec("UPDATE gallery_reviews SET status='failed', error='boom' WHERE review_id=?", run4["ref_id"])
+	f.s.OnReviewChanged(text(run4["ref_id"]))
+	f.s.wg.Wait()
+	state, e := f.db.QueryRow(ctx, "SELECT active_run_id, latest_run_id FROM dataset_stage_state WHERE dataset_id='d' AND stage='dedup'")
+	must(t, e)
+	if text(state["active_run_id"]) != text(run3["run_id"]) || text(state["latest_run_id"]) != text(run4["run_id"]) {
+		t.Fatalf("unexpected stage state after failed run: %v (want active=%s latest=%s)", state, run3["run_id"], run4["run_id"])
 	}
 }

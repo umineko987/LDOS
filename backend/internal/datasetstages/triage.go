@@ -23,10 +23,12 @@ func validStage(stage string) error {
 }
 func (s *Service) options(ctx context.Context, stage string, o RunOptions) (string, Row, error) {
 	name := "数据集清洗"
-	opts := Row{"basic_dedup": false, "similarity_groups": false, "filter_monochrome": true, "filter_sketch": true, "filter_character": false, "reference_asset_ids": []string{}}
+	opts := Row{"basic_dedup": false, "exact_dedup": false, "compression_dedup": false, "similarity_groups": false, "filter_monochrome": true, "filter_sketch": true, "filter_character": false, "reference_asset_ids": []string{}}
 	if stage == "dedup" {
 		name = "数据集去重"
 		opts["basic_dedup"] = true
+		opts["exact_dedup"] = true
+		opts["compression_dedup"] = true
 		opts["similarity_groups"] = true
 		opts["filter_monochrome"] = false
 		opts["filter_sketch"] = false
@@ -47,6 +49,12 @@ func (s *Service) options(ctx context.Context, stage string, o RunOptions) (stri
 				for k, v := range object(p["options"]) {
 					opts[k] = v
 				}
+				if _, ok := opts["exact_dedup"]; !ok {
+					opts["exact_dedup"] = truth(opts["basic_dedup"])
+				}
+				if _, ok := opts["compression_dedup"]; !ok {
+					opts["compression_dedup"] = truth(opts["basic_dedup"])
+				}
 				found = true
 				break
 			}
@@ -55,8 +63,9 @@ func (s *Service) options(ctx context.Context, stage string, o RunOptions) (stri
 			return "", nil, fail(404, "review_preset_not_found", "过滤预设不存在")
 		}
 	}
+	hasBasic, hasExact, hasCompression := false, false, false
 	for k, v := range o.Options {
-		if !slices.Contains([]string{"basic_dedup", "similarity_groups", "filter_monochrome", "filter_sketch", "filter_character", "reference_asset_ids"}, k) {
+		if !slices.Contains([]string{"basic_dedup", "exact_dedup", "compression_dedup", "similarity_groups", "filter_monochrome", "filter_sketch", "filter_character", "reference_asset_ids"}, k) {
 			return "", nil, fail(422, "validation_error", "未知过滤选项")
 		}
 		if v == nil {
@@ -79,6 +88,14 @@ func (s *Service) options(ctx context.Context, stage string, o RunOptions) (stri
 				return "", nil, fail(422, "validation_error", "过滤选项必须是布尔值")
 			}
 			opts[k] = b
+			switch k {
+			case "basic_dedup":
+				hasBasic = true
+			case "exact_dedup":
+				hasExact = true
+			case "compression_dedup":
+				hasCompression = true
+			}
 		}
 	}
 	if opts["reference_asset_ids"] == nil {
@@ -86,6 +103,8 @@ func (s *Service) options(ctx context.Context, stage string, o RunOptions) (stri
 	}
 	if stage == "clean" {
 		opts["basic_dedup"] = false
+		opts["exact_dedup"] = false
+		opts["compression_dedup"] = false
 		opts["similarity_groups"] = false
 		if !truth(opts["filter_monochrome"]) && !truth(opts["filter_sketch"]) && !truth(opts["filter_character"]) {
 			return "", nil, fail(422, "clean_stage_no_filters", "清洗至少要开一个过滤器")
@@ -95,7 +114,14 @@ func (s *Service) options(ctx context.Context, stage string, o RunOptions) (stri
 			opts[k] = false
 		}
 		opts["reference_asset_ids"] = []string{}
-		if !truth(opts["basic_dedup"]) && !truth(opts["similarity_groups"]) {
+		if hasBasic && !hasExact {
+			opts["exact_dedup"] = truth(opts["basic_dedup"])
+		}
+		if hasBasic && !hasCompression {
+			opts["compression_dedup"] = truth(opts["basic_dedup"])
+		}
+		opts["basic_dedup"] = truth(opts["exact_dedup"]) || truth(opts["compression_dedup"])
+		if !truth(opts["exact_dedup"]) && !truth(opts["compression_dedup"]) && !truth(opts["similarity_groups"]) {
 			return "", nil, fail(422, "dedup_stage_no_checks", "去重至少要开一种检查")
 		}
 	}
@@ -213,39 +239,43 @@ func (s *Service) finalize(ctx context.Context, run Row, interrupted bool) (Row,
 		stats["error"] = string(msg[:min(500, len(msg))])
 		return s.finishRun(ctx, text(current["run_id"]), "failed", "review_failed", stats)
 	case "ready":
-		rows, e := s.deps.Store.QueryRows(ctx, `SELECT i.id,g.kind FROM gallery_review_images i JOIN gallery_review_groups g ON g.review_id=i.review_id AND g.id=i.group_id WHERE i.review_id=? AND g.kind LIKE 'auto_%' AND i.disposition='rejected'`, current["ref_id"])
+		rows, e := s.deps.Store.QueryRows(ctx, `SELECT i.id,g.kind,i.group_id FROM gallery_review_images i JOIN gallery_review_groups g ON g.review_id=i.review_id AND g.id=i.group_id WHERE i.review_id=? AND g.kind LIKE 'auto_%' AND i.disposition='rejected'`, current["ref_id"])
 		if e != nil {
 			return nil, e
 		}
-		datasetID, stage, reviewID := text(current["dataset_id"]), text(current["stage"]), text(current["ref_id"])
+		datasetID, stage, runID, reviewID := text(current["dataset_id"]), text(current["stage"]), text(current["run_id"]), text(current["ref_id"])
 		e = s.write(ctx, func(tx *sql.Tx) error {
+			t := now()
+			if _, e := tx.ExecContext(ctx, "DELETE FROM dataset_run_findings WHERE run_id=?", runID); e != nil {
+				return e
+			}
 			preservedApproval := false
 			for _, r := range rows {
 				aid := text(r["id"])
-				if stage == "clean" {
-					old, e := store.QueryRowTx(ctx, tx, `SELECT decision FROM dataset_decisions
-						WHERE dataset_id=? AND stage=? AND asset_id=? AND (decision='approve' OR reason='triage')`, datasetID, stage, aid)
-					if e != nil {
-						return e
-					}
-					if old != nil {
-						// Keep an explicit approval visible in the new automatic group as well as in the funnel.
-						if text(old["decision"]) == "approve" {
-							if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_images SET disposition='kept',selected=1,updated_at=? WHERE review_id=? AND id=?", now(), reviewID, aid); e != nil {
-								return e
-							}
-							preservedApproval = true
-						}
-						continue
-					}
+				findingKind := text(r["kind"])
+				if findingKind == "auto_filtered" {
+					findingKind = "filter_character"
 				}
-				reason := text(r["kind"])
-				if reason == "auto_filtered" {
-					reason = "filter_character"
-				}
-				if e := setDecision(ctx, tx, datasetID, stage, aid, "exclude", reason); e != nil {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_run_findings(run_id,asset_id,finding_kind,group_id,recommended,detail_json) VALUES(?,?,?,?,0,'{}') ON CONFLICT(run_id,asset_id,finding_kind) DO UPDATE SET group_id=excluded.group_id,recommended=0`, runID, aid, findingKind, text(r["group_id"])); e != nil {
 					return e
 				}
+				// Preserve explicit user decisions across re-runs for BOTH clean and dedup stages.
+				old, e := store.QueryRowTx(ctx, tx, `SELECT decision FROM dataset_decisions WHERE dataset_id=? AND stage=? AND asset_id=?`, datasetID, stage, aid)
+				if e != nil {
+					return e
+				}
+				if old != nil && text(old["decision"]) == "approve" {
+					if _, e := tx.ExecContext(ctx, "UPDATE gallery_review_images SET disposition='kept',selected=1,updated_at=? WHERE review_id=? AND id=?", t, reviewID, aid); e != nil {
+						return e
+					}
+					preservedApproval = true
+				}
+			}
+			if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_stage_state(dataset_id,stage,active_run_id,latest_run_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(dataset_id,stage) DO UPDATE SET active_run_id=excluded.active_run_id,updated_at=excluded.updated_at`, datasetID, stage, runID, runID, t); e != nil {
+				return e
+			}
+			if _, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", t, datasetID); e != nil {
+				return e
 			}
 			if preservedApproval {
 				_, e := tx.ExecContext(ctx, `UPDATE gallery_reviews SET (kept_image_count,rejected_image_count) = (
@@ -264,9 +294,7 @@ func (s *Service) finalize(ctx context.Context, run Row, interrupted bool) (Row,
 		}
 		stats["review"] = counts
 		result, e := s.finishRun(ctx, text(current["run_id"]), "succeeded", "", stats)
-		if len(rows) > 0 {
-			s.publishDataset(text(current["dataset_id"]))
-		}
+		s.publishDataset(datasetID)
 		return result, e
 	}
 	return current, nil
@@ -460,7 +488,30 @@ func (s *Service) decisions(ctx context.Context, id, stage string) (map[string]R
 	}
 	out := map[string]Row{}
 	for _, r := range rows {
+		r["origin"] = "user"
 		out[text(r["asset_id"])] = r
+	}
+	return out, nil
+}
+func (s *Service) effectiveDecisions(ctx context.Context, id, stage string) (map[string]Row, error) {
+	out := map[string]Row{}
+	autoRows, e := s.deps.Store.QueryRows(ctx, `SELECT f.asset_id,'exclude' AS decision,f.finding_kind AS reason,s.updated_at FROM dataset_stage_state s JOIN dataset_run_findings f ON f.run_id=s.active_run_id WHERE s.dataset_id=? AND s.stage=? AND s.active_run_id!='' AND f.recommended=0 ORDER BY f.asset_id,f.finding_kind`, id, stage)
+	if e != nil {
+		return nil, e
+	}
+	for _, r := range autoRows {
+		aid := text(r["asset_id"])
+		if _, exists := out[aid]; !exists {
+			r["origin"] = "auto"
+			out[aid] = r
+		}
+	}
+	userRows, e := s.decisions(ctx, id, stage)
+	if e != nil {
+		return nil, e
+	}
+	for aid, r := range userRows {
+		out[aid] = r
 	}
 	return out, nil
 }

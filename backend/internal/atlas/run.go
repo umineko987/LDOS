@@ -72,7 +72,7 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 		return nil, e
 	}
 	if len(members) == 0 {
-		return nil, failure(422, "atlas_empty", "打标阶段没有可用图片，无法生成语义地图")
+		return nil, failure(422, "atlas_empty", "当前有效工作集没有可用图片，无法生成语义地图")
 	}
 	complete := true
 	for _, m := range members {
@@ -81,7 +81,11 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 		}
 	}
 	if !request.Force && complete {
-		if cached, ok := s.loadRun(id, s.current(id)); ok && text(cached.meta["input_digest"]) == Digest(inputs(members), opts) {
+		cachedRun := s.current(id)
+		if cachedRun == "" {
+			cachedRun = s.latest(id)
+		}
+		if cached, ok := s.loadRun(id, cachedRun); ok && text(cached.meta["input_digest"]) == Digest(inputs(members), opts) {
 			s.mu.Lock()
 			delete(s.failures, id)
 			s.mu.Unlock()
@@ -219,7 +223,11 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 	in := inputs(members)
 	digest := Digest(in, active.options)
 	if !active.force {
-		if old, ok := s.loadRun(active.dataset, s.current(active.dataset)); ok && text(old.meta["input_digest"]) == digest {
+		cachedRun := s.current(active.dataset)
+		if cachedRun == "" {
+			cachedRun = s.latest(active.dataset)
+		}
+		if old, ok := s.loadRun(active.dataset, cachedRun); ok && text(old.meta["input_digest"]) == digest {
 			return nil, nil
 		}
 	}
@@ -269,7 +277,7 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 		items = append(items, item)
 	}
 	if len(items) == 0 {
-		return nil, failure(422, "atlas_empty", "打标阶段的图片都无法读取，无法生成语义地图")
+		return nil, failure(422, "atlas_empty", "当前有效工作集的图片都无法读取，无法生成语义地图")
 	}
 	p.count = len(items)
 	if e = writeJSON(p.job, Record{"schema_version": 1, "output_dir": p.dir, "items": items, "options": active.options}); e != nil {
@@ -347,7 +355,8 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 	if e != nil || number(payload["schema_version"]) != 1 {
 		return failure(500, "atlas_output_invalid", "atlas.json 格式无效")
 	}
-	if _, ok := payload["items"].([]any); !ok {
+	items, ok := payload["items"].([]any)
+	if !ok {
 		return failure(500, "atlas_output_invalid", "atlas.json 点位无效")
 	}
 	if v := payload["sprites"]; v != nil {
@@ -365,7 +374,8 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 			}
 		}
 	}
-	previous := s.current(active.dataset)
+	previousCurrent := s.current(active.dataset)
+	previousLatest := s.latest(active.dataset)
 	meta := Record{"schema_version": 1, "run_id": active.id, "dataset_id": active.dataset, "started_at": active.started, "finished_at": now(), "input_digest": p.digest, "options": active.options, "inputs": p.inputs, "skipped": p.skipped}
 	if e = writeJSON(filepath.Join(p.dir, "run.json"), meta); e != nil {
 		return e
@@ -376,9 +386,21 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 	if e = ctx.Err(); e != nil {
 		return e
 	}
-	if e = writeJSON(filepath.Join(s.root, active.dataset, "current.json"), Record{"run_id": active.id}); e != nil {
+	if e = writeJSON(filepath.Join(s.root, active.dataset, "latest.json"), Record{"run_id": active.id}); e != nil {
 		return e
 	}
-	s.prune(active.dataset, map[string]bool{previous: true, active.id: true})
+	if len(items) > 0 {
+		if e = writeJSON(filepath.Join(s.root, active.dataset, "current.json"), Record{"run_id": active.id}); e != nil {
+			return e
+		}
+	}
+	keep := map[string]bool{active.id: true}
+	if previousCurrent != "" {
+		keep[previousCurrent] = true
+	}
+	if previousLatest != "" {
+		keep[previousLatest] = true
+	}
+	s.prune(active.dataset, keep)
 	return nil
 }

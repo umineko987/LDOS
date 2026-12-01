@@ -110,6 +110,13 @@ func TestWorkerHelper(t *testing.T) {
 	if mode == "bad" {
 		payload["sprites"] = Record{"sheets": []string{"../../outside"}}
 	}
+	if mode == "empty" {
+		payload["items"] = []Record{}
+		payload["clusters"] = []Record{}
+		payload["counts"] = Record{"items": 0}
+		payload["sprites"] = nil
+		payload["skipped"] = []Record{{"asset_id": "a", "reason": "changed"}, {"asset_id": "b", "reason": "changed"}}
+	}
 	if writeBytes(filepath.Join(out, "sprites/sheet-0000.webp"), []byte("RIFFfixtureWEBP")) != nil || writeJSON(filepath.Join(out, "atlas.json"), payload) != nil {
 		os.Exit(4)
 	}
@@ -200,7 +207,7 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 		t.Fatal(stale)
 	}
 }
-func TestCaptionScopeProjectionChangesETagWithoutChangingAtlasInput(t *testing.T) {
+func TestCaptionScopeProjectionChangesETagAndUnifiesWorkingSet(t *testing.T) {
 	s, ds := fixture(t)
 	ctx := context.Background()
 	_, e := s.Run(ctx, "d", RunRequest{})
@@ -217,11 +224,67 @@ func TestCaptionScopeProjectionChangesETagWithoutChangingAtlasInput(t *testing.T
 	must(t, e)
 	after, next, e := s.Payload(ctx, "d", etag)
 	must(t, e)
-	if after == nil || next == etag || after["current_digest"] != before["current_digest"] || after["stale"] != false {
+	if after == nil || next == etag || after["stale"] != false {
 		t.Fatal(after, next)
+	}
+	removed := object(after["delta"])["removed_asset_ids"].([]string)
+	if len(removed) != 1 || removed[0] != "b" {
+		t.Fatalf("expected tag-excluded asset b in removed_asset_ids, got %v", removed)
 	}
 	if items := after["items"].([]Record); len(items) != 2 || items[0]["caption_writable"] != true || items[1]["caption_writable"] != false {
 		t.Fatal(items)
+	}
+	// A fresh Atlas run must omit b completely so every live Atlas point is caption-writable.
+	_, e = s.Run(ctx, "d", RunRequest{Force: true})
+	must(t, e)
+	waitRun(t, s, "d")
+	rebuilt, _, e := s.Payload(ctx, "d", "")
+	must(t, e)
+	if items := rebuilt["items"].([]Record); len(items) != 1 || text(items[0]["asset_id"]) != "a" || items[0]["caption_writable"] != true {
+		t.Fatalf("expected rebuilt atlas to contain only unified working set [a], got %v", items)
+	}
+}
+
+func TestX04EmptyLatestRunPreservesActiveAtlas(t *testing.T) {
+	s, _ := fixture(t)
+	ctx := context.Background()
+	_, e := s.Run(ctx, "d", RunRequest{})
+	must(t, e)
+	waitRun(t, s, "d")
+	validRun := s.current("d")
+	if validRun == "" || s.latest("d") != validRun {
+		t.Fatalf("expected current and latest to match %q", validRun)
+	}
+	before, etagBefore, e := s.Payload(ctx, "d", "")
+	must(t, e)
+	if before["showing_previous"] != false || before["latest_run"] != nil {
+		t.Fatalf("unexpected initial latest_run state: %v", before)
+	}
+
+	// Run again and have the worker output 0 valid items.
+	t.Setenv("LDOS_ATLAS_HELPER", "empty")
+	_, e = s.Run(ctx, "d", RunRequest{Force: true})
+	must(t, e)
+	waitRun(t, s, "d")
+
+	emptyRun := s.latest("d")
+	if s.current("d") != validRun || emptyRun == "" || emptyRun == validRun {
+		t.Fatalf("expected current=%q preserved while latest=%q updated", validRun, emptyRun)
+	}
+	after, etagAfter, e := s.Payload(ctx, "d", etagBefore)
+	must(t, e)
+	if after == nil || etagAfter == etagBefore {
+		t.Fatalf("expected ETag change after empty latest run")
+	}
+	if after["showing_previous"] != true || text(object(after["run"])["run_id"]) != validRun {
+		t.Fatalf("expected previous valid atlas preserved: %v", after)
+	}
+	if len(after["items"].([]Record)) != 2 {
+		t.Fatalf("expected 2 valid items from previous atlas, got %v", after["items"])
+	}
+	latestMeta := object(after["latest_run"])
+	if text(latestMeta["run_id"]) != emptyRun || latestMeta["empty"] != true || len(array(latestMeta["skipped"])) != 2 {
+		t.Fatalf("unexpected latest_run metadata: %v", latestMeta)
 	}
 }
 
@@ -344,5 +407,30 @@ func TestLegacyDigestAndSafeSource(t *testing.T) {
 			f.Close()
 			t.Fatal("unsafe source path accepted")
 		}
+	}
+}
+
+func TestAtlasPayloadReflectsDatasetCaptionsOverlay(t *testing.T) {
+	s, _ := fixture(t)
+	ctx := context.Background()
+	_, e := s.Run(ctx, "d", RunRequest{})
+	must(t, e)
+	waitRun(t, s, "d")
+	_, etag1, e := s.Payload(ctx, "d", "")
+	must(t, e)
+	// Insert a dataset_captions overlay on asset "a" and verify ETag changes and cluster top_tags includes the overlay tag.
+	must(t, s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,updated_at) VALUES('d','a','overlay_unique_tag, solo',1,10)`)
+		return e
+	}))
+	payload, etag2, e := s.Payload(ctx, "d", etag1)
+	must(t, e)
+	if payload == nil || etag1 == etag2 {
+		t.Fatalf("atlas ETag did not change after dataset_captions overlay update: %s", etag1)
+	}
+	raw, e := json.Marshal(payload)
+	must(t, e)
+	if !strings.Contains(string(raw), "overlay_unique_tag") {
+		t.Fatalf("expected overlay_unique_tag in atlas cluster top_tags: %s", string(raw))
 	}
 }

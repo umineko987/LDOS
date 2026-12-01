@@ -107,9 +107,9 @@ type Service struct {
 	candidates    []candidateCache
 }
 type tagJob struct {
-	runID, jobID string
-	cancel       context.CancelFunc
-	done         chan struct{}
+	datasetID, runID, jobID string
+	cancel                  context.CancelFunc
+	done                    chan struct{}
 }
 
 func New(ctx context.Context, deps Dependencies) (*Service, error) {
@@ -150,12 +150,62 @@ func (s *Service) begin(ctx context.Context) (context.Context, func(), error) {
 	return ctx, func() { stop(); cancel(); s.wg.Done() }, nil
 }
 func (s *Service) require(ctx context.Context, id string) error {
-	r, e := s.deps.Store.QueryRow(ctx, "SELECT id FROM datasets WHERE id=?", id)
+	r, e := s.deps.Store.QueryRow(ctx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", id)
 	if e != nil {
 		return e
 	}
 	if r == nil {
 		return fail(404, "dataset_not_found", "数据集不存在")
+	}
+	return nil
+}
+
+// CancelForDeletion stops any running tagger jobs and finishes active triage
+// reviews for a dataset that has transitioned to lifecycle_state='deleting'.
+func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error {
+	s.mu.Lock()
+	var jobs []*tagJob
+	for _, j := range s.tags {
+		if j.datasetID == datasetID {
+			j.cancel()
+			jobs = append(jobs, j)
+		}
+	}
+	var reviewIDs []string
+	for rid, owner := range s.owners {
+		if text(owner["dataset_id"]) == datasetID {
+			reviewIDs = append(reviewIDs, rid)
+			delete(s.owners, rid)
+		}
+	}
+	s.mu.Unlock()
+	for _, j := range jobs {
+		if s.deps.Tagger.Cancel != nil {
+			_ = s.deps.Tagger.Cancel(ctx, j.jobID)
+		}
+		select {
+		case <-j.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.deps.Reviews.Finish != nil {
+		rows, err := s.deps.Store.QueryRows(ctx, "SELECT DISTINCT ref_id FROM dataset_stage_runs WHERE dataset_id=? AND stage IN ('clean','dedup') AND ref_id!=''", datasetID)
+		if err == nil {
+			seen := map[string]bool{}
+			for _, rid := range reviewIDs {
+				seen[rid] = true
+			}
+			for _, r := range rows {
+				if rid := text(r["ref_id"]); rid != "" && !seen[rid] {
+					seen[rid] = true
+					reviewIDs = append(reviewIDs, rid)
+				}
+			}
+		}
+		for _, rid := range reviewIDs {
+			_ = s.deps.Reviews.Finish(ctx, rid)
+		}
 	}
 	return nil
 }
@@ -198,7 +248,13 @@ func (s *Service) startRun(ctx context.Context, id, stage, ref string, stats Row
 	}
 	rid := uuid.NewString()
 	t := now()
-	e = s.exec(ctx, "INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,ref_id,input_digest,stats_json,created_at,updated_at) VALUES(?,?,?,'running',?,?,?,?,?)", rid, id, stage, ref, digest, encode(stats), t, t)
+	e = s.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, "INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,ref_id,input_digest,stats_json,created_at,updated_at) VALUES(?,?,?,'running',?,?,?,?,?)", rid, id, stage, ref, digest, encode(stats), t, t); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, `INSERT INTO dataset_stage_state(dataset_id,stage,active_run_id,latest_run_id,updated_at) VALUES(?,?,'',?,?) ON CONFLICT(dataset_id,stage) DO UPDATE SET latest_run_id=excluded.latest_run_id,updated_at=excluded.updated_at`, id, stage, rid, t)
+		return e
+	})
 	if e != nil {
 		return nil, e
 	}
