@@ -53,9 +53,11 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 	must(t, f.s.Stop())
 	f.s, e = New(context.Background(), deps)
 	must(t, e)
+	srcOwner := captionOwner{id: "source", source: true}
 	a, e := f.s.read(context.Background(), []string{"a"})
 	must(t, e)
-	r, e := f.s.Edit(context.Background(), "d", "a", "searchable, caption", a["a"].DiskVersion)
+	// Direct gallery-source edit updates raw disk & search index.
+	r, e := f.s.edit(context.Background(), srcOwner, "a", "searchable, caption", a["a"].DiskVersion)
 	must(t, e)
 	indexed, e := f.db.QueryRow(context.Background(), "SELECT txt_content FROM gallery_search_index WHERE asset_id='a'")
 	must(t, e)
@@ -64,20 +66,40 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 	}
 	_, e = f.s.Undo(context.Background(), Text(r["batch_id"]))
 	must(t, e)
+	// Dataset edit writes to dataset_captions overlay without mutating gallery_search_index or raw disk,
+	// until explicit SyncToGallery is invoked.
+	dsEntries, e := f.s.readForOwner(context.Background(), captionOwner{id: "d"}, []string{"a"})
+	must(t, e)
+	_, e = f.s.Edit(context.Background(), "d", "a", "overlay, caption", dsEntries["a"].DiskVersion)
+	must(t, e)
+	if f.value("a") != "original" {
+		t.Fatalf("dataset edit mutated raw disk: %q", f.value("a"))
+	}
+	syncRes, e := f.s.SyncToGallery(context.Background(), "d", SyncToGalleryOptions{SampleLimit: 10})
+	must(t, e)
+	if syncRes["stats"].(map[string]int)["written"] != 1 || f.value("a") != "overlay, caption" {
+		t.Fatalf("sync-to-gallery failed: %v disk=%q", syncRes, f.value("a"))
+	}
+	indexed, e = f.db.QueryRow(context.Background(), "SELECT txt_content FROM gallery_search_index WHERE asset_id='a'")
+	must(t, e)
+	if Text(indexed["txt_content"]) != "overlay, caption" {
+		t.Fatal(indexed)
+	}
+	// Restore original disk state and test raw disk guards on source owner.
 	a, e = f.s.read(context.Background(), []string{"a"})
 	must(t, e)
 	must(t, os.WriteFile(filepath.Join(f.root, "a.txt"), []byte("external"), 0600))
-	_, e = f.s.Edit(context.Background(), "d", "a", "clobber", a["a"].DiskVersion)
+	_, e = f.s.edit(context.Background(), srcOwner, "a", "clobber", a["a"].DiskVersion)
 	code(t, e, "caption_version_conflict")
 	f.exec("UPDATE gallery_assets SET txt_state='pair_conflict' WHERE id='a'")
-	_, e = f.s.Edit(context.Background(), "d", "a", "clobber", "v")
+	_, e = f.s.edit(context.Background(), srcOwner, "a", "clobber", "v")
 	code(t, e, "caption_not_editable")
 	f.exec("UPDATE gallery_assets SET txt_state='normal' WHERE id='a'")
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	must(t, os.WriteFile(outside, []byte("protected"), 0600))
 	must(t, os.Remove(filepath.Join(f.root, "a.txt")))
 	must(t, os.Symlink(outside, filepath.Join(f.root, "a.txt")))
-	r, e = f.ops([]string{"a"}, []Op{{Op: "add", Tags: []string{"clobber"}}}, false)
+	r, e = f.s.runOps(context.Background(), srcOwner, OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"clobber"}}}})
 	must(t, e)
 	if r["stats"].(map[string]int)["skipped"] != 1 {
 		t.Fatal(r)
@@ -88,7 +110,7 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 		t.Fatal("escaped source")
 	}
 	f.exec("UPDATE gallery_sources SET availability='offline' WHERE id='source'")
-	r, e = f.ops([]string{"a"}, []Op{{Op: "add", Tags: []string{"x"}}}, false)
+	r, e = f.s.runOps(context.Background(), srcOwner, OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"x"}}}})
 	must(t, e)
 	if r["stats"].(map[string]int)["written"] != 0 {
 		t.Fatal(r)

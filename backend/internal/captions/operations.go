@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/store"
 )
 
 type OpsOptions struct {
@@ -20,13 +22,19 @@ type OpsOptions struct {
 	SampleLimit      int               `json:"sample_limit"`
 }
 type TaggerOptions struct {
-	Tags        map[string][]string
-	Unavailable map[string]string
-	AssetIDs    []string
-	Mode        string
-	Params      Row
-	DryRun      bool
-	SampleLimit int
+	Tags             map[string][]string
+	Unavailable      map[string]string
+	AssetIDs         []string
+	Mode             string
+	Params           Row
+	DryRun           bool
+	ExpectedVersions map[string]string
+	SampleLimit      int
+}
+type SyncToGalleryOptions struct {
+	AssetIDs    []string `json:"asset_ids"`
+	DryRun      bool     `json:"dry_run"`
+	SampleLimit int      `json:"sample_limit"`
 }
 type planned struct {
 	id                    string
@@ -45,9 +53,9 @@ type taggerProvenance struct {
 }
 
 func editable(state string) bool { return state == "normal" || state == "blank" || state == "missing" }
-func (s *Service) makePlan(ctx context.Context, ids []string, compute func(string, []string) []string, expected map[string]string) (plan, error) {
+func (s *Service) makePlan(ctx context.Context, owner captionOwner, ids []string, compute func(string, []string) []string, expected map[string]string) (plan, error) {
 	p := plan{total: len(ids), items: []planned{}, skipped: []Row{}, conflicts: []Row{}}
-	entries, e := s.read(ctx, ids)
+	entries, e := s.readForOwner(ctx, owner, ids)
 	if e != nil {
 		return p, e
 	}
@@ -113,6 +121,9 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
+	}
+	if !owner.source {
+		return s.executeDatasetOverlay(ctx, owner, p, kind, params, stats, samples, writes)
 	}
 	batch := uuid.NewString()
 	e := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
@@ -223,6 +234,113 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 	result["failed"] = capReports(failed)
 	return result, nil
 }
+func (s *Service) executeDatasetOverlay(ctx context.Context, owner captionOwner, p plan, kind string, params Row, stats map[string]int, samples []Row, writes int) (Row, error) {
+	datasetID := owner.id
+	batch := uuid.NewString()
+	job := "captions:" + batch
+	s.job("captions.write", job, owner, writes)
+	conflicts := slices.Clone(p.conflicts)
+	type recordedItem struct {
+		assetID, beforeVersion, afterVersion string
+		beforeText, afterText, tags          any
+		beforeBOM                            bool
+	}
+	var recorded []recordedItem
+	e := s.deps.Store.WithDatasetDeletionLock(ctx, datasetID, func() error {
+		return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
+			if e != nil {
+				return e
+			}
+			if dsRow == nil {
+				return Fail(404, "dataset_not_found", "数据集不存在")
+			}
+			t := now()
+			for _, v := range p.items {
+				if v.change == "unchanged" && v.tagger == nil {
+					continue
+				}
+				cur, e := store.QueryRowTx(ctx, tx, "SELECT caption_text,row_version,last_tagger_contrib_json FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, v.id)
+				if e != nil {
+					return e
+				}
+				hasRow := cur != nil
+				curRowVer := int64(0)
+				if hasRow {
+					curRowVer = Number(cur["row_version"])
+				}
+				if hasRow != v.entry.Overlay || (hasRow && "ov:"+strconv.FormatInt(curRowVer, 10) != v.entry.DiskVersion) {
+					conflicts = append(conflicts, Row{"asset_id": v.id, "reason": "caption_version_conflict"})
+					continue
+				}
+				var tagsJSON any
+				if v.tagger != nil {
+					tagsJSON = encode(taggerProvenance{Contributed: v.tagger})
+				}
+				if v.change == "unchanged" {
+					if hasRow && v.tagger != nil {
+						if _, e := tx.ExecContext(ctx, "UPDATE dataset_captions SET last_tagger_contrib_json=?,updated_at=? WHERE dataset_id=? AND asset_id=?", encode(v.tagger), t, datasetID, v.id); e != nil {
+							return e
+						}
+					}
+					recorded = append(recorded, recordedItem{
+						assetID: v.id, beforeText: v.entry.Content, beforeVersion: v.entry.DiskVersion,
+						afterText: v.entry.Content, afterVersion: v.entry.DiskVersion, tags: tagsJSON, beforeBOM: v.entry.BOM,
+					})
+					continue
+				}
+				nextVer := curRowVer + 1
+				afterVersion := "ov:" + strconv.FormatInt(nextVer, 10)
+				afterText := Format(v.after)
+				contrib := "[]"
+				if hasRow && Text(cur["last_tagger_contrib_json"]) != "" {
+					contrib = Text(cur["last_tagger_contrib_json"])
+				}
+				if v.tagger != nil {
+					contrib = encode(v.tagger)
+				}
+				_, e = tx.ExecContext(ctx, `INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(dataset_id,asset_id) DO UPDATE SET caption_text=excluded.caption_text,row_version=excluded.row_version,last_tagger_contrib_json=excluded.last_tagger_contrib_json,updated_at=excluded.updated_at`, datasetID, v.id, afterText, nextVer, contrib, t)
+				if e != nil {
+					return e
+				}
+				recorded = append(recorded, recordedItem{
+					assetID: v.id, beforeText: v.entry.Content, beforeVersion: v.entry.DiskVersion,
+					afterText: afterText, afterVersion: afterVersion, tags: tagsJSON, beforeBOM: v.entry.BOM,
+				})
+				stats["written"]++
+			}
+			stats["conflicts"] = len(conflicts)
+			if stats["written"] == 0 {
+				return nil
+			}
+			if _, e := tx.ExecContext(ctx, "INSERT INTO caption_batches(id,dataset_id,source_id,kind,params_json,stats_json,created_at,state) VALUES(?,?,NULL,?,?,?,?,'complete')", batch, datasetID, kind, encode(params), encode(stats), t); e != nil {
+				return e
+			}
+			for _, item := range recorded {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO caption_batch_items(batch_id,asset_id,before_text,before_version,after_text,after_version,tagger_tags_json,write_state,before_bom) VALUES(?,?,?,?,?,?,?,'written',?)`, batch, item.assetID, item.beforeText, item.beforeVersion, item.afterText, item.afterVersion, item.tags, item.beforeBOM); e != nil {
+					return e
+				}
+			}
+			_, e = tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", t, datasetID)
+			return e
+		})
+	})
+	if e != nil {
+		s.finishJob(job, true)
+		return nil, e
+	}
+	s.progress(job, stats["written"], writes)
+	var batchOut any
+	if stats["written"] > 0 {
+		batchOut = batch
+		s.publish(owner, batch, kind, stats["written"])
+	}
+	s.finishJob(job, false)
+	return owner.project(Row{"dry_run": false, "batch_id": batchOut, "stats": stats, "samples": samples, "skipped": capReports(p.skipped), "conflicts": capReports(conflicts), "failed": []Row{}}), nil
+}
 func (s *Service) RunOps(ctx context.Context, id string, o OpsOptions) (Row, error) {
 	return s.runOps(ctx, captionOwner{id: id}, o)
 }
@@ -251,7 +369,7 @@ func (s *Service) runOps(ctx context.Context, owner captionOwner, o OpsOptions) 
 		if e != nil {
 			return nil, e
 		}
-		p, e := s.makePlan(ctx, ids, func(_ string, b []string) []string { return ApplyOps(b, o.Ops, trigger) }, o.ExpectedVersions)
+		p, e := s.makePlan(ctx, owner, ids, func(_ string, b []string) []string { return ApplyOps(b, o.Ops, trigger) }, o.ExpectedVersions)
 		if e != nil {
 			return nil, e
 		}
@@ -279,7 +397,7 @@ func (s *Service) editLocked(ctx context.Context, owner captionOwner, asset, tex
 	if e != nil {
 		return nil, e
 	}
-	p, e := s.makePlan(ctx, ids, func(_ string, _ []string) []string { return Parse(text) }, map[string]string{asset: expected})
+	p, e := s.makePlan(ctx, owner, ids, func(_ string, _ []string) []string { return Parse(text) }, map[string]string{asset: expected})
 	if e != nil {
 		return nil, e
 	}
@@ -296,14 +414,14 @@ func (s *Service) editLocked(ctx context.Context, owner captionOwner, asset, tex
 	if failed := result["failed"].([]Row); len(failed) > 0 {
 		return nil, Fail(409, Text(failed[0]["reason"]), "caption 写入失败")
 	}
-	entries, e := s.read(ctx, ids)
+	entries, e := s.readForOwner(ctx, owner, ids)
 	if e != nil {
 		return nil, e
 	}
 	return Row{"batch_id": result["batch_id"], "caption": entryProjection(entries[asset])}, nil
 }
 func entryProjection(a Annotation) Row {
-	return Row{"asset_id": a.AssetID, "state": a.State, "text": TextValue(a.Content), "tags": Parse(TextValue(a.Content)), "version": a.DiskVersion}
+	return Row{"asset_id": a.AssetID, "state": a.State, "text": TextValue(a.Content), "tags": Parse(TextValue(a.Content)), "version": a.DiskVersion, "overlay": a.Overlay}
 }
 func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (Row, error) {
 	if o.Mode != "merge" && o.Mode != "overwrite" && o.Mode != "fill_empty" {
@@ -311,6 +429,11 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	}
 	if o.SampleLimit < 0 || o.SampleLimit > 200 {
 		return nil, Fail(422, "validation_error", "sample_limit 无效")
+	}
+	for _, v := range o.ExpectedVersions {
+		if v == "" || len(v) > 128 {
+			return nil, Fail(422, "validation_error", "版本无效")
+		}
 	}
 	ctx, done, e := s.begin(ctx)
 	if e != nil {
@@ -357,9 +480,10 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 			missing = append(missing, Row{"asset_id": aid, "reason": reason})
 		}
 	}
-	p, e := s.makePlan(ctx, available, func(aid string, b []string) []string {
+	owner := captionOwner{id: id}
+	p, e := s.makePlan(ctx, owner, available, func(aid string, b []string) []string {
 		return MergeTagger(b, o.Tags[aid], previous[aid], o.Mode, Text(d["trigger_word"]))
-	}, nil)
+	}, o.ExpectedVersions)
 	if e != nil {
 		return nil, e
 	}
@@ -378,7 +502,128 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	}
 	params["mode"] = o.Mode
 	params["asset_count"] = len(ids)
-	return s.execute(ctx, captionOwner{id: id}, p, "from_tagger", params, o.DryRun, o.SampleLimit)
+	return s.execute(ctx, owner, p, "from_tagger", params, o.DryRun, o.SampleLimit)
+}
+func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryOptions) (Row, error) {
+	if o.AssetIDs != nil {
+		if e := ValidateIDs(o.AssetIDs, 1, 50000); e != nil {
+			return nil, e
+		}
+	}
+	if o.SampleLimit < 0 || o.SampleLimit > 200 {
+		return nil, Fail(422, "validation_error", "sample_limit 无效")
+	}
+	ctx, done, e := s.begin(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer done()
+	unlock := s.lock(id)
+	defer unlock()
+	if _, e := s.dataset(ctx, id); e != nil {
+		return nil, e
+	}
+	ids, e := s.selectDatasetIDs(ctx, id, o.AssetIDs)
+	if e != nil {
+		return nil, e
+	}
+	overlays, e := s.readOverlayRows(ctx, id, ids)
+	if e != nil {
+		return nil, e
+	}
+	overlayIDs := []string{}
+	for _, aid := range ids {
+		if _, ok := overlays[aid]; ok {
+			overlayIDs = append(overlayIDs, aid)
+		}
+	}
+	diskEntries, e := s.read(ctx, overlayIDs)
+	if e != nil {
+		return nil, e
+	}
+	stats := map[string]int{"total": len(ids), "overlay": len(overlayIDs), "changed": 0, "new": 0, "unchanged": len(ids) - len(overlayIDs), "skipped": 0, "conflicts": 0, "written": 0, "failed": 0}
+	samples := []Row{}
+	skipped := []Row{}
+	type writeTask struct {
+		aid      string
+		disk     Annotation
+		text     string
+		change   string
+		before   []string
+		after    []string
+	}
+	tasks := []writeTask{}
+	for _, aid := range overlayIDs {
+		ovText := Text(overlays[aid]["caption_text"])
+		disk := diskEntries[aid]
+		if !editable(disk.State) {
+			reason := disk.Error
+			if reason == "" {
+				reason = disk.State
+			}
+			skipped = append(skipped, Row{"asset_id": aid, "reason": reason})
+			stats["skipped"]++
+			continue
+		}
+		if disk.Content != nil && *disk.Content == ovText {
+			stats["unchanged"]++
+			continue
+		}
+		change := "changed"
+		if disk.Content == nil {
+			change = "new"
+		}
+		stats[change]++
+		before := Parse(TextValue(disk.Content))
+		after := Parse(ovText)
+		if len(samples) < o.SampleLimit {
+			samples = append(samples, Row{"asset_id": aid, "change": change, "before": before, "after": after, "added": diff(after, before), "removed": diff(before, after)})
+		}
+		tasks = append(tasks, writeTask{aid: aid, disk: disk, text: ovText, change: change, before: before, after: after})
+	}
+	owner := captionOwner{id: id}
+	if o.DryRun || len(tasks) == 0 {
+		return owner.project(Row{"dry_run": o.DryRun, "stats": stats, "samples": samples, "skipped": capReports(skipped), "conflicts": []Row{}, "failed": []Row{}}), nil
+	}
+	conflicts := []Row{}
+	failed := []Row{}
+	for _, task := range tasks {
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
+		e = s.deps.Store.WithDatasetDeletionLock(ctx, id, func() error {
+			dsRow, err := s.deps.Store.QueryRow(ctx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", id)
+			if err != nil {
+				return err
+			}
+			if dsRow == nil {
+				return Fail(404, "dataset_not_found", "数据集不存在")
+			}
+			textCopy := task.text
+			_, err = s.deps.WriteAnnotation(ctx, task.aid, &textCopy, AnnotationWrite{TXTVersion: task.disk.TXTVersion, DiskVersion: task.disk.DiskVersion, BOM: task.disk.BOM})
+			if err == nil {
+				stats["written"]++
+				return nil
+			}
+			category, reason := failureReason(err)
+			rep := Row{"asset_id": task.aid, "reason": reason}
+			if category == "conflicts" {
+				conflicts = append(conflicts, rep)
+			} else {
+				failed = append(failed, rep)
+			}
+			return nil
+		})
+		if e != nil {
+			return nil, e
+		}
+	}
+	stats["conflicts"] = len(conflicts)
+	stats["failed"] = len(failed)
+	if stats["written"] > 0 {
+		s.publish(owner, "", "sync_to_gallery", stats["written"])
+	}
+	return owner.project(Row{"dry_run": false, "stats": stats, "samples": samples, "skipped": capReports(skipped), "conflicts": capReports(conflicts), "failed": capReports(failed)}), nil
 }
 func (s *Service) Listing(ctx context.Context, id string) (string, []byte, error) {
 	d, e := s.dataset(ctx, id)
@@ -414,7 +659,7 @@ func (s *Service) listingSnapshot(ctx context.Context, owner captionOwner, trigg
 	for _, r := range members {
 		ids = append(ids, Text(r["asset_id"]))
 	}
-	entries, e := s.read(ctx, ids)
+	entries, e := s.readForOwner(ctx, owner, ids)
 	if e != nil {
 		return "", nil, e
 	}

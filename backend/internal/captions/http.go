@@ -96,6 +96,15 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Undo(r.Context(), r.PathValue("batch_id"))
 		Respond(w, 200, v, e)
 	})
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/captions/sync-to-gallery", func(w http.ResponseWriter, r *http.Request) {
+		o := SyncToGalleryOptions{SampleLimit: 20}
+		if e := Decode(w, r, &o, true); e != nil {
+			Respond(w, 200, nil, e)
+			return
+		}
+		v, e := s.SyncToGallery(r.Context(), r.PathValue("dataset_id"), o)
+		Respond(w, 200, v, e)
+	})
 }
 
 func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,7 @@ type Annotation struct {
 	DiskVersion string
 	TXTVersion  int64
 	BOM         bool
+	Overlay     bool
 	Error       string
 }
 type AnnotationWrite struct {
@@ -142,7 +145,7 @@ func (s *Service) dataset(ctx context.Context, id string) (Row, error) {
 	if s.deps.GetDataset != nil {
 		return s.deps.GetDataset(ctx, id)
 	}
-	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=?", id)
+	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=? AND lifecycle_state='active'", id)
 	if e != nil {
 		return nil, e
 	}
@@ -150,6 +153,61 @@ func (s *Service) dataset(ctx context.Context, id string) (Row, error) {
 		return nil, Fail(404, "dataset_not_found", "数据集不存在")
 	}
 	return r, nil
+}
+func (s *Service) readOverlayRows(ctx context.Context, datasetID string, ids []string) (map[string]Row, error) {
+	out := map[string]Row{}
+	for start := 0; start < len(ids); start += 2000 {
+		end := min(start+2000, len(ids))
+		batch := ids[start:end]
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, datasetID)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
+		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at FROM dataset_captions WHERE dataset_id=? AND asset_id IN ("+placeholders+")", args...)
+		if e != nil {
+			return nil, e
+		}
+		for _, r := range rows {
+			out[Text(r["asset_id"])] = r
+		}
+	}
+	return out, nil
+}
+func (s *Service) readForOwner(ctx context.Context, owner captionOwner, ids []string) (map[string]Annotation, error) {
+	base, e := s.read(ctx, ids)
+	if e != nil || owner.source {
+		return base, e
+	}
+	overlays, e := s.readOverlayRows(ctx, owner.id, ids)
+	if e != nil {
+		return nil, e
+	}
+	for _, id := range ids {
+		a := base[id]
+		if ov, ok := overlays[id]; ok {
+			content := Text(ov["caption_text"])
+			a.Content = &content
+			if strings.TrimSpace(content) == "" {
+				a.State = "blank"
+			} else {
+				a.State = "normal"
+			}
+			a.Error = ""
+			a.DiskVersion = "ov:" + strconv.FormatInt(Number(ov["row_version"]), 10)
+			a.Overlay = true
+		} else {
+			a.Overlay = false
+			if a.DiskVersion != "" {
+				a.DiskVersion = "base:" + a.DiskVersion
+			} else {
+				a.DiskVersion = "base:missing"
+			}
+		}
+		base[id] = a
+	}
+	return base, nil
 }
 func (s *Service) read(ctx context.Context, ids []string) (map[string]Annotation, error) {
 	all := map[string]Annotation{}

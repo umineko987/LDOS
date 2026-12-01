@@ -194,6 +194,28 @@ func (f *fixture) write(ctx context.Context, id string, value *string, o Annotat
 func (f *fixture) ops(ids []string, ops []Op, dry bool) (Row, error) {
 	return f.s.RunOps(context.Background(), "d", OpsOptions{AssetIDs: ids, Ops: ops, DryRun: dry, SampleLimit: 20})
 }
+func (f *fixture) sourceOps(src string, ids []string, ops []Op, dry bool) (Row, error) {
+	return f.s.runOps(context.Background(), captionOwner{id: src, source: true}, OpsOptions{AssetIDs: ids, Ops: ops, DryRun: dry, SampleLimit: 20})
+}
+func (f *fixture) seedSource(src string, ids ...string) captionOwner {
+	f.t.Helper()
+	f.exec(`INSERT OR IGNORE INTO gallery_sources(id,kind,display_name,root_path,canonical_root_key,created_at,updated_at) VALUES(?,'imported','Source',?,?,1,1)`, src, f.root, f.root)
+	f.exec(`INSERT OR IGNORE INTO gallery_directories(id,source_id,relative_path,name,sort_key,created_at,updated_at) VALUES(?||'root',?,'','Source','',1,1)`, src, src)
+	for _, id := range ids {
+		f.exec(`INSERT OR IGNORE INTO gallery_assets(id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,txt_relative_path,txt_state,created_at,updated_at) VALUES(?,?,?||'root',?||'.png',?||'.png','.png',?,5,1,?||'.txt','normal',1,1)`, id, src, src, id, id, id, id)
+	}
+	return captionOwner{id: src, source: true}
+}
+func (f *fixture) datasetEntry(datasetID, id string) Annotation {
+	f.t.Helper()
+	entries, e := f.s.readForOwner(context.Background(), captionOwner{id: datasetID}, []string{id})
+	must(f.t, e)
+	return entries[id]
+}
+func (f *fixture) overlayValue(id string) string {
+	f.t.Helper()
+	return TextValue(f.datasetEntry("d", id).Content)
+}
 func (f *fixture) value(id string) string {
 	f.t.Helper()
 	b, e := os.ReadFile(filepath.Join(f.root, id+".txt"))
@@ -255,6 +277,13 @@ func TestPreviewWriteUndoAndHistory(t *testing.T) {
 	if batch == "" || r["stats"].(map[string]int)["written"] != 2 {
 		t.Fatal(r)
 	}
+	// Dataset ops write to dataset_captions overlay; raw disk stays untouched!
+	if f.overlayValue("a") != "a, b, c" || f.overlayValue("b") != "c" || f.value("a") != "a, b" {
+		t.Fatalf("overlay/disk mismatch: ovA=%q ovB=%q diskA=%q", f.overlayValue("a"), f.overlayValue("b"), f.value("a"))
+	}
+	if _, e = os.Stat(filepath.Join(f.root, "b.txt")); !os.IsNotExist(e) {
+		t.Fatalf("dataset ops unexpectedly created raw b.txt: %v", e)
+	}
 	history, e = f.s.History(context.Background(), "d", 50)
 	must(t, e)
 	if len(history) != 1 || history[0]["can_undo"] != true || Number(history[0]["changed_count"]) != 2 {
@@ -262,8 +291,11 @@ func TestPreviewWriteUndoAndHistory(t *testing.T) {
 	}
 	u, e := f.s.Undo(context.Background(), batch)
 	must(t, e)
-	if u["undone"] != true || Number(u["stats"].(Row)["restored"]) != 2 || f.value("a") != "a, b" {
+	if u["undone"] != true || Number(u["stats"].(Row)["restored"]) != 2 || f.overlayValue("a") != "a, b" || f.value("a") != "a, b" {
 		t.Fatal(u)
+	}
+	if f.datasetEntry("d", "b").Overlay || f.datasetEntry("d", "b").State != "missing" {
+		t.Fatalf("undo did not remove overlay for b: %+v", f.datasetEntry("d", "b"))
 	}
 	if _, e = os.Stat(filepath.Join(f.root, "b.txt")); !os.IsNotExist(e) {
 		t.Fatal(e)
@@ -274,22 +306,28 @@ func TestPreviewWriteUndoAndHistory(t *testing.T) {
 func TestConflictsEditAndAtomicFailure(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("old"))
-	a, _ := f.read(context.Background(), []string{"a"})
+	f.seedSource("src", "a")
+	a := f.datasetEntry("d", "a")
 	_, e := f.s.Edit(context.Background(), "d", "a", "new", "wrong")
 	code(t, e, "caption_version_conflict")
-	r, e := f.s.Edit(context.Background(), "d", "a", " new , x\nx ", a["a"].DiskVersion)
+	r, e := f.s.Edit(context.Background(), "d", "a", " new , x\nx ", a.DiskVersion)
 	must(t, e)
-	if f.value("a") != "new, x" {
-		t.Fatal(r)
+	if f.overlayValue("a") != "new, x" || f.value("a") != "old" {
+		t.Fatalf("edit result=%v ov=%q disk=%q", r, f.overlayValue("a"), f.value("a"))
 	}
-	f.put("a", ptr("external"))
+	// A subsequent dataset edit conflicts with undoing the earlier batch.
+	a2 := f.datasetEntry("d", "a")
+	_, e = f.s.Edit(context.Background(), "d", "a", "external", a2.DiskVersion)
+	must(t, e)
 	u, e := f.s.Undo(context.Background(), Text(r["batch_id"]))
 	must(t, e)
-	if Number(u["stats"].(Row)["conflicts"]) != 1 || f.value("a") != "external" {
+	if Number(u["stats"].(Row)["conflicts"]) != 1 || f.overlayValue("a") != "external" {
 		t.Fatal(u)
 	}
+	// Gallery-source disk writes report atomic disk failure without modifying raw disk.
+	f.put("a", ptr("external"))
 	f.writeErrors["a"] = Fail(409, "txt_write_failed", "failed")
-	r, e = f.ops([]string{"a"}, []Op{{Op: "add", Tags: []string{"later"}}}, false)
+	r, e = f.sourceOps("src", []string{"a"}, []Op{{Op: "add", Tags: []string{"later"}}}, false)
 	must(t, e)
 	if r["batch_id"] != nil || r["stats"].(map[string]int)["failed"] != 1 || f.value("a") != "external" {
 		t.Fatal(r)
@@ -301,25 +339,26 @@ func TestRejectedCASDoesNotClaimAnotherWritersCaption(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("a"))
 	f.put("b", ptr("b"))
+	f.seedSource("src", "a", "b")
 	f.hook = func(_ context.Context, id string) {
 		if id == "a" {
 			f.put("a", ptr("a, next"))
 		}
 	}
 	ops := []Op{{Op: "add", Tags: []string{"next"}}}
-	allRejected, e := f.ops([]string{"a"}, ops, false)
+	allRejected, e := f.sourceOps("src", []string{"a"}, ops, false)
 	must(t, e)
 	if stats := allRejected["stats"].(map[string]int); allRejected["batch_id"] != nil || stats["written"] != 0 || stats["conflicts"] != 1 {
 		t.Fatal(allRejected)
 	}
 	f.put("a", ptr("a"))
-	mixed, e := f.ops([]string{"a", "b"}, ops, false)
+	mixed, e := f.sourceOps("src", []string{"a", "b"}, ops, false)
 	must(t, e)
 	if stats := mixed["stats"].(map[string]int); mixed["batch_id"] == nil || stats["written"] != 1 || stats["conflicts"] != 1 || stats["failed"] != 0 {
 		t.Fatal(mixed)
 	}
 	ctx := context.Background()
-	history, e := f.s.History(ctx, "d", 10)
+	history, e := f.s.sourceHistory(ctx, "src", 10)
 	must(t, e)
 	if len(history) != 1 || Number(history[0]["changed_count"]) != 1 {
 		t.Fatal(history)
@@ -334,7 +373,8 @@ func TestUndoRetryBOMAndChain(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("\ufefforiginal\n"))
 	f.put("b", ptr("b"))
-	r, e := f.ops([]string{"a", "b"}, []Op{{Op: "add", Tags: []string{"one"}}}, false)
+	f.seedSource("src", "a", "b")
+	r, e := f.sourceOps("src", []string{"a", "b"}, []Op{{Op: "add", Tags: []string{"one"}}}, false)
 	must(t, e)
 	batch := Text(r["batch_id"])
 	f.unavailable["b"] = "source_offline"
@@ -349,9 +389,9 @@ func TestUndoRetryBOMAndChain(t *testing.T) {
 	if u["undone"] != true || Number(u["stats"].(Row)["restored"]) != 1 {
 		t.Fatal(u)
 	}
-	r, e = f.ops([]string{"b"}, []Op{{Op: "add", Tags: []string{"first"}}}, false)
+	r, e = f.sourceOps("src", []string{"b"}, []Op{{Op: "add", Tags: []string{"first"}}}, false)
 	must(t, e)
-	r2, e := f.ops([]string{"b"}, []Op{{Op: "add", Tags: []string{"second"}}}, false)
+	r2, e := f.sourceOps("src", []string{"b"}, []Op{{Op: "add", Tags: []string{"second"}}}, false)
 	must(t, e)
 	_, e = f.s.Undo(context.Background(), Text(r2["batch_id"]))
 	must(t, e)
@@ -359,6 +399,24 @@ func TestUndoRetryBOMAndChain(t *testing.T) {
 	must(t, e)
 	if f.value("b") != "b" {
 		t.Fatal(f.value("b"))
+	}
+	// Dataset overlay multi-step undo chain restores base without touching disk.
+	dr1, e := f.ops([]string{"b"}, []Op{{Op: "add", Tags: []string{"d1"}}}, false)
+	must(t, e)
+	dr2, e := f.ops([]string{"b"}, []Op{{Op: "add", Tags: []string{"d2"}}}, false)
+	must(t, e)
+	if f.overlayValue("b") != "b, d1, d2" || f.value("b") != "b" {
+		t.Fatalf("overlay=%q disk=%q", f.overlayValue("b"), f.value("b"))
+	}
+	_, e = f.s.Undo(context.Background(), Text(dr2["batch_id"]))
+	must(t, e)
+	if f.overlayValue("b") != "b, d1" || !f.datasetEntry("d", "b").Overlay {
+		t.Fatalf("after undo 2: %+v", f.datasetEntry("d", "b"))
+	}
+	_, e = f.s.Undo(context.Background(), Text(dr1["batch_id"]))
+	must(t, e)
+	if f.overlayValue("b") != "b" || f.datasetEntry("d", "b").Overlay {
+		t.Fatalf("after undo 1: %+v", f.datasetEntry("d", "b"))
 	}
 }
 func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
@@ -369,14 +427,15 @@ func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
 	}
 	r, e := apply("merge", []string{"old", "removed"})
 	must(t, e)
-	if f.value("a") != "trigger, manual, old, removed" {
-		t.Fatal(r)
+	if f.overlayValue("a") != "trigger, manual, old, removed" || f.value("a") != "manual" {
+		t.Fatal(r, f.overlayValue("a"), f.value("a"))
 	}
-	f.put("a", ptr("trigger, manual, old, added"))
+	_, e = f.s.Edit(context.Background(), "d", "a", "trigger, manual, old, added", f.datasetEntry("d", "a").DiskVersion)
+	must(t, e)
 	r, e = apply("merge", []string{"old", "removed", "new"})
 	must(t, e)
-	if f.value("a") != "trigger, manual, added, old, new" {
-		t.Fatal(r)
+	if f.overlayValue("a") != "trigger, manual, added, old, new" {
+		t.Fatal(r, f.overlayValue("a"))
 	}
 	r, e = apply("fill_empty", []string{"no"})
 	must(t, e)
@@ -385,13 +444,13 @@ func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
 	}
 	r, e = apply("overwrite", []string{"only"})
 	must(t, e)
-	if f.value("a") != "trigger, only" {
-		t.Fatal(r)
+	if f.overlayValue("a") != "trigger, only" {
+		t.Fatal(r, f.overlayValue("a"))
 	}
 	_, e = f.s.Undo(context.Background(), Text(r["batch_id"]))
 	must(t, e)
-	if f.value("a") != "trigger, manual, added, old, new" {
-		t.Fatal(f.value("a"))
+	if f.overlayValue("a") != "trigger, manual, added, old, new" || f.value("a") != "manual" {
+		t.Fatal(f.overlayValue("a"), f.value("a"))
 	}
 }
 func TestTaggerMergeUsesProvenContributionsNotHits(t *testing.T) {
@@ -404,18 +463,22 @@ func TestTaggerMergeUsesProvenContributionsNotHits(t *testing.T) {
 		t.Helper()
 		r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{Tags: map[string][]string{"a": a, "b": b}, Mode: "merge"})
 		must(t, e)
-		if got := f.value("a"); got != want {
+		if got := f.overlayValue("a"); got != want {
 			t.Fatalf("caption = %q, want %q; result = %v", got, want, r)
+		}
+		if f.value("a") != "blue hair" {
+			t.Fatalf("raw disk mutated to %q", f.value("a"))
 		}
 		return r
 	}
 	apply(nil, nil, "trigger, blue hair") // Unknown legacy ownership does not authorize deletion.
 	apply([]string{"blue hair", "model", "deleted"}, nil, "trigger, blue hair, model, deleted")
-	f.put("a", ptr("trigger, blue hair, model"))
+	_, e := f.s.Edit(context.Background(), "d", "a", "trigger, blue hair, model", f.datasetEntry("d", "a").DiskVersion)
+	must(t, e)
 	apply([]string{"blue hair", "model", "deleted"}, []string{"extra"}, "trigger, blue hair, model") // a is unchanged while b writes.
 	apply([]string{"model", "deleted", "new"}, []string{"extra"}, "trigger, blue hair, model, new")
 	r := apply([]string{"deleted", "new"}, []string{"extra"}, "trigger, blue hair, new")
-	_, e := f.s.Undo(context.Background(), Text(r["batch_id"]))
+	_, e = f.s.Undo(context.Background(), Text(r["batch_id"]))
 	must(t, e)
 	apply([]string{"new", "deleted"}, []string{"extra"}, "trigger, blue hair, new")
 }
@@ -459,9 +522,10 @@ func TestRecoveryAfterDatabaseReopenAndOfflinePending(t *testing.T) {
 func TestCancelledWriteDoesNotCommitAndRecoversJournal(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("before"))
+	f.seedSource("src", "a")
 	ctx, cancel := context.WithCancel(context.Background())
 	f.hook = func(context.Context, string) { cancel() }
-	_, e := f.s.RunOps(ctx, "d", OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"after"}}}})
+	_, e := f.s.runOps(ctx, captionOwner{id: "src", source: true}, OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"after"}}}})
 	if !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
@@ -474,7 +538,7 @@ func TestCancelledWriteDoesNotCommitAndRecoversJournal(t *testing.T) {
 	if n != 1 {
 		t.Fatal(n)
 	}
-	h, e := f.s.History(context.Background(), "d", 50)
+	h, e := f.s.sourceHistory(context.Background(), "src", 50)
 	must(t, e)
 	if len(h) != 0 {
 		t.Fatal(h)
@@ -503,14 +567,14 @@ func TestHTTPETagValidationAndConcurrentEdits(t *testing.T) {
 	if w.Code != 422 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	a, _ := f.read(context.Background(), []string{"a"})
+	a := f.datasetEntry("d", "a")
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, e := f.s.Edit(context.Background(), "d", "a", fmt.Sprintf("edit-%d", i), a["a"].DiskVersion)
+			_, e := f.s.Edit(context.Background(), "d", "a", fmt.Sprintf("edit-%d", i), a.DiskVersion)
 			results <- e
 		}(i)
 	}
@@ -527,6 +591,71 @@ func TestHTTPETagValidationAndConcurrentEdits(t *testing.T) {
 	}
 	if success != 1 || conflict != 1 {
 		t.Fatal(success, conflict)
+	}
+}
+
+func TestDatasetOverlayIsolationAndSyncToGallery(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("shared_base"))
+	f.exec("INSERT INTO datasets(id,name,kind,trigger_word,created_at,updated_at) VALUES('d2','Dataset 2','style','style_trig',1,1)")
+	baseStageInput := f.s.deps.StageInput
+	f.s.deps.StageInput = func(ctx context.Context, id, stage string) ([]Row, error) {
+		if id == "d2" {
+			return []Row{{"asset_id": "a", "name": "a.png"}}, nil
+		}
+		return baseStageInput(ctx, id, stage)
+	}
+	// Editing dataset d writes only to d's overlay; raw disk and dataset d2 remain isolated.
+	_, e := f.s.RunOps(context.Background(), "d", OpsOptions{AssetIDs: []string{"a"}, Ops: []Op{{Op: "add", Tags: []string{"only_d"}}}})
+	must(t, e)
+	if got := f.overlayValue("a"); got != "shared_base, only_d" {
+		t.Fatalf("d overlay = %q", got)
+	}
+	if got := TextValue(f.datasetEntry("d2", "a").Content); got != "shared_base" || f.datasetEntry("d2", "a").Overlay {
+		t.Fatalf("d2 leaked overlay: %+v", f.datasetEntry("d2", "a"))
+	}
+	if f.value("a") != "shared_base" {
+		t.Fatalf("raw disk mutated: %q", f.value("a"))
+	}
+	// Explicit HTTP dry-run sync-to-gallery previews without mutating raw disk.
+	w := f.request("POST", "/api/v1/datasets/d/captions/sync-to-gallery", `{"dry_run":true}`)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var dryRes Row
+	must(t, json.Unmarshal(w.Body.Bytes(), &dryRes))
+	if Number(dryRes["stats"].(map[string]any)["changed"]) != 1 || Number(dryRes["stats"].(map[string]any)["written"]) != 0 || f.value("a") != "shared_base" {
+		t.Fatalf("dry-run sync unexpected: %v disk=%q", dryRes, f.value("a"))
+	}
+	// Explicit apply sync-to-gallery writes back to raw gallery disk.
+	w = f.request("POST", "/api/v1/datasets/d/captions/sync-to-gallery", `{"dry_run":false}`)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var applyRes Row
+	must(t, json.Unmarshal(w.Body.Bytes(), &applyRes))
+	if Number(applyRes["stats"].(map[string]any)["written"]) != 1 || f.value("a") != "shared_base, only_d" {
+		t.Fatalf("apply sync unexpected: %v disk=%q", applyRes, f.value("a"))
+	}
+}
+
+func TestW01TaggerExpectedVersionsRejectsStaleOverlay(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("initial"))
+	v0 := f.datasetEntry("d", "a").DiskVersion
+	// Concurrent manual edit advances dataset overlay version.
+	_, e := f.s.Edit(context.Background(), "d", "a", "manual_edit", v0)
+	must(t, e)
+	// Tagger apply with stale ExpectedVersions rejects without clobbering manual_edit.
+	r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{
+		Tags:             map[string][]string{"a": {"model_tag"}},
+		AssetIDs:         []string{"a"},
+		Mode:             "overwrite",
+		ExpectedVersions: map[string]string{"a": v0},
+	})
+	must(t, e)
+	if r["batch_id"] != nil || r["stats"].(map[string]int)["conflicts"] != 1 || f.overlayValue("a") != "manual_edit" {
+		t.Fatalf("W01 failed to reject stale tagger apply: %v overlay=%q", r, f.overlayValue("a"))
 	}
 }
 

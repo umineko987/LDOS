@@ -1,6 +1,12 @@
 package captions
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"strings"
+
+	"ldos/backend/internal/store"
+)
 
 const batchColumns = `b.*, (SELECT count(*) FROM caption_batch_items i WHERE i.batch_id=b.id AND i.write_state='written' AND i.before_version!=i.after_version) AS changed_count, (SELECT count(*) FROM caption_batch_items i WHERE i.batch_id=b.id AND i.write_state='written' AND i.before_version!=i.after_version AND i.undo_state IS NULL) AS undoable_count`
 
@@ -214,6 +220,9 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 			ids = append(ids, aid)
 		}
 	}
+	if !owner.source && isOverlayBatch(items) {
+		return s.undoDatasetOverlay(ctx, owner, id, items, failed, conflicts)
+	}
 	ids, e = s.eligibleIDs(ctx, owner, ids)
 	if e != nil {
 		return nil, e
@@ -293,4 +302,100 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 		s.publish(owner, id, "undo", restored)
 	}
 	return owner.project(Row{"batch_id": id, "undone": undone, "stats": stats, "conflicts": capReports(conflicts), "failed": capReports(failed)}), nil
+}
+func isOverlayBatch(items []Row) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, r := range items {
+		if !strings.HasPrefix(Text(r["after_version"]), "ov:") {
+			return false
+		}
+	}
+	return true
+}
+func (s *Service) undoDatasetOverlay(ctx context.Context, owner captionOwner, batchID string, items, failed, conflicts []Row) (Row, error) {
+	datasetID := owner.id
+	total := len(items) + len(failed)
+	restored := 0
+	var stats Row
+	undone := false
+	job := "captions:undo:" + batchID
+	s.job("captions.undo", job, owner, len(items))
+	e := s.deps.Store.WithDatasetDeletionLock(ctx, datasetID, func() error {
+		return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
+			if e != nil {
+				return e
+			}
+			if dsRow == nil {
+				return Fail(404, "dataset_not_found", "数据集不存在")
+			}
+			bRow, e := store.QueryRowTx(ctx, tx, "SELECT undone_at FROM caption_batches WHERE id=? AND dataset_id=?", batchID, datasetID)
+			if e != nil {
+				return e
+			}
+			if bRow == nil {
+				return batchNotFound()
+			}
+			if bRow["undone_at"] != nil {
+				return Fail(409, "caption_batch_already_undone", "这个批次已经撤销过了")
+			}
+			t := now()
+			for _, r := range items {
+				aid := Text(r["asset_id"])
+				cur, e := store.QueryRowTx(ctx, tx, "SELECT caption_text,row_version FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, aid)
+				if e != nil {
+					return e
+				}
+				if cur == nil || Text(cur["caption_text"]) != Text(r["after_text"]) {
+					conflicts = append(conflicts, Row{"asset_id": aid, "reason": "caption_changed_since_batch"})
+					continue
+				}
+				if strings.HasPrefix(Text(r["before_version"]), "base:") {
+					if _, e := tx.ExecContext(ctx, "DELETE FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, aid); e != nil {
+						return e
+					}
+				} else {
+					if _, e := tx.ExecContext(ctx, "UPDATE dataset_captions SET caption_text=?,row_version=row_version+1,updated_at=? WHERE dataset_id=? AND asset_id=?", Text(r["before_text"]), t, datasetID, aid); e != nil {
+						return e
+					}
+				}
+				if _, e := tx.ExecContext(ctx, "UPDATE caption_batch_items SET undo_state='restored' WHERE batch_id=? AND asset_id=? AND undo_state IS NULL", batchID, aid); e != nil {
+					return e
+				}
+				restored++
+			}
+			stats = Row{"total": total, "restored": restored, "conflicts": len(conflicts), "failed": len(failed)}
+			undone = len(failed) == 0
+			if undone {
+				if _, e := tx.ExecContext(ctx, "UPDATE caption_batches SET undone_at=?,undo_stats_json=? WHERE id=? AND undone_at IS NULL", t, encode(stats), batchID); e != nil {
+					return e
+				}
+			} else {
+				if _, e := tx.ExecContext(ctx, "UPDATE caption_batches SET undo_stats_json=? WHERE id=? AND undone_at IS NULL", encode(stats), batchID); e != nil {
+					return e
+				}
+			}
+			if restored > 0 {
+				if _, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", t, datasetID); e != nil {
+					return e
+				}
+			}
+			return nil
+		})
+	})
+	if e != nil {
+		s.finishJob(job, true)
+		return nil, e
+	}
+	s.progress(job, restored, len(items))
+	s.finishJob(job, !undone)
+	if restored > 0 {
+		s.publish(owner, batchID, "undo", restored)
+	}
+	return owner.project(Row{"batch_id": batchID, "undone": undone, "stats": stats, "conflicts": capReports(conflicts), "failed": capReports(failed)}), nil
 }
