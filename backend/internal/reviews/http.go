@@ -156,47 +156,16 @@ func (s *Service) httpGalleryGet(w http.ResponseWriter, r *http.Request) {
 	v, e := s.detail(r.Context(), identity{r.PathValue("review_id"), true}, q, desktop)
 	respond(w, 200, v, e)
 }
+func crawlReviewRetired() error {
+	return failure(410, "crawl_review_retired", "旧版独立爬取物理审核已退役，请使用数据集清洗/去重阶段或图库安全回收")
+}
 func (s *Service) httpCrawlOperation(op string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		desktop, e := reviewView(r, false)
-		if e != nil {
-			respond(w, 0, nil, e)
-			return
-		}
-		var v Row
-		status := 202
-		switch op {
-		case "start":
-			v, e = s.StartCrawl(r.Context(), r.PathValue("batch_id"))
-		case "retry":
-			v, e = s.RetryCrawl(r.Context(), r.PathValue("batch_id"))
-		case "apply":
-			status = 200
-			v, e = s.ApplyCrawl(r.Context(), r.PathValue("batch_id"))
-		}
-		respondOperation(w, status, v, desktop, false, e)
+		respond(w, 0, nil, crawlReviewRetired())
 	}
 }
 func (s *Service) httpCrawlDecisions(w http.ResponseWriter, r *http.Request) {
-	desktop, e := reviewView(r, false)
-	if e != nil {
-		respond(w, 0, nil, e)
-		return
-	}
-	var body struct {
-		Groups []Decision `json:"groups"`
-	}
-	if e = decodeBody(w, r, &body); e != nil {
-		respond(w, 0, nil, e)
-		return
-	}
-	for n := range body.Groups {
-		for j := range body.Groups[n].SelectedImageIDs {
-			body.Groups[n].SelectedImageIDs[j] = strings.TrimSpace(body.Groups[n].SelectedImageIDs[j])
-		}
-	}
-	v, e := s.UpdateCrawlDecisions(r.Context(), r.PathValue("batch_id"), body.Groups)
-	respondOperation(w, 200, v, desktop, false, e)
+	respond(w, 0, nil, crawlReviewRetired())
 }
 func (s *Service) httpSavePreset(update bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

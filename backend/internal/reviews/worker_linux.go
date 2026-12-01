@@ -140,10 +140,21 @@ func (s *Service) runWorker(ctx context.Context, input WorkerInput) (Manifest, s
 		}
 		args = append(args, "--input", inputPath)
 	}
-	if cfg.NoSSCD {
+	noSSCD := cfg.NoSSCD
+	noDINO := cfg.NoDINO
+	if input.FilterConfig != nil {
+		o := input.FilterConfig.Options
+		if !o.EffectiveCompressionDedup() && !o.SimilarityGroups {
+			noSSCD = true
+		}
+		if !o.SimilarityGroups {
+			noDINO = true
+		}
+	}
+	if noSSCD {
 		args = append(args, "--no-sscd")
 	}
-	if cfg.NoDINO {
+	if noDINO {
 		args = append(args, "--no-dino")
 	}
 	logFile, e := privateFile(logPath)

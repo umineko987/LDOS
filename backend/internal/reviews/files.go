@@ -541,7 +541,11 @@ func (s *Service) rejectCrawl(ctx context.Context, i identity, image Row, r *saf
 			if e != nil {
 				return "", e
 			}
-			if caption {
+			peer, e := r.hasCaptionPeer(source)
+			if e != nil {
+				return "", e
+			}
+			if caption && !peer {
 				if e = ctx.Err(); e != nil {
 					return "", e
 				}
@@ -605,13 +609,17 @@ func (s *Service) rejectCrawl(ctx context.Context, i identity, image Row, r *saf
 	if e != nil {
 		return "", e
 	}
+	peer, e := r.hasCaptionPeer(source)
+	if e != nil {
+		return "", e
+	}
 	if e = ctx.Err(); e != nil {
 		return "", e
 	}
 	if e = r.move(source, candidate); e != nil {
 		return "", e
 	}
-	if caption {
+	if caption && !peer {
 		if e = ctx.Err(); e != nil {
 			return "", e
 		}

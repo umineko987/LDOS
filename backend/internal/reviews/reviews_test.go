@@ -663,7 +663,7 @@ func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 	}
 	for _, body := range []string{`{"groups":[]}`, `{"groups":[{"group_id":"group","selected_image_ids":["image-1","image-1"]}]}`, `{"groups":[{"group_id":"group","selected_image_ids":[],"extra":true}]}`} {
 		w = f.request("PUT", "/api/v1/crawls/crawl/review/decisions", body)
-		if w.Code != 422 {
+		if w.Code != 410 || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
@@ -752,6 +752,30 @@ func TestCleanFilterCapabilitiesAreIndependent(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestT04ExactAndCompressionDedupValidation(t *testing.T) {
+	var parsed FilterOptions
+	raw := `{"exact_dedup":true,"compression_dedup":false,"filter_monochrome":false,"filter_sketch":false,"filter_character":false,"similarity_groups":false,"reference_asset_ids":[]}`
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("expected split exact/compression options to unmarshal: %v", err)
+	}
+	if !parsed.EffectiveExactDedup() || parsed.EffectiveCompressionDedup() || !parsed.BasicDedup {
+		t.Fatalf("unexpected effective flags: %+v", parsed)
+	}
+	// Explicit compression_dedup=true with NoSSCD must fail with 409 review_model_unavailable.
+	tr, fl := true, false
+	s := &Service{deps: Dependencies{Dedup: Settings{NoSSCD: true, NoDINO: true}}}
+	_, err := s.prepareReferences(context.Background(), &FilterConfig{Options: FilterOptions{
+		BasicDedup: true, ExactDedup: &tr, CompressionDedup: &tr, ReferenceAssetIDs: []string{},
+	}})
+	expectCode(t, err, "review_model_unavailable")
+	// L0-only exact_dedup=true with compression_dedup=false must succeed even when NoSSCD && NoDINO!
+	if _, err := s.prepareReferences(context.Background(), &FilterConfig{Options: FilterOptions{
+		BasicDedup: true, ExactDedup: &tr, CompressionDedup: &fl, ReferenceAssetIDs: []string{},
+	}}); err != nil {
+		t.Fatalf("expected L0-only exact dedup to succeed with zero models: %v", err)
 	}
 }
 
@@ -1059,5 +1083,63 @@ func TestDatasetNonDestructiveReviewAndStandaloneGalleryIsolation(t *testing.T) 
 	}
 	if _, e = os.Stat(filepath.Join(f.root, "d.jpg")); e != nil {
 		t.Fatalf("expected d.jpg restored to disk, got %v", e)
+	}
+}
+
+func TestT01CrawlReviewRetiredAndAmbiguousSidecarProtected(t *testing.T) {
+	f := newFixture(t, true)
+	f.crawl("crawl")
+	f.file("same.png")
+	f.file("same.jpg")
+	if e := os.WriteFile(filepath.Join(f.root, "same.txt"), []byte("shared caption"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	f.file("solo.png")
+	if e := os.WriteFile(filepath.Join(f.root, "solo.txt"), []byte("solo caption"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	// All crawl review HTTP mutation routes return 410 crawl_review_retired; GET stays read-only.
+	for _, req := range [][2]string{
+		{"POST", "/api/v1/crawls/crawl/review/start"},
+		{"POST", "/api/v1/crawls/crawl/review/retry"},
+		{"POST", "/api/v1/crawls/crawl/review/apply"},
+		{"PUT", "/api/v1/crawls/crawl/review/decisions"},
+	} {
+		w := f.request(req[0], req[1], `{}`)
+		if w.Code != 410 || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
+			t.Fatalf("%s %s: got %d %s", req[0], req[1], w.Code, w.Body.String())
+		}
+	}
+	if w := f.request("GET", "/api/v1/crawls/crawl/review", ""); w.Code != 200 {
+		t.Fatalf("GET historical crawl review should stay readable: %d %s", w.Code, w.Body.String())
+	}
+	// Defense-in-depth T01: even if internal rejectCrawl runs on historical recovery, an ambiguous
+	// shared .txt sidecar is NEVER stolen away from a surviving peer image (same.jpg).
+	f.exec("INSERT INTO crawl_reviews(batch_id,status,created_at,updated_at) VALUES('crawl','applying',1,1)")
+	f.exec("INSERT INTO crawl_review_groups(batch_id,id,ordinal,kind,decided,created_at,updated_at) VALUES('crawl','g',1,'duplicate',1,1,1)")
+	f.exec("INSERT INTO crawl_review_images(batch_id,id,group_id,ordinal,relative_path,selected,disposition,final_relative_path,created_at,updated_at) VALUES('crawl','im1','g',1,'same.png',0,'pending','',1,1),('crawl','im2','g',2,'solo.png',0,'pending','',1,1)")
+	r, e := openRoot(f.root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.close()
+	finalSame, e := f.s.rejectCrawl(f.ctx, identity{"crawl", false}, Row{"id": "im1", "relative_path": "same.png", "final_relative_path": ""}, r)
+	if e != nil || finalSame != "duplicates/same.png" {
+		t.Fatalf("rejectCrawl same.png: final=%q err=%v", finalSame, e)
+	}
+	// Ambiguous same.txt MUST stay next to surviving same.jpg and NOT appear in duplicates/.
+	if data, e := os.ReadFile(filepath.Join(f.root, "same.txt")); e != nil || string(data) != "shared caption" {
+		t.Fatalf("ambiguous same.txt was moved or corrupted: data=%q err=%v", string(data), e)
+	}
+	if _, e := os.Stat(filepath.Join(f.root, "duplicates/same.txt")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("ambiguous same.txt should not be in duplicates/: %v", e)
+	}
+	// Unambiguous solo.txt still moves with solo.png.
+	finalSolo, e := f.s.rejectCrawl(f.ctx, identity{"crawl", false}, Row{"id": "im2", "relative_path": "solo.png", "final_relative_path": ""}, r)
+	if e != nil || finalSolo != "duplicates/solo.png" {
+		t.Fatalf("rejectCrawl solo.png: final=%q err=%v", finalSolo, e)
+	}
+	if data, e := os.ReadFile(filepath.Join(f.root, "duplicates/solo.txt")); e != nil || string(data) != "solo caption" {
+		t.Fatalf("unambiguous solo.txt did not move: data=%q err=%v", string(data), e)
 	}
 }
