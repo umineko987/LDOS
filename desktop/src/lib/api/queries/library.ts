@@ -143,11 +143,21 @@ export function relinkSource(api: Api, sourceId: string, rootPath: string): Prom
   );
 }
 
-/** 移出图库；`deleteFiles` 时连磁盘上的文件一起删。 */
-export async function removeSource(api: Api, sourceId: string, deleteFiles = false): Promise<void> {
+export type TrashUnregisterAction = "restore" | "purge";
+
+/** 移出图库；`deleteFiles` 时连磁盘上的文件一起删；有未处理回收批时通过 `trashAction` 决定恢复或清除。 */
+export async function removeSource(
+  api: Api,
+  sourceId: string,
+  deleteFiles = false,
+  trashAction?: TrashUnregisterAction,
+): Promise<void> {
   await data(
     api.client.DELETE("/api/v1/gallery/sources/{source_id}", {
-      params: { path: { source_id: sourceId }, query: { delete_files: deleteFiles } },
+      params: {
+        path: { source_id: sourceId },
+        query: { delete_files: deleteFiles, ...(trashAction ? { trash_action: trashAction } : {}) },
+      },
     }),
   );
 }

@@ -215,6 +215,7 @@ describe("library queries", () => {
     await relinkSource(api, "s1", "/q");
     await removeSource(api, "s1", true);
     await removeSource(api, "s2");
+    await removeSource(api, "s3", false, "restore");
     await trashItems(api, { asset_ids: ["a1"] });
     await undoOperation(api, "o1");
     await renameAsset(api, "a1", "new");
@@ -227,6 +228,7 @@ describe("library queries", () => {
       "POST /api/v1/gallery/sources/s1/relink",
       "DELETE /api/v1/gallery/sources/s1?delete_files=true",
       "DELETE /api/v1/gallery/sources/s2?delete_files=false",
+      "DELETE /api/v1/gallery/sources/s3?delete_files=false&trash_action=restore",
       "POST /api/v1/gallery/file-operations/trash",
       "POST /api/v1/gallery/file-operations/o1/undo",
       "POST /api/v1/gallery/assets/a1/rename",
@@ -236,8 +238,8 @@ describe("library queries", () => {
     ]);
     expect(await requests[1]!.json()).toEqual({ root_path: "/p", display_name: "P" });
     expect(await requests[2]!.json()).toEqual({ root_path: "/q" });
-    expect(await requests[5]!.json()).toEqual({ asset_ids: ["a1"] });
-    expect(await requests[7]!.json()).toEqual({ new_stem: "new" });
+    expect(await requests[6]!.json()).toEqual({ asset_ids: ["a1"] });
+    expect(await requests[8]!.json()).toEqual({ new_stem: "new" });
   });
 
   it("invalidateLibrary 让图库的查询全部失效", async () => {

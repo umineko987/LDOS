@@ -13,6 +13,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
     importSource,
@@ -22,6 +23,7 @@
     removeSource,
     startScan,
     type LibrarySource,
+    type TrashUnregisterAction,
   } from "#lib/api/queries/library.ts";
   import { useScans } from "#lib/components/library/scans.svelte.ts";
   import SourcePathDialog from "#lib/components/library/source-path-dialog.svelte";
@@ -55,6 +57,8 @@
   let relinking = $state<LibrarySource | null>(null);
   let removing = $state<LibrarySource | null>(null);
   let deleteFiles = $state(false);
+  let removingBusy = $state(false);
+  let trashConflict = $state<{ batches: number; items: number } | null>(null);
 
   let now = $state(Date.now() / 1000);
   onMount(() => {
@@ -152,19 +156,37 @@
 
   function askRemove(source: LibrarySource) {
     deleteFiles = false;
+    trashConflict = null;
     removing = source;
   }
 
-  async function confirmRemove() {
+  function closeRemove() {
+    if (removingBusy) return;
+    removing = null;
+    trashConflict = null;
+  }
+
+  async function confirmRemove(trashAction?: TrashUnregisterAction) {
     const source = removing;
-    if (!source) return;
+    if (!source || removingBusy) return;
+    removingBusy = true;
     try {
-      await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles);
+      await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles, trashAction);
       removing = null;
+      trashConflict = null;
       void invalidateLibrary(client);
       toast.success(m.library_removed({ name: source.display_name }));
     } catch (error) {
-      toast.error(apiErrorMessage(error));
+      if (!trashAction && isApiError(error) && error.code === "source_has_trashed_items") {
+        const details = error.details && typeof error.details === "object" ? (error.details as Record<string, unknown>) : {};
+        const batches = typeof details.active_batch_count === "number" && details.active_batch_count > 0 ? details.active_batch_count : 1;
+        const items = typeof details.active_item_count === "number" && details.active_item_count > 0 ? details.active_item_count : batches;
+        trashConflict = { batches, items };
+      } else {
+        toast.error(apiErrorMessage(error));
+      }
+    } finally {
+      removingBusy = false;
     }
   }
 
@@ -307,15 +329,17 @@
 <Dialog.Root
   open={removing !== null}
   onOpenChange={(next) => {
-    if (!next) removing = null;
+    if (!next) closeRemove();
   }}
 >
   <Dialog.Content data-testid="library-remove-dialog">
     <Dialog.Header>
       <Dialog.Title>{m.library_remove_title({ name: removing?.display_name ?? "" })}</Dialog.Title>
-      <Dialog.Description>{m.library_remove_hint()}</Dialog.Description>
+      <Dialog.Description>
+        {trashConflict ? m.library_remove_trash_conflict(trashConflict) : m.library_remove_hint()}
+      </Dialog.Description>
     </Dialog.Header>
-    {#if removing?.kind === "crawl_batch"}
+    {#if !trashConflict && removing?.kind === "crawl_batch"}
       <div class="flex items-center gap-2">
         <Checkbox id="library-remove-files" bind:checked={deleteFiles} />
         <Label for="library-remove-files" class="text-sm">{m.library_remove_files()}</Label>
@@ -323,11 +347,20 @@
     {/if}
     <Dialog.Footer>
       <Dialog.Close>
-        {#snippet child({ props })}<Button variant="ghost" {...props}>{m.common_cancel()}</Button>{/snippet}
+        {#snippet child({ props })}<Button variant="ghost" disabled={removingBusy} {...props}>{m.common_cancel()}</Button>{/snippet}
       </Dialog.Close>
-      <Button variant="destructive" onclick={confirmRemove} data-testid="library-remove-confirm">
-        {deleteFiles && removing?.kind === "crawl_batch" ? m.library_remove_confirm_files() : m.library_remove_confirm()}
-      </Button>
+      {#if trashConflict}
+        <Button variant="outline" disabled={removingBusy} onclick={() => void confirmRemove("restore")} data-testid="library-remove-trash-restore">
+          {m.library_remove_trash_restore()}
+        </Button>
+        <Button variant="destructive" disabled={removingBusy} onclick={() => void confirmRemove("purge")} data-testid="library-remove-trash-purge">
+          {m.library_remove_trash_purge()}
+        </Button>
+      {:else}
+        <Button variant="destructive" disabled={removingBusy} onclick={() => void confirmRemove()} data-testid="library-remove-confirm">
+          {deleteFiles && removing?.kind === "crawl_batch" ? m.library_remove_confirm_files() : m.library_remove_confirm()}
+        </Button>
+      {/if}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

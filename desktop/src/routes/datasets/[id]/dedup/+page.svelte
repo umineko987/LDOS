@@ -29,6 +29,7 @@
   import { TriageSession } from "#lib/components/triage/triage-session.svelte.ts";
   import TriageStatus from "#lib/components/triage/triage-status.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
   import { dedupDecisions, dedupGroupInit, memberKept, restoreDecision } from "#lib/domain/triage-groups.ts";
@@ -47,6 +48,9 @@
   const PREFETCH = 3;
 
   let similarityReady = $state(false);
+  let exactDedup = $state(true);
+  let compressionDedup = $state(true);
+  let similarityGroups = $state(true);
   let running = $state(false);
   let view = $state<"deck" | "auto">("deck");
   let viewerOpen = $state(false);
@@ -57,6 +61,11 @@
   const diagnostics = createQuery(() => diagnosticsConfigQuery(api));
   const sscdInstalled = $derived(models.data?.items.some((model) => model.key === "sscd" && model.status === "installed"));
   const dinoInstalled = $derived(models.data?.items.some((model) => model.key === "dino" && model.status === "installed"));
+  const canCompression = $derived(sscdInstalled === true && diagnostics.data?.sscdEnabled !== false);
+  const canSimilarity = $derived(dinoInstalled === true && diagnostics.data?.dinoEnabled !== false);
+  const effectiveCompression = $derived(canCompression && compressionDedup);
+  const effectiveSimilarity = $derived(canSimilarity && similarityGroups);
+  const canRunDedup = $derived(exactDedup || effectiveCompression || effectiveSimilarity);
   const sscdIssue = $derived(
     diagnostics.data?.sscdEnabled === false ? m.dedup_sscd_disabled()
       : sscdInstalled === false ? m.dedup_sscd_missing()
@@ -121,10 +130,16 @@
   );
 
   async function run() {
-    if (running) return;
+    if (running || !canRunDedup) return;
     running = true;
     try {
-      const body = { options: { basic_dedup: true, similarity_groups: similarityReady } };
+      const body = {
+        options: {
+          exact_dedup: exactDedup,
+          compression_dedup: effectiveCompression,
+          similarity_groups: effectiveSimilarity,
+        },
+      };
       client.setQueryData(triageKeys.summary(id, "dedup"), await runTriageStage(api, id, "dedup", body));
       view = "deck";
       void invalidateTriage(client, id, "dedup");
@@ -166,9 +181,30 @@
 </script>
 
 {#snippet runOptions()}
-  {#if !sscdIssue && !dinoIssue && similarityReady}
-    <p class="text-xs text-fg3">{m.dedup_run_similarity()}</p>
-  {/if}
+  <div class="flex flex-col gap-2 text-xs" data-testid="dedup-options">
+    <label class="flex cursor-pointer items-center gap-2 text-fg">
+      <Checkbox checked={exactDedup} onCheckedChange={(next) => (exactDedup = next === true)} data-testid="dedup-opt-exact" />
+      <span>{m.dedup_option_exact()}</span>
+    </label>
+    <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+      <Checkbox
+        checked={effectiveCompression}
+        disabled={!canCompression}
+        onCheckedChange={(next) => (compressionDedup = next === true)}
+        data-testid="dedup-opt-compression"
+      />
+      <span>{m.dedup_option_compression()}</span>
+    </label>
+    <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+      <Checkbox
+        checked={effectiveSimilarity}
+        disabled={!canSimilarity}
+        onCheckedChange={(next) => (similarityGroups = next === true)}
+        data-testid="dedup-opt-similarity"
+      />
+      <span>{m.dedup_option_similarity()}</span>
+    </label>
+  </div>
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="dedup">
@@ -187,7 +223,7 @@
       error={summary.error}
       loading={summary.isPending}
       busy={running}
-      canRun={true}
+      canRun={canRunDedup}
       title={m.dedup_idle_title()}
       hint={m.dedup_idle_body()}
       runLabel={m.dedup_run()}

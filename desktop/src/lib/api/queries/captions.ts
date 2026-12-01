@@ -20,6 +20,8 @@ export type CaptionBatchResult = Schemas["CaptionBatchResult"];
 export type CaptionBatchSummary = Schemas["CaptionBatchSummary"];
 export type CaptionDiffSample = Schemas["CaptionDiffSample"];
 export type CaptionUndoResponse = Schemas["CaptionUndoResponse"];
+export type CaptionSyncToGalleryRequest = Schemas["CaptionSyncToGalleryRequest"];
+export type CaptionSyncToGalleryResponse = Schemas["CaptionSyncToGalleryResponse"];
 
 export interface CaptionsSnapshot {
   readonly etag: string | null;
@@ -112,6 +114,14 @@ export function undoCaptionBatch(api: Api, batchId: string): Promise<CaptionUndo
   return data(api.client.POST("/api/v1/caption-batches/{batch_id}/undo", { params: { path: { batch_id: batchId } } }));
 }
 
+/** 显式将数据集私有标注覆盖层同步写回原盘图库 .txt；`dry_run` 时只预览。 */
+export function syncCaptionsToGallery(
+  api: Api,
+  datasetId: string,
+  body: CaptionSyncToGalleryRequest = {},
+): Promise<CaptionSyncToGalleryResponse> {
+  return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/sync-to-gallery", { params: path(datasetId), body }));
+}
 
 /** 编辑成功后把新 caption 写进列表缓存，不等事件和重新请求（ETag 留旧的，下次请求会拿到新内容）。 */
 export function applyCaptionEdit(client: QueryClient, datasetId: string, response: CaptionEditResponse): void {
@@ -120,7 +130,7 @@ export function applyCaptionEdit(client: QueryClient, datasetId: string, respons
     if (!snapshot) return snapshot;
     const items = snapshot.list.items.map((item) =>
       item.asset_id === entry.asset_id
-        ? { ...item, state: entry.state, text: entry.text, tags: entry.tags, version: entry.version }
+        ? { ...item, state: entry.state, text: entry.text, tags: entry.tags, version: entry.version, overlay: entry.overlay ?? item.overlay }
         : item,
     );
     return { etag: null, list: { ...snapshot.list, items } };

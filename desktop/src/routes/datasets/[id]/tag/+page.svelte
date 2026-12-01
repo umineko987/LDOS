@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
+  import HardDriveUploadIcon from "@lucide/svelte/icons/hard-drive-upload";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
@@ -16,7 +17,10 @@
     captionBatchesQuery,
     captionsFromTagger,
     captionsQuery,
+    invalidateCaptions,
+    syncCaptionsToGallery,
     type CaptionsFromTaggerRequest,
+    type CaptionSyncToGalleryResponse,
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
@@ -39,6 +43,7 @@
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
+  import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { categoryIndex, dedupe, type CaptionMode } from "#lib/domain/captions.ts";
@@ -67,7 +72,7 @@
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { isActiveJob, jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
-  import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { useKeymap } from "#lib/keys/context.ts";
   import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -103,6 +108,12 @@
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
+  let frozenWriteRequest = $state.raw<CaptionsFromTaggerRequest | null>(null);
+  let syncOpen = $state(false);
+  let syncLoading = $state(false);
+  let syncApplying = $state(false);
+  let syncError = $state<string | null>(null);
+  let syncPreview = $state.raw<CaptionSyncToGalleryResponse | null>(null);
   let initializedFor = "";
 
   // 模型表和批次历史都到了以后初始化一次：沿用最近一次打标写入的设置，否则选第一个已安装的模型。
@@ -146,6 +157,7 @@
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
   const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
+  const overlayCount = $derived(entries.filter((item) => item.overlay).length);
   const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
 
@@ -249,7 +261,17 @@
     }
   }
 
-  // ---- 写入 ----
+  // ---- 写入（冻结预览时的 expected_versions 防止并发覆盖，W01） ----
+
+  function openWriteDialog() {
+    if (!request) return;
+    const versions: Record<string, string> = {};
+    for (const item of entries) {
+      if (item.version) versions[item.asset_id] = item.version;
+    }
+    frozenWriteRequest = Object.keys(versions).length ? { ...request, expected_versions: versions } : request;
+    writeOpen = true;
+  }
 
   const previewWrite = (body: CaptionsFromTaggerRequest) =>
     captionsFromTagger(api, id, { ...body, dry_run: true, sample_limit: SAMPLE_ROWS });
@@ -258,6 +280,47 @@
     const result = await captionsFromTagger(api, id, { ...body, dry_run: false, sample_limit: 0 });
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
+
+  // ---- 显式同步写回原盘图库 .txt（Choice 1） ----
+
+  async function openSyncDialog() {
+    syncOpen = true;
+    syncLoading = true;
+    syncError = null;
+    syncPreview = null;
+    try {
+      syncPreview = await syncCaptionsToGallery(api, id, { dry_run: true, sample_limit: SAMPLE_ROWS });
+    } catch (error) {
+      syncError = apiErrorMessage(error);
+    } finally {
+      syncLoading = false;
+    }
+  }
+
+  const syncPendingChanges = $derived(syncPreview ? syncPreview.stats.changed + syncPreview.stats.new : 0);
+
+  async function confirmSyncToGallery() {
+    if (syncApplying || !syncPreview || syncPendingChanges === 0) return;
+    syncApplying = true;
+    syncError = null;
+    try {
+      const result = await syncCaptionsToGallery(api, id, { dry_run: false, sample_limit: 0 });
+      syncOpen = false;
+      void invalidateCaptions(client, id);
+      const { written, conflicts, failed } = result.stats;
+      if (conflicts > 0 || failed > 0) {
+        toast.warning(m.tag_sync_gallery_done_partial({ written, conflicts, failed }));
+      } else {
+        toast.success(m.tag_sync_gallery_done({ written }));
+      }
+    } catch (error) {
+      syncError = apiErrorMessage(error);
+    } finally {
+      syncApplying = false;
+    }
+  }
+
+  useOverlay(() => syncOpen, { id: "tag-sync-gallery" });
 
   const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
   const group = m.keys_group_tag;
@@ -269,9 +332,7 @@
       group,
       palette: true,
       when: canWrite,
-      run: () => {
-        writeOpen = true;
-      },
+      run: () => openWriteDialog(),
     },
     {
       id: "tag.run",
@@ -340,10 +401,19 @@
           {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
         </span>
       {/if}
-      <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
-        {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
-      </Button>
     {/if}
+    <div class="ml-auto flex items-center gap-2">
+      {#if overlayCount > 0}
+        <Button variant="outline" size="xs" onclick={() => void openSyncDialog()} data-testid="tag-sync-gallery">
+          <HardDriveUploadIcon data-icon="inline-start" />{m.tag_sync_gallery_action({ count: overlayCount })}
+        </Button>
+      {/if}
+      {#if view === "studio"}
+        <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
+          {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+        </Button>
+      {/if}
+    </div>
   </div>
 
   {#if view === "tagger"}
@@ -474,7 +544,7 @@
     </div>
 
     <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5">
-      <Button variant="primary" disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
+      <Button variant="primary" disabled={!canWrite()} onclick={openWriteDialog} data-testid="tag-write">
         {m.tag_write()}
       </Button>
       <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
@@ -710,4 +780,52 @@
   {/if}
 </div>
 
-<WriteDialog bind:open={writeOpen} {request} {nameOf} preview={previewWrite} apply={applyWrite} />
+<WriteDialog bind:open={writeOpen} request={frozenWriteRequest ?? request} {nameOf} preview={previewWrite} apply={applyWrite} />
+
+<Dialog.Root
+  open={syncOpen}
+  onOpenChange={(next) => {
+    if (!next && !syncApplying) syncOpen = false;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[560px]" data-testid="tag-sync-gallery-dialog">
+    <Dialog.Header>
+      <Dialog.Title>{m.tag_sync_gallery_title()}</Dialog.Title>
+      <Dialog.Description>{m.tag_sync_gallery_hint()}</Dialog.Description>
+    </Dialog.Header>
+
+    {#if syncLoading}
+      <p class="text-xs text-fg3" role="status">{m.tag_write_loading()}</p>
+    {:else if syncPreview}
+      {@const stats = syncPreview.stats}
+      <p class="text-sm text-fg" data-testid="tag-sync-gallery-stats">
+        {syncPendingChanges > 0
+          ? m.tag_sync_gallery_stats({ overlay: stats.overlay, changed: stats.changed, newCount: stats.new, skipped: stats.skipped })
+          : m.tag_sync_gallery_none()}
+      </p>
+      {#if syncPreview.samples.length}
+        <ul class="flex max-h-[260px] flex-col overflow-y-auto border-y border-line" data-testid="tag-sync-gallery-samples">
+          {#each syncPreview.samples as sample (sample.asset_id)}
+            <li class="flex flex-col gap-0.5 border-b border-line py-1.5 last:border-b-0">
+              <span class="truncate text-xs text-fg2">{nameOf(sample.asset_id)}</span>
+              <TagDiff added={sample.added} removed={sample.removed} />
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+    {#if syncError}<p class="text-xs text-danger" role="alert">{syncError}</p>{/if}
+
+    <Dialog.Footer>
+      <Button variant="ghost" disabled={syncApplying} onclick={() => (syncOpen = false)}>{m.common_cancel()}</Button>
+      <Button
+        variant="destructive"
+        disabled={syncLoading || syncApplying || !syncPreview || syncPendingChanges === 0}
+        onclick={() => void confirmSyncToGallery()}
+        data-testid="tag-sync-gallery-confirm"
+      >
+        {m.tag_sync_gallery_confirm()}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

@@ -275,10 +275,11 @@ export interface TagRequestOptions {
   readonly categories: readonly OutputCategory[];
   readonly format: TagFormat;
   readonly mode: CaptionMode;
+  readonly expectedVersions?: Readonly<Record<string, string>>;
 }
 
 /** 打标页的设置 → POST captions/from-tagger 的请求体（dry_run 由调用方加）。 */
-export function fromTaggerRequest({ models, thresholds, categories, format, mode }: TagRequestOptions): FromTaggerRequest {
+export function fromTaggerRequest({ models, thresholds, categories, format, mode, expectedVersions }: TagRequestOptions): FromTaggerRequest {
   return {
     models: models.map((model) => model.key),
     mode,
@@ -286,6 +287,7 @@ export function fromTaggerRequest({ models, thresholds, categories, format, mode
     categories: [...categories],
     keep_underscores: !format.underscore_to_space,
     escape_parens: format.escape_parens,
+    ...(expectedVersions && Object.keys(expectedVersions).length ? { expected_versions: { ...expectedVersions } } : {}),
   };
 }
 

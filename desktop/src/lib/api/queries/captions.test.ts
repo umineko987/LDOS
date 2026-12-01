@@ -13,6 +13,7 @@ import {
   captionsQuery,
   editCaption,
   invalidateCaptions,
+  syncCaptionsToGallery,
   undoCaptionBatch,
   type CaptionList,
   type CaptionsSnapshot,
@@ -157,6 +158,10 @@ describe("写操作", () => {
 
     await undoCaptionBatch(api, "b1");
     expect(pathname(requests[3]!.request)).toBe("/api/v1/caption-batches/b1/undo");
+
+    await syncCaptionsToGallery(api, "d1", { dry_run: true, sample_limit: 5 });
+    expect(pathname(requests[4]!.request)).toBe("/api/v1/datasets/d1/captions/sync-to-gallery");
+    expect(requests[4]!.body).toEqual({ dry_run: true, sample_limit: 5 });
   });
 
 });
