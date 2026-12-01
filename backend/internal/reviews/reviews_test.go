@@ -481,7 +481,7 @@ func TestGalleryPreflightPreventsPartialAutomaticDeletion(t *testing.T) {
 	if e = validateManifest(input, m); e != nil {
 		t.Fatal(e)
 	}
-	if e = f.s.replaceManifest(f.ctx, identity{id, true}, m, ""); e != nil {
+	if _, _, e = f.s.replaceManifest(f.ctx, identity{id, true}, m, ""); e != nil {
 		t.Fatal(e)
 	}
 	if e = os.WriteFile(filepath.Join(f.root, "c.jpg"), []byte("changed"), 0600); e != nil {

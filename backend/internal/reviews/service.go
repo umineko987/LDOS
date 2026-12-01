@@ -273,7 +273,7 @@ func (s *Service) runOnce(ctx context.Context) (bool, error) {
 		return false, e
 	}
 	s.op.Lock()
-	input, automatic, e := s.claim(ctx)
+	input, automatic, claimedTotal, e := s.claim(ctx)
 	if e != nil || input == nil {
 		s.op.Unlock()
 		return false, e
@@ -323,7 +323,9 @@ func (s *Service) runOnce(ctx context.Context) (bool, error) {
 		_, _ = s.deps.Jobs.Start("dedup.review", title, activity.StartOptions{ID: jobID, Ref: ref, Total: optionalCount(len(input.Images))})
 	}
 	var logPath string
+	var totalImages int
 	if automatic {
+		totalImages = claimedTotal
 		s.op.Lock()
 		e = s.applyAutomatic(owned, *input)
 		s.op.Unlock()
@@ -345,20 +347,18 @@ func (s *Service) runOnce(ctx context.Context) (bool, error) {
 		if e == nil && i.gallery {
 			e = s.validateInput(owned, *input)
 		}
+		var nextState string
 		if e == nil {
-			e = s.replaceManifest(owned, i, manifest, logPath)
+			nextState, totalImages, e = s.replaceManifest(owned, i, manifest, logPath)
 		}
-		if e == nil {
-			r, er := s.get(owned, i)
-			e = er
-			if er == nil && text(r["status"]) == "auto_applying" {
-				s.op.Lock()
-				e = s.applyAutomatic(owned, *input)
-				s.op.Unlock()
-			}
+		if e == nil && nextState == "auto_applying" {
+			s.op.Lock()
+			e = s.applyAutomatic(owned, *input)
+			s.op.Unlock()
 		}
 	}
-	if owned.Err() != nil {
+	completed := e == nil
+	if !completed && owned.Err() != nil {
 		e = owned.Err()
 	} else if e != nil {
 		errText := safeError(e)
@@ -373,33 +373,35 @@ func (s *Service) runOnce(ctx context.Context) (bool, error) {
 		if e != nil {
 			status = activity.StatusFailed
 		}
-		if owned.Err() != nil {
+		if !completed && owned.Err() != nil {
 			status = activity.StatusCancelled
 		}
 		msg := ""
 		if e != nil {
 			msg = safeError(e)
 		}
-		var current, total *int
-		if owned.Err() == nil {
+		total := optionalCount(totalImages)
+		if total == nil && owned.Err() == nil {
 			if review, err := s.get(owned, i); err == nil {
 				total = optionalCount(int(number(review["total_image_count"])))
 			}
-			if e == nil {
-				if total != nil {
-					current = total
-				} else {
-					current = optionalCount(len(input.Images))
-				}
+		}
+		var current *int
+		if completed {
+			if total != nil {
+				current = total
+			} else {
+				current = optionalCount(len(input.Images))
 			}
 		}
 		_, _ = s.deps.Jobs.Finish(jobID, activity.FinishOptions{Status: status, Message: &msg, Current: current, Total: total})
 	}
 	return true, e
 }
-func (s *Service) claim(ctx context.Context) (*WorkerInput, bool, error) {
+func (s *Service) claim(ctx context.Context) (*WorkerInput, bool, int, error) {
 	var input *WorkerInput
 	automatic := false
+	claimedTotal := 0
 	e := s.write(ctx, func(tx *sql.Tx) error {
 		// Complete interrupted automatic file handoffs before launching any new model.
 		for _, state := range []string{"auto_applying", "pending"} {
@@ -421,6 +423,7 @@ func (s *Service) claim(ctx context.Context) (*WorkerInput, bool, error) {
 				}
 				i.id = text(row[c])
 				automatic = state == "auto_applying"
+				claimedTotal = int(number(row["total_image_count"]))
 				if gallery {
 					v, e := inputRow(row)
 					if e != nil {
@@ -445,7 +448,7 @@ func (s *Service) claim(ctx context.Context) (*WorkerInput, bool, error) {
 		}
 		return nil
 	})
-	return input, automatic, e
+	return input, automatic, claimedTotal, e
 }
 func optionalCount(n int) *int {
 	if n <= 0 {

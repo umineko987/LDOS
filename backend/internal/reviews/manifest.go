@@ -163,8 +163,10 @@ func validateManifest(input WorkerInput, m Manifest) error {
 	return nil
 }
 
-func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, logPath string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, logPath string) (string, int, error) {
+	var state string
+	var imageCount int
+	err := s.write(ctx, func(tx *sql.Tx) error {
 		if e := ensureModern(ctx, tx, i); e != nil {
 			return e
 		}
@@ -184,7 +186,8 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 		if _, e = tx.ExecContext(ctx, "DELETE FROM "+g+" WHERE "+c+"=?", i.id); e != nil {
 			return e
 		}
-		imageCount, duplicateCount, unreadableCount, autoRejected, maxOrdinal := 0, 0, 0, 0, 0
+		duplicateCount, unreadableCount, autoRejected, maxOrdinal := 0, 0, 0, 0
+		imageCount = 0
 		writeGroup := func(id, kind string, ordinal int, levels []any, reason string, items []ManifestImage, decided bool, extra Row) error {
 			if levels == nil {
 				levels = []any{}
@@ -255,7 +258,7 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 				return e
 			}
 		}
-		state := "ready"
+		state = "ready"
 		var ready any = now()
 		rejectedCount := 0
 		if autoRejected > 0 {
@@ -269,4 +272,8 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 		_, e = tx.ExecContext(ctx, "UPDATE "+r+" SET status=?,total_image_count=?,total_group_count=?,duplicate_group_count=?,unreadable_image_count=?,automatic_group_count=?,automatic_rejected_image_count=?,kept_image_count=0,rejected_image_count=?,failed_image_count=0,error='',analysis_log_path=?,ready_at=?,updated_at=? WHERE "+c+"=?", state, imageCount, len(m.Groups), duplicateCount, unreadableCount, len(m.AutoGroups), autoRejected, rejectedCount, logPath, ready, now(), i.id)
 		return e
 	})
+	if err != nil {
+		return "", 0, err
+	}
+	return state, imageCount, nil
 }
