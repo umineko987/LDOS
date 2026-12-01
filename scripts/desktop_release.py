@@ -1148,7 +1148,7 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
         install_mihomo(mihomo_archive, staging, lock, target)
         licenses = staging / "licenses"
         licenses.mkdir()
-        shutil.copy2(ROOT / "LICENSE", licenses / "LDOS-MIT.txt")
+        shutil.copy2(ROOT / "LICENSE", licenses / "LDOS-Apache-2.0.txt")
         mihomo = lock["mihomo"]
         mihomo_license = download_locked_file(
             mihomo["license_source"],
