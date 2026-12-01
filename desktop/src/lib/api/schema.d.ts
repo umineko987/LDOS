@@ -5895,6 +5895,8 @@ export interface components {
             removed_count: number;
             /** Root Directory Id */
             root_directory_id?: string | null;
+            /** Root Path */
+            root_path?: string;
             /** Source Id */
             source_id: string;
             /** Updated At */

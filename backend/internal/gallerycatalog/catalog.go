@@ -13,8 +13,8 @@ import (
 	"ldos/backend/internal/store"
 )
 
-// Source returns the internal projection, including root_path, for trusted peers.
-// HTTP projects roots only in the explicit source_roots asset-protocol map.
+// Source returns the internal projection, including canonical_root_key, for trusted peers.
+// publicSource strips internal identity fields while keeping root_path for gallery location indicators.
 func (s *Service) Source(ctx context.Context, sourceID string) (Row, error) {
 	r, e := s.db.QueryRow(ctx, "SELECT * FROM gallery_sources WHERE id=?", sourceID)
 	if e != nil {
@@ -38,7 +38,6 @@ func (s *Service) GetSource(ctx context.Context, sourceID string) (Row, error) {
 func publicSource(r Row) Row {
 	r = clone(r)
 	delete(r, "id")
-	delete(r, "root_path")
 	delete(r, "canonical_root_key")
 	if str(r, "dedup_state") == "reconciliation_pending" {
 		r["dedup_state"] = "review_pending"

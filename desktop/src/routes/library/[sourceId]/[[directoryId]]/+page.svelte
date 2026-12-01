@@ -2,6 +2,7 @@
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import ClipboardCheckIcon from "@lucide/svelte/icons/clipboard-check";
   import FolderIcon from "@lucide/svelte/icons/folder";
+  import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import PencilIcon from "@lucide/svelte/icons/pencil";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
@@ -47,17 +48,19 @@
   import { Input } from "#lib/components/ui/input/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
-  import { crumbs, libraryPath } from "#lib/domain/library.ts";
+  import { crumbs, joinSourcePath, libraryPath } from "#lib/domain/library.ts";
   import { formatBytes } from "#lib/domain/models.ts";
   import { i18n } from "#lib/i18n/locale.svelte.ts";
   import { useBindings, useEscape } from "#lib/keys/bindings.svelte.ts";
   import { parentPath } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import { usePlatform } from "#lib/platform/context.ts";
 
   // 浏览一个来源：面包屑、子文件夹、图片网格（翻页）、搜索、查看器（含同名 TXT），
   // 改名、移到回收区（可撤销），以及把当前文件夹加入数据集（数据集只按文件夹引用）。
   const api = useApi();
   const client = useQueryClient();
+  const platform = usePlatform();
   const scans = useScans();
 
   const sourceId = $derived(page.params.sourceId ?? "");
@@ -133,6 +136,8 @@
   const label = $derived(trail.map((crumb) => crumb.label).join(" / ") || (source.data?.display_name ?? ""));
   const total = $derived(here ? (includeDescendants ? here.recursive_asset_count : here.direct_asset_count) : 0);
   const scanning = $derived(source.data ? source.data.availability === "scanning" || scans.running(sourceId) : false);
+  const sourceRoot = $derived(source.data?.root_path || entries.data?.pages[0]?.source_roots?.[sourceId] || null);
+  const currentLocation = $derived(joinSourcePath(sourceRoot, here?.relative_path));
 
   const sizes = [
     { value: "96", label: m.library_size_small() },
@@ -243,6 +248,14 @@
     }
   }
 
+  async function revealLocation(target: string) {
+    try {
+      await platform.revealInFileManager(target);
+    } catch {
+      toast.error(m.library_location_open_failed());
+    }
+  }
+
   // ---- 加入数据集 ----
 
   const datasetRoot = $derived<DatasetRootCreate | null>(
@@ -325,17 +338,44 @@
       <SquarePlusIcon />{m.library_add_to_dataset()}
     </Button>
   {/snippet}
-  <nav class="mt-1.5 flex min-h-5 flex-wrap items-center gap-1 text-xs text-fg2" aria-label={m.library_breadcrumb()} data-testid="library-breadcrumb">
-    <a class="hover:text-fg" href="#/library">{m.nav_library()}</a>
-    {#each trail as crumb, index (crumb.directoryId)}
-      <ChevronRightIcon class="size-3 text-fg3" />
-      {#if index === trail.length - 1}
-        <span class="text-fg" aria-current="page">{crumb.label}</span>
-      {:else}
-        <a class="hover:text-fg" href={`#${crumb.path}`}>{crumb.label}</a>
-      {/if}
-    {/each}
-  </nav>
+  <div class="mt-1.5 flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+    <nav class="flex flex-wrap items-center gap-1 text-xs text-fg2" aria-label={m.library_breadcrumb()} data-testid="library-breadcrumb">
+      <a class="hover:text-fg" href="#/library">{m.nav_library()}</a>
+      {#each trail as crumb, index (crumb.directoryId)}
+        <ChevronRightIcon class="size-3 text-fg3" />
+        {#if index === trail.length - 1}
+          <span class="text-fg" aria-current="page">{crumb.label}</span>
+        {:else}
+          <a class="hover:text-fg" href={`#${crumb.path}`}>{crumb.label}</a>
+        {/if}
+      {/each}
+    </nav>
+    {#if currentLocation}
+      <div class="flex min-w-0 max-w-full items-center gap-1">
+        <span
+          class="inline-flex min-w-0 max-w-[480px] items-center gap-1.5 rounded border border-line bg-bg0/65 px-1.5 py-0.5 font-mono text-2xs text-fg2"
+          title={`${m.library_location_label()}: ${currentLocation}`}
+          aria-label={`${m.library_location_label()}: ${currentLocation}`}
+          data-testid="library-directory-path"
+        >
+          <FolderIcon class="size-3 flex-none text-fg3" aria-hidden="true" />
+          <span class="min-w-0 truncate">{currentLocation}</span>
+        </span>
+        {#if platform.capabilities.revealInFileManager && source.data?.availability !== "offline"}
+          <button
+            type="button"
+            class="inline-flex size-5 flex-none items-center justify-center rounded text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
+            title={m.library_location_open()}
+            aria-label={m.library_location_open()}
+            onclick={() => void revealLocation(currentLocation)}
+            data-testid="library-directory-reveal"
+          >
+            <FolderOpenIcon class="size-3" aria-hidden="true" />
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 </PageHeader>
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="library-browse" data-directory={directoryId}>

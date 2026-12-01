@@ -108,16 +108,22 @@
               <li>
                 <button
                   type="button"
-                  class="flex h-row w-full items-center gap-2.5 px-[18px] text-left text-sm hover:bg-bg2"
+                  class="flex min-h-row w-full items-center gap-2.5 px-[18px] py-1.5 text-left text-sm hover:bg-bg2"
+                  title={item.root_path || undefined}
                   onclick={() => {
                     source = item;
                     trail = [];
                   }}
                 >
-                  <LibraryIcon class="size-3.5 text-fg3" />
-                  <span class="min-w-0 flex-1 truncate">{item.display_name}</span>
-                  <span class="text-2xs text-fg3 tabular-nums">{item.asset_count}</span>
-                  <ChevronRightIcon class="size-3.5 text-fg3" />
+                  <LibraryIcon class="size-3.5 flex-none text-fg3" />
+                  <div class="flex min-w-0 flex-1 flex-col">
+                    <span class="truncate">{item.display_name}</span>
+                    {#if item.root_path}
+                      <span class="truncate font-mono text-2xs text-fg3" data-testid="collect-library-source-path">{item.root_path}</span>
+                    {/if}
+                  </div>
+                  <span class="flex-none text-2xs text-fg3 tabular-nums">{item.asset_count}</span>
+                  <ChevronRightIcon class="size-3.5 flex-none text-fg3" />
                 </button>
               </li>
             {/each}

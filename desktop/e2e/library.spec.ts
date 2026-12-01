@@ -14,8 +14,8 @@ function grid(page: Page) {
 
 test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回到上一层", async ({ page }) => {
   const library = new FakeLibrary();
-  const source = library.addSource({ name: "角色图", tree: { "": 3, a: 5, "a/b": 2 } });
-  library.addSource({ name: "旧硬盘", availability: "offline", lastScannedAt: null });
+  const source = library.addSource({ name: "角色图", rootPath: "/mnt/art/characters", tree: { "": 3, a: 5, "a/b": 2 } });
+  library.addSource({ name: "旧硬盘", rootPath: "/mnt/old-disk/art", availability: "offline", lastScannedAt: null });
   await library.install(page);
   await page.goto("/#/library");
 
@@ -23,8 +23,10 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await expect(rows).toHaveCount(2);
   const first = rows.filter({ hasText: "角色图" });
   await expect(first).toHaveAttribute("data-state", "available");
+  await expect(first.getByTestId("library-source-path")).toHaveText("/mnt/art/characters");
   await expect(first.getByTestId("library-source-count")).toHaveText("10 张图片");
   const offline = rows.filter({ hasText: "旧硬盘" });
+  await expect(offline.getByTestId("library-source-path")).toHaveText("/mnt/old-disk/art");
   await expect(offline.getByTestId("library-source-state")).toHaveText("离线");
   await expect(offline).toContainText("尚未扫描");
   await expect(offline.getByTestId("library-relink")).toBeVisible();
@@ -32,14 +34,16 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await first.getByTestId("library-source-link").click();
   await expect(page).toHaveURL(new RegExp(`#/library/${source.sourceId}$`));
   await expect(page.getByRole("heading", { name: "角色图" })).toBeVisible();
+  await expect(page.getByTestId("library-directory-path")).toHaveText("/mnt/art/characters");
   await expect(grid(page).getByRole("option")).toHaveCount(3);
   await expect(page.getByTestId("library-count")).toHaveText("3 张图片");
 
-  // 子文件夹 a，再进 b；面包屑跟着变。
+  // 子文件夹 a，再进 b；面包屑和实际位置跟着变。
   await page.getByTestId("library-folders").getByRole("link", { name: /^a/ }).click();
   await expect(page).toHaveURL(new RegExp(`#/library/${source.sourceId}/${source.directories.a}$`));
   const crumbs = page.getByTestId("library-breadcrumb");
   await expect(crumbs).toHaveText(/图库\s*角色图\s*a/);
+  await expect(page.getByTestId("library-directory-path")).toHaveText("/mnt/art/characters/a");
   await expect(grid(page).getByRole("option")).toHaveCount(5);
   await page.getByTestId("library-depth").getByRole("button", { name: "含子文件夹" }).click();
   await expect(grid(page).getByRole("option")).toHaveCount(7);
@@ -408,6 +412,7 @@ test("浏览器模式下输入路径添加文件夹，导入后显示扫描中",
   const rows = page.getByTestId("library-sources").locator("[data-source]");
   await expect(rows).toHaveCount(2);
   await expect(rows.filter({ hasText: "新文件夹" })).toHaveAttribute("data-state", "scanning");
+  await expect(rows.filter({ hasText: "新文件夹" }).getByTestId("library-source-path")).toHaveText("/home/me/pictures/new");
   expect(library.writes.at(-1)).toEqual({
     method: "POST",
     path: "/api/v1/gallery/imports",
@@ -434,6 +439,7 @@ test("离线来源可以重新关联，移出来源要确认", async ({ page }) 
     body: { root_path: "/mnt/new-disk/pictures" },
   });
   await expect(row.getByTestId("library-relink")).toHaveCount(0);
+  await expect(row.getByTestId("library-source-path")).toHaveText("/mnt/new-disk/pictures");
 
   await row.getByTestId("library-remove").click();
   const confirm = page.getByTestId("library-remove-dialog");

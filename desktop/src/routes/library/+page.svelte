@@ -1,5 +1,7 @@
 <script lang="ts">
   import ClipboardCheckIcon from "@lucide/svelte/icons/clipboard-check";
+  import FolderIcon from "@lucide/svelte/icons/folder";
+  import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
   import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
   import LinkIcon from "@lucide/svelte/icons/link";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
@@ -122,6 +124,14 @@
       scans.started(source.source_id);
     } catch (error) {
       toast.error(apiErrorMessage(error));
+    }
+  }
+
+  async function revealLocation(path: string) {
+    try {
+      await platform.revealInFileManager(path);
+    } catch {
+      toast.error(m.library_location_open_failed());
     }
   }
 
@@ -254,6 +264,31 @@
                 </span>
               {/if}
             </div>
+            {#if source.root_path}
+              <div class="flex min-w-0 items-center gap-1.5 pl-4">
+                <span
+                  class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg0/65 px-1.5 py-0.5 font-mono text-2xs text-fg2"
+                  title={`${m.library_location_label()}: ${source.root_path}`}
+                  aria-label={`${m.library_location_label()}: ${source.root_path}`}
+                  data-testid="library-source-path"
+                >
+                  <FolderIcon class="size-3 flex-none text-fg3" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{source.root_path}</span>
+                </span>
+                {#if platform.capabilities.revealInFileManager && source.availability !== "offline"}
+                  <button
+                    type="button"
+                    class="inline-flex size-5 flex-none items-center justify-center rounded text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
+                    title={m.library_location_open()}
+                    aria-label={m.library_location_open()}
+                    onclick={() => void revealLocation(source.root_path!)}
+                    data-testid="library-source-reveal"
+                  >
+                    <FolderOpenIcon class="size-3" aria-hidden="true" />
+                  </button>
+                {/if}
+              </div>
+            {/if}
             <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-4 text-2xs text-fg3">
               <span class="font-medium text-fg2" data-testid="library-source-state">{STATES[state]()}</span>
               <span aria-hidden="true">·</span>

@@ -19806,6 +19806,11 @@
             "maxLength": 256,
             "title": "Display Name"
           },
+          "root_path": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "Root Path"
+          },
           "availability": {
             "type": "string",
             "enum": [

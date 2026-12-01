@@ -377,8 +377,30 @@ func TestHTTPContractsContentRangeThumbnailAndErrors(t *testing.T) {
 		t.Fatal(response)
 	}
 	w = request("GET", "/api/v1/gallery/sources/"+sid, "")
-	if strings.Contains(w.Body.String(), root) {
-		t.Fatal("root leaked into source DTO")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var sourceDTO Row
+	must(t, json.Unmarshal(w.Body.Bytes(), &sourceDTO))
+	if str(sourceDTO, "root_path") != root {
+		t.Fatalf("expected root_path %q in source DTO, got %v", root, sourceDTO["root_path"])
+	}
+	if _, ok := sourceDTO["canonical_root_key"]; ok {
+		t.Fatal("internal canonical_root_key leaked into source DTO")
+	}
+	if _, ok := sourceDTO["id"]; ok {
+		t.Fatal("internal id leaked into source DTO")
+	}
+	w = request("GET", "/api/v1/gallery/sources", "")
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var listDTO struct {
+		Sources []Row `json:"sources"`
+	}
+	must(t, json.Unmarshal(w.Body.Bytes(), &listDTO))
+	if len(listDTO.Sources) != 1 || str(listDTO.Sources[0], "root_path") != root {
+		t.Fatalf("expected root_path %q in sources list, got %+v", root, listDTO.Sources)
 	}
 	r := httptest.NewRequest("GET", "/api/v1/gallery/assets/"+aid+"/content", nil)
 	r.Header.Set("Range", "bytes=0-7")

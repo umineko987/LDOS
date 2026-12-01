@@ -30,6 +30,18 @@ export function libraryPath(sourceId: string, directoryId?: string | null, rootD
   return directoryId && directoryId !== rootDirectoryId ? `${source}/${encodeURIComponent(directoryId)}` : source;
 }
 
+/** 拼接来源根目录和相对路径，返回用于界面展示的实际磁盘位置；缺少根目录时返回 null。 */
+export function joinSourcePath(rootPath: string | null | undefined, relativePath?: string | null): string | null {
+  const root = rootPath?.trim() ?? "";
+  if (!root) return null;
+  const rel = (relativePath ?? "").trim().replace(/^[/\\]+|[/\\]+$/g, "");
+  if (!rel) return root;
+  const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+  const normalizedRel = sep === "\\" ? rel.replaceAll("/", "\\") : rel.replaceAll("\\", "/");
+  const trimmedRoot = root.replace(/[/\\]+$/, "");
+  return trimmedRoot ? `${trimmedRoot}${sep}${normalizedRel}` : `${sep}${normalizedRel}`;
+}
+
 export interface Crumb {
   readonly directoryId: string;
   readonly label: string;

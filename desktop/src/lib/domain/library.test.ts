@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { crumbs, libraryPath, scanJobId, SOURCE_DOT, sourceState, stemOf, stemProblem } from "./library.ts";
+import { crumbs, joinSourcePath, libraryPath, scanJobId, SOURCE_DOT, sourceState, stemOf, stemProblem } from "./library.ts";
 
 describe("library domain", () => {
   it("扫描中的来源一律显示扫描中", () => {
@@ -16,6 +16,15 @@ describe("library domain", () => {
     expect(libraryPath("s1", "root", "root")).toBe("/library/s1");
     expect(libraryPath("s1", "d/2", "root")).toBe("/library/s1/d%2F2");
     expect(libraryPath("s1", null, "root")).toBe("/library/s1");
+  });
+
+  it("拼接来源根目录与子目录实际位置", () => {
+    expect(joinSourcePath(undefined)).toBeNull();
+    expect(joinSourcePath("   ")).toBeNull();
+    expect(joinSourcePath("/home/me/pics", "")).toBe("/home/me/pics");
+    expect(joinSourcePath("/home/me/pics/", "a/b")).toBe("/home/me/pics/a/b");
+    expect(joinSourcePath("/", "a/b")).toBe("/a/b");
+    expect(joinSourcePath("C:\\Images\\", "a/b")).toBe("C:\\Images\\a\\b");
   });
 
   it("面包屑的根目录显示来源名", () => {

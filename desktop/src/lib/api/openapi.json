@@ -10637,6 +10637,11 @@
             ],
             "title": "Root Directory Id"
           },
+          "root_path": {
+            "maxLength": 4096,
+            "title": "Root Path",
+            "type": "string"
+          },
           "source_id": {
             "maxLength": 128,
             "minLength": 1,
