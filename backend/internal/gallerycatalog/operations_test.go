@@ -29,7 +29,7 @@ func TestRenameTrashRestorePurgeAndReviewSnapshot(t *testing.T) {
 	picture(t, root, "one.png")
 	put(t, root, "one.txt", []byte("kitten"))
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "one.png")
+	aid := assetIDAt(t, s, sid, "one.png")
 	result, e := s.Rename(ctx, aid, "renamed")
 	must(t, e)
 	if result.Kind != "rename" || result.ItemCount != 1 || result.HasTxtCount != 1 || exists(t, root, "one.png") || !exists(t, root, "renamed.txt") {
@@ -117,7 +117,7 @@ func TestDirectoryTrashKeepsUnindexedFilesAndScanDoesNotResurrect(t *testing.T) 
 	wantError(t, e, "directory_selection_overlap")
 	_, e = s.Trash(ctx, Selection{DirectoryIDs: []string{DirectoryID(sid, "")}})
 	wantError(t, e, "directory_root_not_deletable")
-	result, e := s.Trash(ctx, Selection{DirectoryIDs: []string{did}, AssetIDs: []string{AssetID(sid, "dir/sub/a.png")}})
+	result, e := s.Trash(ctx, Selection{DirectoryIDs: []string{did}, AssetIDs: []string{assetIDAt(t, s, sid, "dir/sub/a.png")}})
 	must(t, e)
 	if result.ItemCount != 1 {
 		t.Fatal("nested asset not collapsed")
@@ -171,7 +171,7 @@ func TestTransferCopyAndMoveWithinSource(t *testing.T) {
 	put(t, root, "move.txt", []byte("moving"))
 	_, e = s.Scan(ctx, sid)
 	must(t, e)
-	moved, e := s.Transfer(ctx, Selection{AssetIDs: []string{AssetID(sid, "move.png")}}, DirectoryID(sid, "target"), "move")
+	moved, e := s.Transfer(ctx, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "move.png")}}, DirectoryID(sid, "target"), "move")
 	must(t, e)
 	if moved.Kind != "move" || exists(t, root, "move.png") || !exists(t, root, "target/move.txt") {
 		t.Fatal(moved)
@@ -203,7 +203,7 @@ func TestRecoverImageMovedBeforeCaptionAndJournalUpdate(t *testing.T) {
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("fox"))
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "a.png")
+	aid := assetIDAt(t, s, sid, "a.png")
 	op, items, roots, close := plannedTrash(t, s, sid, aid)
 	it := items[0]
 	must(t, s.exec(ctx, "UPDATE gallery_file_operations SET status='applying' WHERE id=?", op))
@@ -234,7 +234,7 @@ func TestRecoveryNeverClaimsForeignReplacement(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "a.png")
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "a.png")
+	aid := assetIDAt(t, s, sid, "a.png")
 	op, items, roots, close := plannedTrash(t, s, sid, aid)
 	it := items[0]
 	must(t, roots[sid].RenameTo(it.Origin, roots[sid], it.Target, &it.Native.Image))
@@ -266,7 +266,7 @@ func TestTrashRollbackOnDatabaseCommitFailure(t *testing.T) {
 	put(t, root, "a.txt", []byte("caption"))
 	sid := importScan(t, s, root)
 	must(t, s.exec(ctx, `CREATE TRIGGER fail_trash BEFORE UPDATE OF lifecycle_state ON gallery_assets WHEN NEW.lifecycle_state='trashed' BEGIN SELECT RAISE(ABORT,'test failure'); END`))
-	_, e := s.Trash(ctx, Selection{AssetIDs: []string{AssetID(sid, "a.png")}})
+	_, e := s.Trash(ctx, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "a.png")}})
 	if e == nil {
 		t.Fatal("trash reported success on failed transaction")
 	}
@@ -288,7 +288,8 @@ func TestRecoverPurgeAfterOneFileDeleted(t *testing.T) {
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("caption"))
 	sid := importScan(t, s, root)
-	trash, e := s.Trash(ctx, Selection{AssetIDs: []string{AssetID(sid, "a.png")}})
+	aid := assetIDAt(t, s, sid, "a.png")
+	trash, e := s.Trash(ctx, Selection{AssetIDs: []string{aid}})
 	must(t, e)
 	_, items, e := s.operation(ctx, trash.OperationID)
 	must(t, e)
@@ -304,7 +305,7 @@ func TestRecoverPurgeAfterOneFileDeleted(t *testing.T) {
 	if str(result[0], "outcome") != "committed" {
 		t.Fatal(result)
 	}
-	_, e = s.GetImage(ctx, AssetID(sid, "a.png"))
+	_, e = s.GetImage(ctx, aid)
 	wantError(t, e, "asset_not_found")
 	if exists(t, root, CaptionRelativePath(items[0].Origin)) {
 		t.Fatal("purge caption gap remains")
@@ -319,7 +320,7 @@ func TestCopyPublishCrashGapRecovery(t *testing.T) {
 	put(t, from, "a.txt", []byte("caption"))
 	sid := importScan(t, s, from)
 	tid := importScan(t, s, to)
-	items, _, e := s.selection(ctx, Selection{AssetIDs: []string{AssetID(sid, "a.png")}})
+	items, _, e := s.selection(ctx, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "a.png")}})
 	must(t, e)
 	items[0].Target = "a.png"
 	items[0].TargetSourceID = tid
@@ -372,8 +373,9 @@ func TestSafePathsSymlinksRootReplacementAndTraversal(t *testing.T) {
 			t.Fatal("unsafe path accepted", bad)
 		}
 	}
+	aid := assetIDAt(t, s, sid, "folder/a.png")
 	must(t, os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "folder/a.txt")))
-	_, e = s.GetAnnotation(ctx, AssetID(sid, "folder/a.png"))
+	_, e = s.GetAnnotation(ctx, aid)
 	if e == nil {
 		t.Fatal("caption symlink read")
 	}
@@ -384,7 +386,7 @@ func TestSafePathsSymlinksRootReplacementAndTraversal(t *testing.T) {
 	must(t, os.Remove(filepath.Join(root, "folder/a.txt")))
 	must(t, os.Rename(filepath.Join(root, "folder"), filepath.Join(root, "held")))
 	must(t, os.Symlink(outside, filepath.Join(root, "folder")))
-	_, _, e = s.OpenImage(ctx, AssetID(sid, "folder/a.png"))
+	_, _, e = s.OpenImage(ctx, aid)
 	if e == nil {
 		t.Fatal("directory symlink followed")
 	}
@@ -418,12 +420,12 @@ func TestListTrashIncludesSampleNamesAndSourceContext(t *testing.T) {
 
 	// Trash 6 assets: sample_names caps at 5 and preserves order, source_names/paths deduplicate.
 	assetIDs := []string{
-		AssetID(sid, "sub/01.png"),
-		AssetID(sid, "sub/02.png"),
-		AssetID(sid, "03.png"),
-		AssetID(sid, "04.png"),
-		AssetID(sid, "05.png"),
-		AssetID(sid, "06.png"),
+		assetIDAt(t, s, sid, "sub/01.png"),
+		assetIDAt(t, s, sid, "sub/02.png"),
+		assetIDAt(t, s, sid, "03.png"),
+		assetIDAt(t, s, sid, "04.png"),
+		assetIDAt(t, s, sid, "05.png"),
+		assetIDAt(t, s, sid, "06.png"),
 	}
 	_, e := s.Trash(ctx, Selection{AssetIDs: assetIDs})
 	must(t, e)

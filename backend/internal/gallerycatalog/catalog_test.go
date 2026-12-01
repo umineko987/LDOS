@@ -85,6 +85,10 @@ func imageAt(t *testing.T, s *Service, sid, rel string) Row {
 	}
 	return projectAsset(row)
 }
+func assetIDAt(t *testing.T, s *Service, sid, rel string) string {
+	t.Helper()
+	return str(imageAt(t, s, sid, rel), "asset_id")
+}
 func allImages(t *testing.T, s *Service, sid string) []Row {
 	t.Helper()
 	page, e := s.ListImages(context.Background(), ImageQuery{SourceID: sid, IncludeDescendants: true, Limit: 200})
@@ -215,6 +219,7 @@ func TestSourceRegistrationRelinkRemovalAndRoots(t *testing.T) {
 	wantError(t, e, "source_conflict")
 	_, e = s.ImportSource(ctx, filepath.Dir(root), "parent")
 	wantError(t, e, "source_conflict")
+	beforeID := assetIDAt(t, s, sid, "x.png")
 	moved := root + "-moved"
 	must(t, os.Rename(root, moved))
 	t.Cleanup(func() { _ = os.RemoveAll(moved) })
@@ -232,7 +237,7 @@ func TestSourceRegistrationRelinkRemovalAndRoots(t *testing.T) {
 	must(t, e)
 	_, e = s.Scan(ctx, sid)
 	must(t, e)
-	if str(imageAt(t, s, sid, "x.png"), "asset_id") != AssetID(sid, "x.png") {
+	if assetIDAt(t, s, sid, "x.png") != beforeID {
 		t.Fatal("relink changed ID")
 	}
 	must(t, s.UnregisterSource(ctx, sid))
@@ -326,7 +331,7 @@ func TestAnnotationRollsBackOnWriterFailure(t *testing.T) {
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("old"))
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "a.png")
+	aid := assetIDAt(t, s, sid, "a.png")
 	a, e := s.GetAnnotation(ctx, aid)
 	must(t, e)
 	must(t, s.exec(ctx, `CREATE TRIGGER fail_annotation BEFORE UPDATE OF txt_version ON gallery_assets BEGIN SELECT RAISE(ABORT,'test writer failure'); END`))
@@ -348,7 +353,7 @@ func TestHTTPContractsContentRangeThumbnailAndErrors(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "folder/a.png")
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "folder/a.png")
+	aid := assetIDAt(t, s, sid, "folder/a.png")
 	mux := http.NewServeMux()
 	s.Register(mux)
 	request := func(method, path, body string) *httptest.ResponseRecorder {
@@ -434,7 +439,7 @@ func TestWithSourcesNestedScopeAndUnrelatedContext(t *testing.T) {
 		if _, e := s.Scan(held, sid); e != nil {
 			return e
 		}
-		r, e := s.Trash(held, Selection{AssetIDs: []string{AssetID(sid, "a.png")}})
+		r, e := s.Trash(held, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "a.png")}})
 		if e != nil {
 			return e
 		}

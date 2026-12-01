@@ -321,7 +321,7 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			if prior != nil && str(prior, "lifecycle_state") == "trashed" {
 				continue
 			}
-			aid := AssetID(sid, rel)
+			var aid string
 			visibility := "candidate"
 			hash := ""
 			cv, fv, tv := int64(1), int64(1), int64(1)
@@ -340,9 +340,14 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 				if num(prior, "txt_size_bytes") != num(a, "txt_size_bytes") || num(prior, "txt_modified_ns") != num(a, "txt_modified_ns") || str(prior, "txt_state") != str(a, "txt_state") {
 					tv++
 				}
-			} else if occupiedIDs[aid] {
-				// The path-derived ID still belongs to an asset moved away from rel.
+			} else {
+				// Entity IDs are random and never derived from path so purged or moved
+				// paths can never collide with or inherit decisions from a prior asset.
 				aid = id()
+				for occupiedIDs[aid] {
+					aid = id()
+				}
+				occupiedIDs[aid] = true
 			}
 			if original[rel] && !rejected[rel] && (prior == nil || str(prior, "lifecycle_state") == "missing") {
 				visibility = "candidate"

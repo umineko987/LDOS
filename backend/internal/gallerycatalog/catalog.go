@@ -277,8 +277,58 @@ func (s *Service) RelinkSource(ctx context.Context, sourceID, rootPath string) (
 	}
 	return s.GetSource(ctx, sourceID)
 }
+func (s *Service) activeTrashForSource(ctx context.Context, sourceID string) ([]string, int64, error) {
+	rows, e := s.db.QueryRows(ctx, `
+		SELECT o.id, COUNT(i.ordinal) AS item_count
+		FROM gallery_file_operations o
+		JOIN gallery_file_operation_items i ON i.operation_id = o.id
+		WHERE o.kind = 'trash' AND o.status = 'committed' AND i.source_id = ?
+		GROUP BY o.id
+		ORDER BY o.created_at, o.id`, sourceID)
+	if e != nil {
+		return nil, 0, e
+	}
+	ops := make([]string, 0, len(rows))
+	var items int64
+	for _, r := range rows {
+		ops = append(ops, str(r, "id"))
+		items += num(r, "item_count")
+	}
+	return ops, items, nil
+}
 func (s *Service) UnregisterSource(ctx context.Context, sourceID string) error {
 	return s.removeSource(ctx, sourceID, false)
+}
+func (s *Service) UnregisterSourceWithTrash(ctx context.Context, sourceID, trashAction string) error {
+	switch trashAction {
+	case "":
+		return s.UnregisterSource(ctx, sourceID)
+	case "restore", "purge":
+		if _, e := s.Source(ctx, sourceID); e != nil {
+			return e
+		}
+		if e := s.sourceBusy(ctx, sourceID); e != nil {
+			return e
+		}
+		ops, _, e := s.activeTrashForSource(ctx, sourceID)
+		if e != nil {
+			return e
+		}
+		for _, opID := range ops {
+			if trashAction == "restore" {
+				if _, e := s.Restore(ctx, opID); e != nil {
+					return e
+				}
+			} else {
+				if _, e := s.Purge(ctx, opID); e != nil {
+					return e
+				}
+			}
+		}
+		return s.UnregisterSource(ctx, sourceID)
+	default:
+		return failure("invalid_request", 422)
+	}
 }
 func (s *Service) DeleteBatchSource(ctx context.Context, sourceID string) error {
 	return s.removeSource(ctx, sourceID, true)
@@ -299,6 +349,24 @@ func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles
 	if deleteFiles && str(source, "kind") != "crawl_batch" {
 		return failure("gallery_batch_source_required", 409)
 	}
+	if !deleteFiles {
+		ops, itemCount, e := s.activeTrashForSource(ctx, sourceID)
+		if e != nil {
+			return e
+		}
+		if len(ops) > 0 {
+			return &Error{
+				Code:   "source_has_trashed_items",
+				Status: 409,
+				Details: Row{
+					"source_id":         sourceID,
+					"trash_batch_count": len(ops),
+					"trash_item_count":  itemCount,
+					"operation_ids":     ops,
+				},
+			}
+		}
+	}
 	if deleteFiles {
 		root, e := OpenSafeRoot(str(source, "root_path"))
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
@@ -318,6 +386,15 @@ func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles
 		}
 	}
 	return s.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if deleteFiles {
+			at := now()
+			if _, e := tx.ExecContext(ctx, `UPDATE trash_batches SET status='purged',settled_at=? WHERE source_id=? AND status='active'`, at, sourceID); e != nil {
+				return e
+			}
+			if _, e := tx.ExecContext(ctx, `UPDATE gallery_file_operations SET status='purged',updated_at=? WHERE kind='trash' AND status='committed' AND id IN (SELECT operation_id FROM gallery_file_operation_items WHERE source_id=?) AND NOT EXISTS (SELECT 1 FROM gallery_file_operation_items other WHERE other.operation_id=gallery_file_operations.id AND other.source_id!=?)`, at, sourceID, sourceID); e != nil {
+				return e
+			}
+		}
 		if _, e := tx.ExecContext(ctx, "DELETE FROM gallery_search_index WHERE source_id=?", sourceID); e != nil {
 			return e
 		}

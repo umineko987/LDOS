@@ -850,6 +850,10 @@ func commitRenameTx(ctx context.Context, tx *sql.Tx, root *SafeRoot, it operatio
 	if e != nil {
 		return e
 	}
+	if _, e = tx.ExecContext(ctx, `UPDATE dataset_pinned_assets SET last_known_path=?,last_known_name=? WHERE asset_id=?`,
+		it.Target, path.Base(it.Target), it.AssetID); e != nil {
+		return e
+	}
 	a, e := store.QueryRowTx(ctx, tx, "SELECT * FROM gallery_assets WHERE id=?", it.AssetID)
 	if e != nil {
 		return e
@@ -933,6 +937,25 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 				}
 			}
 		}
+		if kind == "trash" {
+			countsBySource := map[string]int{}
+			for _, it := range items {
+				countsBySource[it.SourceID]++
+			}
+			at := now()
+			for sid, count := range countsBySource {
+				name, rootPath := sid, ""
+				if src, err := store.QueryRowTx(ctx, tx, "SELECT display_name,root_path FROM gallery_sources WHERE id=?", sid); err == nil && src != nil {
+					if dn := str(src, "display_name"); dn != "" {
+						name = dn
+					}
+					rootPath = str(src, "root_path")
+				}
+				if _, e := tx.ExecContext(ctx, `INSERT INTO trash_batches(operation_id,source_id,source_name_snapshot,root_path_snapshot,reason,status,item_count,created_at) VALUES(?,?,?,?,'manual','active',?,?) ON CONFLICT(operation_id,source_id) DO UPDATE SET status='active',item_count=excluded.item_count,settled_at=NULL`, operationID, sid, name, rootPath, count, at); e != nil {
+					return e
+				}
+			}
+		}
 		if kind == "restore" || kind == "purge" {
 			prior := ""
 			if len(items) > 0 {
@@ -943,7 +966,11 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 				if kind == "purge" {
 					status = "purged"
 				}
-				if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status=?,updated_at=? WHERE id=?", status, now(), prior); e != nil {
+				at := now()
+				if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status=?,updated_at=? WHERE id=?", status, at, prior); e != nil {
+					return e
+				}
+				if _, e := tx.ExecContext(ctx, "UPDATE trash_batches SET status=?,settled_at=? WHERE operation_id=?", status, at, prior); e != nil {
 					return e
 				}
 			}

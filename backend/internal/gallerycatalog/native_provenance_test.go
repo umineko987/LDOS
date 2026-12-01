@@ -57,7 +57,7 @@ func TestRenameLeavesUnownedJSONInPlace(t *testing.T) {
 	must(t, os.Symlink(filepath.Join(outside, "provenance.json"), filepath.Join(root, native+".json")))
 	sid := importScan(t, s, root)
 	for _, rel := range []string{ordinary, native} {
-		_, err := s.Rename(s.ctx, AssetID(sid, rel), "renamed")
+		_, err := s.Rename(s.ctx, assetIDAt(t, s, sid, rel), "renamed")
 		must(t, err)
 		if _, err := os.Lstat(filepath.Join(root, rel+".json")); err != nil {
 			t.Fatalf("unowned sidecar %s was moved: %v", rel, err)
