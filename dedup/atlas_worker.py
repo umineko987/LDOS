@@ -353,37 +353,33 @@ class SpriteWriter:
 
 def _read_item(item: dict[str, Any], need_hash: bool, sprites: bool) -> dict[str, Any]:
     path = item["path"]
+    flags = os.O_RDONLY | int(getattr(os, "O_NOFOLLOW", 0))
     try:
-        info = os.lstat(path)
+        descriptor = os.open(path, flags)
     except OSError:
         return {"status": "missing"}
-    if not stat.S_ISREG(info.st_mode):
-        return {"status": "missing"}
-    data: bytes | None = None
-    sha256 = item["sha256"]
-    if need_hash:
-        try:
-            data = Path(path).read_bytes()
-        except OSError:
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            os.close(descriptor)
             return {"status": "missing"}
-        actual = hashlib.sha256(data).hexdigest()
-        if sha256 is not None and sha256 != actual:
-            return {"status": "changed"}
-        sha256 = actual
+        with os.fdopen(descriptor, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return {"status": "missing"}
+    # Always verify actual disk bytes against the expected index digest so cached
+    # vectors and sprite thumbnails are guaranteed to describe the exact same image.
+    actual = hashlib.sha256(data).hexdigest()
+    sha256 = item["sha256"]
+    if sha256 is not None and sha256 != actual:
+        return {"status": "changed"}
+    sha256 = actual
     cell = None
     if sprites:
-        if item["thumbnail_path"]:
-            try:
-                cell = make_cell(item["thumbnail_path"])
-            except Exception:
-                cell = None
-        if cell is None:
-            try:
-                if data is None:
-                    data = Path(path).read_bytes()
-                cell = make_cell(io.BytesIO(data))
-            except Exception:
-                return {"status": "unreadable"}
+        try:
+            cell = make_cell(io.BytesIO(data))
+        except Exception:
+            return {"status": "unreadable"}
     return {"status": "ok", "sha256": sha256, "cell": cell}
 
 

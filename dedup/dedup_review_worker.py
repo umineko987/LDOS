@@ -426,15 +426,40 @@ def analyze_with_filters(core: Any, image_infos: list[dict[str, Any]], core_args
         basic_args = copy.copy(core_args)
         # An unavailable SSCD must never relax the strict automatic compression gate.
         basic_args.no_auto_compression = basic_args.no_auto_compression or basic_args.no_sscd
+        explicit_exact = options.get("exact_dedup")
+        explicit_compression = options.get("compression_dedup")
+        if explicit_compression is True and basic_args.no_sscd:
+            raise review_filters.FilterConfigurationError(
+                "sscd_required",
+                "启用压缩同源自动去重需要 SSCD 模型，当前 SSCD 已禁用或不可用",
+            )
+        if explicit_exact is None and explicit_compression is None:
+            exact_dedup = bool(options.get("basic_dedup", False))
+            compression_dedup = bool(options.get("basic_dedup", False)) and not basic_args.no_sscd
+        else:
+            exact_dedup = bool(options.get("basic_dedup", False)) if explicit_exact is None else bool(explicit_exact)
+            compression_dedup = bool(options.get("basic_dedup", False)) if explicit_compression is None else bool(explicit_compression)
         if not any(options[key] for key in ("filter_monochrome", "filter_sketch", "filter_character")):
             automatic, candidates = core.analyze_images(
-                image_infos, basic_args, basic_dedup=options["basic_dedup"],
+                image_infos,
+                basic_args,
+                basic_dedup=bool(exact_dedup or compression_dedup),
+                exact_dedup=exact_dedup,
+                compression_dedup=compression_dedup,
                 similarity_groups=options["similarity_groups"],
             ) if image_infos else ([], [])
             return automatic, candidates, []
         automatic = []
-        if options["basic_dedup"] and image_infos:
-            automatic, _ = core.analyze_images(image_infos, basic_args, similarity_groups=False, release_arrays=False)
+        if (exact_dedup or compression_dedup) and image_infos:
+            automatic, _ = core.analyze_images(
+                image_infos,
+                basic_args,
+                basic_dedup=bool(exact_dedup or compression_dedup),
+                exact_dedup=exact_dedup,
+                compression_dedup=compression_dedup,
+                similarity_groups=False,
+                release_arrays=False,
+            )
         rejected = {normalized_path(member["path"]) for group in automatic for member in group["members"]
                     if normalized_path(member["path"]) != normalized_path(group["winner"]["path"])}
         survivors = [info for info in image_infos if normalized_path(info["path"]) not in rejected]
@@ -446,7 +471,13 @@ def analyze_with_filters(core: Any, image_infos: list[dict[str, Any]], core_args
         survivors = [info for info in survivors if normalized_path(info["path"]) not in filtered_paths]
         candidates = []
         if options["similarity_groups"] and survivors:
-            _, candidates = core.analyze_images(survivors, core_args, basic_dedup=False)
+            _, candidates = core.analyze_images(
+                survivors,
+                core_args,
+                basic_dedup=False,
+                exact_dedup=False,
+                compression_dedup=False,
+            )
         return automatic, candidates, filtered
     finally:
         # Includes rejected/filtered inputs and paths that never reach phase two.

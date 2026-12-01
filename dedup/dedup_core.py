@@ -1025,13 +1025,27 @@ def release_image_arrays(image_infos):
             info.pop(key, None)
 
 
-def analyze_images(image_infos, args, *, basic_dedup=True, similarity_groups=True, release_arrays=True):
-    # Disabled basic dedup must not even collapse exact copies into representatives.
-    exact_units = build_exact_units(image_infos) if basic_dedup else [
+def analyze_images(
+    image_infos,
+    args,
+    *,
+    basic_dedup=True,
+    exact_dedup=None,
+    compression_dedup=None,
+    similarity_groups=True,
+    release_arrays=True,
+):
+    if exact_dedup is None:
+        exact_dedup = bool(basic_dedup)
+    if compression_dedup is None:
+        compression_dedup = bool(basic_dedup) and not args.no_auto_compression
+    run_compression = bool(compression_dedup) and not args.no_auto_compression
+    # Disabled exact dedup must not collapse exact copies into representatives.
+    exact_units = build_exact_units(image_infos) if exact_dedup else [
         {'bases': [info], 'members': [info], 'winner': info, 'kind': 'single', 'reason': ''}
         for info in image_infos
     ]
-    if not similarity_groups and (not basic_dedup or args.no_auto_compression):
+    if not similarity_groups and not run_compression:
         if release_arrays:
             release_image_arrays(image_infos)
         return [unit for unit in exact_units if len(unit['members']) > 1], []
@@ -1039,6 +1053,9 @@ def analyze_images(image_infos, args, *, basic_dedup=True, similarity_groups=Tru
         # DINO and geometry only contribute to review grouping, never strict compression.
         args = copy.copy(args)
         args.no_dino = True
+    if not run_compression and not args.no_auto_compression:
+        args = copy.copy(args)
+        args.no_auto_compression = True
     base_infos = [unit['winner'] for unit in exact_units]
     sscd_pairs, dino_pairs = extract_deep_candidates(base_infos, args)
     tree = HammingBKTree()
@@ -1108,7 +1125,7 @@ def analyze_images(image_infos, args, *, basic_dedup=True, similarity_groups=Tru
         first, second = key
         metrics = pair_metrics[key]
         comparison_cache[key] = metrics
-        if basic_dedup and is_l1_auto_candidate(metrics, args):
+        if run_compression and is_l1_auto_candidate(metrics, args):
             metrics['candidate_level'] = 'L1-自动'
             metrics['candidate_score'] = metrics.get('sscd_similarity') or metrics['review_score']
             relation = 'compression'

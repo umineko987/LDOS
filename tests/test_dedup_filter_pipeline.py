@@ -222,3 +222,43 @@ class FilterPipelineTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "review_filter_unavailable")
             self.assertEqual(caught.exception.details["filters"][0]["option"], flag)
         core.analyze_images.assert_not_called()
+
+    def test_t04_exact_only_runs_without_models_and_explicit_compression_requires_sscd(self):
+        import dedup_models
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = [root / "a.png", root / "b.png", root / "c.png"]
+            Image.new("RGB", (32, 32), "red").save(paths[0])
+            Image.new("RGB", (32, 32), "red").save(paths[1])
+            Image.new("RGB", (64, 64), "red").save(paths[2])
+
+            # L0-only exact_dedup=True, compression_dedup=False, similarity_groups=False must not load any deep model.
+            infos = [CORE.get_image_info(str(path)) for path in paths]
+            core_args = CORE.build_argument_parser().parse_args(
+                [str(root), "--workers", "1", "--device", "cpu", "--no-sscd", "--no-dino"]
+            )
+            with mock.patch.object(dedup_models, "DeepEmbeddingExtractor") as extractor:
+                automatic, candidates, filtered = worker.analyze_with_filters(
+                    CORE,
+                    infos,
+                    core_args,
+                    config(basic_dedup=True, exact_dedup=True, compression_dedup=False, similarity_groups=False),
+                    [],
+                )
+            extractor.assert_not_called()
+            self.assertEqual(len(automatic), 1)
+            self.assertEqual(automatic[0]["kind"], "exact")
+            self.assertEqual(len(candidates), 0)
+            self.assertEqual(filtered, [])
+
+            # Explicit compression_dedup=True while --no-sscd must fail explicitly instead of silently skipping.
+            infos2 = [CORE.get_image_info(str(path)) for path in paths]
+            with self.assertRaises(review_filters.FilterConfigurationError) as caught:
+                worker.analyze_with_filters(
+                    CORE,
+                    infos2,
+                    core_args,
+                    config(basic_dedup=True, exact_dedup=True, compression_dedup=True, similarity_groups=False),
+                    [],
+                )
+            self.assertEqual(caught.exception.code, "sscd_required")

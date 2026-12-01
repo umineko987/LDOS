@@ -410,6 +410,21 @@ class RunJobTests(unittest.TestCase):
         self.assertEqual(atlas["vectors"]["data"], "")
         self.assertEqual(atlas["sprites"]["sheets"], [])
 
+    def test_cached_embedding_still_verifies_disk_bytes_before_rendering_sprite(self):
+        # X06: even when item['sha256'] hits the embedding cache, silently replacing
+        # the disk file must be detected and skipped as 'changed' rather than
+        # pairing the old cached vector with the new disk thumbnail.
+        items = self.good_items()[:5]
+        self.fill_cache(items)
+        # Overwrite item[2] on disk with different pixels while passing the old indexed sha256.
+        replaced_path = Path(items[2]["path"])
+        Image.new("RGB", (40, 24), (255, 0, 255)).save(replaced_path)
+        with mock.patch.object(dedup_models, "DeepEmbeddingExtractor", side_effect=AssertionError("model loaded")):
+            atlas = self.run_job(items, clusters=2)
+        self.assertEqual(atlas["skipped"], [{"asset_id": items[2]["asset_id"], "reason": "changed"}])
+        self.assertEqual(atlas["counts"]["items"], 4)
+        self.assertNotIn(items[2]["asset_id"], [entry["asset_id"] for entry in atlas["items"]])
+
 
 class CommandLineTests(unittest.TestCase):
     def run_worker(self, *args, stdin=""):
