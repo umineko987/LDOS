@@ -110,7 +110,7 @@ func (s *Service) reviewExportLocation(ctx context.Context, id, output string, l
 	}
 	return location, nil
 }
-func (s *Service) reserveLocked(id, key string) (context.Context, error) {
+func (s *Service) reserveLocked(id, datasetID, key string) (context.Context, error) {
 	if s.stopping || s.ctx.Err() != nil {
 		return nil, failure(409, "service_stopping", "后端正在关闭")
 	}
@@ -123,7 +123,7 @@ func (s *Service) reserveLocked(id, key string) (context.Context, error) {
 		return nil, failure(409, "export_capacity_reached", "同时进行的导出太多了，请稍后再试")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	s.workers[id] = &exportWorker{cancel: cancel, reservation: key}
+	s.workers[id] = &exportWorker{datasetID: datasetID, cancel: cancel, reservation: key, done: make(chan struct{})}
 	s.wg.Add(1)
 	return ctx, nil
 }
@@ -132,9 +132,29 @@ func (s *Service) release(id string) {
 	if w := s.workers[id]; w != nil {
 		w.cancel()
 		delete(s.workers, id)
+		close(w.done)
 		s.wg.Done()
 	}
 	s.mu.Unlock()
+}
+func (s *Service) cancelDatasetExports(ctx context.Context, datasetID string) error {
+	s.mu.Lock()
+	var waiters []chan struct{}
+	for _, w := range s.workers {
+		if w.datasetID == datasetID {
+			w.cancel()
+			waiters = append(waiters, w.done)
+		}
+	}
+	s.mu.Unlock()
+	for _, done := range waiters {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 func checkExportInput(ctx context.Context, query func(context.Context, string, ...any) (Record, error), id string) error {
 	// Clean and dedup can apply automatic exclusions before they finish. Tag
@@ -164,7 +184,7 @@ func (s *Service) CreateExport(ctx context.Context, id string, options Record) (
 	}
 	exportID := uuid.NewString()
 	s.mu.Lock()
-	workerCtx, e := s.reserveLocked(exportID, p.key+"\x00"+portableName(str(p.options["folder_name"])))
+	workerCtx, e := s.reserveLocked(exportID, id, p.key+"\x00"+portableName(str(p.options["folder_name"])))
 	s.mu.Unlock()
 	if e != nil {
 		return nil, e
@@ -243,7 +263,7 @@ func (s *Service) ResumeExport(ctx context.Context, id string) (Record, error) {
 		s.mu.Unlock()
 		return nil, failure(409, "target_unavailable", "导出目录不可用")
 	}
-	wctx, e := s.reserveLocked(id, key+"\x00"+portableName(str(o["folder_name"])))
+	wctx, e := s.reserveLocked(id, str(r["dataset_id"]), key+"\x00"+portableName(str(o["folder_name"])))
 	if e != nil {
 		s.mu.Unlock()
 		return nil, e
@@ -319,7 +339,7 @@ func (s *Service) RecoverExports(ctx context.Context) (int, error) {
 }
 func (s *Service) resumeCommittedExportLocked(id string, row Record, output *committedExport) error {
 	key := str(row["target_path"]) + "\x00" + portableName(str(output.stats["folder_name"]))
-	if _, err := s.reserveLocked(id, key); err != nil {
+	if _, err := s.reserveLocked(id, str(row["dataset_id"]), key); err != nil {
 		output.dir.Close()
 		return err
 	}

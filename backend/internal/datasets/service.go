@@ -56,6 +56,10 @@ type Dependencies struct {
 	// RegisterExport receives the final path and a borrowed descriptor for the durable copy.
 	// On success it returns the indexed source ID and directory ID of that copy.
 	RegisterExport func(context.Context, string, *os.File) (sourceID, directoryID string, err error)
+
+	// CancelActive cancels and drains any active background jobs owned by a dataset
+	// transitioning to lifecycle_state='deleting' (e.g. Atlas, Tagger, Triage).
+	CancelActive func(context.Context, string) error
 }
 
 type Error struct {
@@ -90,8 +94,10 @@ type hashPass struct {
 	total, step int
 }
 type exportWorker struct {
+	datasetID   string
 	cancel      context.CancelFunc
 	reservation string
+	done        chan struct{}
 }
 type Service struct {
 	deps              Dependencies
@@ -135,6 +141,9 @@ func (s *Service) Start() error {
 	}
 	s.started = true
 	s.mu.Unlock()
+	if err := s.exec(s.ctx, "DELETE FROM datasets WHERE lifecycle_state='deleting'"); err != nil {
+		return err
+	}
 	if _, err := s.RecoverExports(s.ctx); err != nil {
 		return err
 	}
@@ -226,14 +235,14 @@ func touch(ctx context.Context, tx *sql.Tx, id string) error {
 }
 func requireTx(ctx context.Context, tx *sql.Tx, id string) error {
 	var v string
-	e := tx.QueryRowContext(ctx, "SELECT id FROM datasets WHERE id=?", id).Scan(&v)
+	e := tx.QueryRowContext(ctx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", id).Scan(&v)
 	if errors.Is(e, sql.ErrNoRows) {
 		return failure(404, "dataset_not_found", "数据集不存在")
 	}
 	return e
 }
 func (s *Service) dataset(ctx context.Context, id string) (Record, error) {
-	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=?", id)
+	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM datasets WHERE id=? AND lifecycle_state='active'", id)
 	if e != nil {
 		return nil, e
 	}

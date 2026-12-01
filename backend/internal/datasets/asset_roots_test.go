@@ -43,12 +43,12 @@ func TestAttachAssetsIncludesOnlySelectedFile(t *testing.T) {
 		t.Fatalf("roots: %v %v", roots, e)
 	}
 	r := roots[0]
-	if r["relative_path"] != "batch/one.png" || r["directory_id"] != DirectoryID(f.source, "batch/one.png") || r["name"] != "one.png" || r["origin"] != "library" || r["available"] != true || num(r["recursive_asset_count"]) != 1 {
+	if r["relative_path"] != "batch/one.png" || r["asset_id"] != "batch/one.png" || r["root_kind"] != "asset" || r["name"] != "one.png" || r["origin"] != "library" || r["available"] != true || num(r["recursive_asset_count"]) != 1 {
 		t.Fatal(r)
 	}
-	for _, key := range []string{"asset_name", "directory_name", "source_availability", "selection_kind"} {
+	for _, key := range []string{"asset_name", "directory_name", "source_availability", "selection_kind", "asset_lifecycle", "asset_visibility"} {
 		if _, ok := r[key]; ok {
-			t.Fatalf("internal or new API field %q leaked: %v", key, r)
+			t.Fatalf("internal or legacy API field %q leaked: %v", key, r)
 		}
 	}
 	after, e := f.db.QueryRow(f.ctx, "SELECT * FROM gallery_assets WHERE id=?", "batch/one.png")
@@ -247,5 +247,38 @@ func TestAttachAssetsValidatesBoundsAndDataset(t *testing.T) {
 	added, e := f.s.AttachAssets(f.ctx, id, selection)
 	if e != nil || added != 1 {
 		t.Fatalf("upper bound with duplicate IDs: %d %v", added, e)
+	}
+}
+
+func TestPinnedAssetFollowsRenameAndRejectsPathSwap(t *testing.T) {
+	f := newFixture(t, map[string]string{"batch/one.png": "one"})
+	id := newAssetRootDataset(t, f)
+	if added, e := f.s.AttachAssets(f.ctx, id, []string{"batch/one.png"}); e != nil || added != 1 {
+		t.Fatalf("attach: %d %v", added, e)
+	}
+	// Simulate managed rename: same entity ID, new path & name.
+	f.exec("UPDATE gallery_assets SET relative_path='batch/renamed.png', name='renamed.png' WHERE id='batch/one.png'")
+	// Another image arrives at the old path with a fresh entity ID.
+	f.exec(`INSERT INTO gallery_assets(id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,created_at,updated_at)
+		VALUES('fresh-id',?,?, 'batch/one.png', 'one.png', '.png', 'one.png', 3, 2, 2, 2)`, f.source, DirectoryID(f.source, "batch"))
+
+	members, e := f.s.MemberRows(f.ctx, id)
+	if e != nil || !reflect.DeepEqual(ids(members), []string{"batch/one.png"}) || str(members[0]["relative_path"]) != "batch/renamed.png" {
+		t.Fatalf("pinned asset did not follow rename or swapped to fresh-id: %#v %v", members, e)
+	}
+	roots, e := f.s.ListRoots(f.ctx, id)
+	if e != nil || len(roots) != 1 || roots[0]["relative_path"] != "batch/renamed.png" || roots[0]["name"] != "renamed.png" || roots[0]["available"] != true {
+		t.Fatalf("pinned root projection stale: %#v %v", roots, e)
+	}
+
+	// Simulate purge of the pinned asset: root becomes unavailable instead of adopting 'fresh-id'.
+	f.exec("DELETE FROM gallery_assets WHERE id='batch/one.png'")
+	members, e = f.s.MemberRows(f.ctx, id)
+	if e != nil || len(members) != 0 {
+		t.Fatalf("purged pinned asset adopted another image: %#v %v", members, e)
+	}
+	roots, e = f.s.ListRoots(f.ctx, id)
+	if e != nil || len(roots) != 1 || roots[0]["available"] != false || num(roots[0]["recursive_asset_count"]) != 0 {
+		t.Fatalf("purged pinned root not marked unavailable: %#v %v", roots, e)
 	}
 }

@@ -131,6 +131,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Decide(r.Context(), r.PathValue("dataset_id"), str(b["stage"]), ids, str(b["decision"]), str(b["reason"]))
 		return v, 200, e
 	})
+	bind("DELETE /api/v1/datasets/{dataset_id}/stages/{stage}/decisions", func(r *http.Request) (any, int, error) {
+		v, e := s.ClearStageDecisions(r.Context(), r.PathValue("dataset_id"), r.PathValue("stage"))
+		return v, 200, e
+	})
 	bind("GET /api/v1/datasets/{dataset_id}/stage-runs", func(r *http.Request) (any, int, error) {
 		limit, e := queryLimit(r, 50, 500)
 		if e != nil {

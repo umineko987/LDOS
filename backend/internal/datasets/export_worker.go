@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -216,7 +218,7 @@ func (s *Service) executeExport(ctx context.Context, id string) (*committedExpor
 				}
 			}
 		}
-		if e = s.copyExportItem(ctx, dir, item, o); e != nil {
+		if e = s.copyExportItem(ctx, dir, str(row["dataset_id"]), item, o); e != nil {
 			return nil, e
 		}
 		staged++
@@ -325,7 +327,7 @@ func (s *Service) recoverCommittedExport(ctx context.Context, row Record) (*comm
 func exportStats(id string, o, row Record) Record {
 	return Record{"export_id": id, "exported": num(row["sample_count"]), "image_bytes": num(row["image_bytes"]), "txt_bytes": num(row["txt_bytes"]), "layout": o["layout"], "folder_name": o["folder_name"], "output_path": filepath.Join(str(row["target_path"]), str(o["folder_name"]))}
 }
-func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Record) error {
+func (s *Service) copyExportItem(ctx context.Context, dir *os.File, datasetID string, item, o Record) error {
 	assetID, sourceID := str(item["asset_id"]), str(item["source_id"])
 	changed := failure(409, "source_changed", "来源图片或标注已变化", Record{"asset_id": assetID})
 	unlock, e := s.lockSource(ctx, sourceID)
@@ -337,7 +339,9 @@ func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Reco
 	if e != nil {
 		return e
 	}
-	if asset == nil || str(asset["source_id"]) != sourceID || str(asset["lifecycle_state"]) != "active" || str(asset["relative_path"]) != str(item["source_relative_path"]) || num(asset["content_version"]) != num(item["expected_content_version"]) || num(asset["txt_version"]) != num(item["expected_txt_version"]) {
+	relCaption := str(item["txt_source_relative_path"])
+	usesOverlay := strings.HasPrefix(relCaption, "overlay:")
+	if asset == nil || str(asset["source_id"]) != sourceID || str(asset["lifecycle_state"]) != "active" || str(asset["relative_path"]) != str(item["source_relative_path"]) || num(asset["content_version"]) != num(item["expected_content_version"]) || (!usesOverlay && num(asset["txt_version"]) != num(item["expected_txt_version"])) {
 		return changed
 	}
 	input, e := s.openSource(ctx, sourceID, str(item["source_relative_path"]))
@@ -384,10 +388,28 @@ func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Reco
 	}
 	if name := str(item["txt_output_relative_path"]); name != "" {
 		text := ""
-		if rel := str(item["txt_source_relative_path"]); rel != "" {
-			text, e = s.readCaption(ctx, sourceID, rel)
-			if e != nil {
+		if usesOverlay {
+			ov, err := s.deps.Store.QueryRow(ctx, "SELECT caption_text,row_version FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, assetID)
+			if err != nil {
+				return err
+			}
+			if ov == nil || fmt.Sprintf("overlay:%d", num(ov["row_version"])) != relCaption {
 				return changed
+			}
+			text = str(ov["caption_text"])
+		} else {
+			ov, err := s.deps.Store.QueryRow(ctx, "SELECT 1 FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, assetID)
+			if err != nil {
+				return err
+			}
+			if ov != nil {
+				return changed
+			}
+			if relCaption != "" {
+				text, e = s.readCaption(ctx, sourceID, relCaption)
+				if e != nil {
+					return changed
+				}
 			}
 		}
 		data := []byte(transform(text, o))

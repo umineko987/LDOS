@@ -698,3 +698,65 @@ func TestCopyContextCancellation(t *testing.T) {
 		t.Fatal(n, e)
 	}
 }
+
+func TestExportUsesDatasetCaptionsOverlayAndA03Delete(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.png": "img-a", "b.png": "img-b"})
+	f.caption("a.png", "raw_disk_tag")
+	// Insert dataset_captions overlays for a.png (overrides raw disk) and b.png (creates caption when disk has none).
+	f.exec("INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,updated_at) VALUES(?,'a.png','overlay_a, blue_eyes',1,10)", f.dataset)
+	f.exec("INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,updated_at) VALUES(?,'b.png','overlay_b',1,10)", f.dataset)
+	digestBefore, e := f.s.StageInputDigest(f.ctx, f.dataset, "export")
+	if e != nil {
+		t.Fatal(e)
+	}
+	id := f.createExport(Record{"layout": "flat", "folder_name": "out-overlay"})
+	r := f.wait(id, "succeeded")
+	outDir := str(r["output_path"])
+	if got := readFile(t, filepath.Join(outDir, "a.txt")); got != "char_tok, overlay_a, blue_eyes" {
+		t.Fatalf("exported a.txt = %q", got)
+	}
+	if got := readFile(t, filepath.Join(outDir, "b.txt")); got != "char_tok, overlay_b" {
+		t.Fatalf("exported b.txt = %q", got)
+	}
+	// Raw gallery disk remains completely untouched.
+	if got := readFile(t, filepath.Join(f.root, "a.txt")); got != "raw_disk_tag" {
+		t.Fatalf("raw a.txt mutated: %q", got)
+	}
+	missing(t, filepath.Join(f.root, "b.txt"))
+	// Updating overlay row_version changes export StageInputDigest.
+	f.exec("UPDATE dataset_captions SET caption_text='overlay_a_v2', row_version=2 WHERE dataset_id=? AND asset_id='a.png'", f.dataset)
+	digestAfter, e := f.s.StageInputDigest(f.ctx, f.dataset, "export")
+	if e != nil || digestAfter == digestBefore {
+		t.Fatalf("export digest did not reflect overlay version change: before=%q after=%q err=%v", digestBefore, digestAfter, e)
+	}
+	// A03: Delete transitions lifecycle_state='deleting', invokes CancelActive, then deletes the row;
+	// startup sweeps leftover 'deleting' rows.
+	cancelled := ""
+	f.s.deps.CancelActive = func(_ context.Context, datasetID string) error {
+		row, _ := f.db.QueryRow(f.ctx, "SELECT lifecycle_state FROM datasets WHERE id=?", datasetID)
+		if row == nil || str(row["lifecycle_state"]) != "deleting" {
+			t.Errorf("expected lifecycle_state='deleting' during CancelActive, got %v", row)
+		}
+		cancelled = datasetID
+		return nil
+	}
+	if e := f.s.Delete(f.ctx, f.dataset); e != nil {
+		t.Fatal(e)
+	}
+	if cancelled != f.dataset {
+		t.Fatalf("CancelActive not called for %s, got %q", f.dataset, cancelled)
+	}
+	if _, e := f.s.Get(f.ctx, f.dataset); e == nil {
+		t.Fatal("deleted dataset still returned")
+	}
+	// Leftover 'deleting' row from a simulated crash is invisible and swept on Start.
+	f.exec("INSERT INTO datasets(id,name,kind,lifecycle_state,created_at,updated_at) VALUES('orphan','Orphan','character','deleting',1,1)")
+	if _, e := f.s.Get(f.ctx, "orphan"); e == nil {
+		t.Fatal("deleting dataset visible to Get")
+	}
+	recoverService(t, f)
+	row, e := f.db.QueryRow(f.ctx, "SELECT id FROM datasets WHERE id='orphan'")
+	if e != nil || row != nil {
+		t.Fatalf("startup did not sweep deleting dataset: row=%v err=%v", row, e)
+	}
+}

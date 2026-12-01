@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -51,9 +52,34 @@ func excludedPath(p string) bool {
 
 const rootSelect = `SELECT r.id AS root_id,r.dataset_id,r.source_id,r.directory_id,r.relative_path,r.origin,r.created_at,s.display_name AS source_display_name,s.availability AS source_availability,s.kind AS source_kind,d.name AS directory_name,d.recursive_asset_count,a.name AS asset_name FROM dataset_roots r JOIN gallery_sources s ON s.id=r.source_id LEFT JOIN gallery_directories d ON d.id=r.directory_id AND d.lifecycle_state='active' LEFT JOIN gallery_assets a ON a.source_id=r.source_id AND a.relative_path=r.relative_path AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'`
 
+const pinnedRootSelect = `SELECT p.id AS root_id,p.dataset_id,p.source_id,COALESCE(a.directory_id,'') AS directory_id,COALESCE(a.relative_path,p.last_known_path) AS relative_path,p.origin,p.created_at,s.display_name AS source_display_name,s.availability AS source_availability,s.kind AS source_kind,p.asset_id,COALESCE(a.name,p.last_known_name) AS asset_name,COALESCE(a.lifecycle_state,'purged') AS asset_lifecycle,COALESCE(a.dedup_visibility,'') AS asset_visibility FROM dataset_pinned_assets p JOIN gallery_sources s ON s.id=p.source_id LEFT JOIN gallery_assets a ON a.id=p.asset_id`
+
 func projectRoot(r Record) Record {
 	if r == nil {
 		return nil
+	}
+	if str(r["asset_id"]) != "" {
+		name := str(r["asset_name"])
+		if name == "" {
+			name = path.Base(str(r["relative_path"]))
+			if name == "." || name == "" {
+				name = str(r["source_display_name"])
+			}
+		}
+		isLive := str(r["asset_lifecycle"]) == "active" && str(r["asset_visibility"]) != "excluded"
+		r["root_kind"] = "asset"
+		r["name"] = name
+		r["available"] = str(r["source_availability"]) == "available" && isLive
+		if isLive {
+			r["recursive_asset_count"] = int64(1)
+		} else {
+			r["recursive_asset_count"] = int64(0)
+		}
+		delete(r, "source_availability")
+		delete(r, "asset_name")
+		delete(r, "asset_lifecycle")
+		delete(r, "asset_visibility")
+		return r
 	}
 	name := str(r["directory_name"])
 	if name == "" {
@@ -65,6 +91,8 @@ func projectRoot(r Record) Record {
 			name = str(r["source_display_name"])
 		}
 	}
+	r["root_kind"] = "directory"
+	r["asset_id"] = nil
 	r["name"] = name
 	r["available"] = str(r["source_availability"]) == "available" && (r["directory_name"] != nil || r["asset_name"] != nil)
 	r["recursive_asset_count"] = num(r["recursive_asset_count"])
@@ -80,11 +108,30 @@ func (s *Service) ListRoots(ctx context.Context, id string) ([]Record, error) {
 	if e := s.Require(ctx, id); e != nil {
 		return nil, e
 	}
-	rows, e := s.deps.Store.QueryRows(ctx, rootSelect+" WHERE r.dataset_id=? ORDER BY r.created_at,r.id", id)
-	for _, r := range rows {
-		projectRoot(r)
+	dirRows, e := s.deps.Store.QueryRows(ctx, rootSelect+" WHERE r.dataset_id=? ORDER BY r.created_at,r.id", id)
+	if e != nil {
+		return nil, e
 	}
-	return rows, e
+	pinnedRows, e := s.deps.Store.QueryRows(ctx, pinnedRootSelect+" WHERE p.dataset_id=? ORDER BY p.created_at,p.id", id)
+	if e != nil {
+		return nil, e
+	}
+	rows := make([]Record, 0, len(dirRows)+len(pinnedRows))
+	for _, r := range dirRows {
+		rows = append(rows, projectRoot(r))
+	}
+	for _, r := range pinnedRows {
+		rows = append(rows, projectRoot(r))
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		ci, _ := rows[i]["created_at"].(float64)
+		cj, _ := rows[j]["created_at"].(float64)
+		if ci != cj {
+			return ci < cj
+		}
+		return str(rows[i]["root_id"]) < str(rows[j]["root_id"])
+	})
+	return rows, nil
 }
 func (s *Service) AttachDirectory(ctx context.Context, id, directory string, origins ...string) (Record, bool, error) {
 	if e := s.Require(ctx, id); e != nil {
@@ -204,6 +251,13 @@ func (s *Service) DetachRoot(ctx context.Context, id, rootID string) error {
 			return e
 		}
 		n, _ := r.RowsAffected()
+		if n == 0 {
+			r, e = tx.ExecContext(ctx, "DELETE FROM dataset_pinned_assets WHERE dataset_id=? AND id=?", id, rootID)
+			if e != nil {
+				return e
+			}
+			n, _ = r.RowsAffected()
+		}
 		if n == 0 {
 			return failure(404, "dataset_root_not_found", "数据集根目录不存在")
 		}
@@ -465,7 +519,7 @@ func copyContext(ctx context.Context, w io.Writer, r io.Reader) (int64, error) {
 	}
 }
 func (s *Service) OnScanCommitted(ctx context.Context, source string) error {
-	rows, e := s.deps.Store.QueryRows(ctx, "SELECT DISTINCT dataset_id FROM dataset_roots WHERE source_id=?", source)
+	rows, e := s.deps.Store.QueryRows(ctx, "SELECT DISTINCT dataset_id FROM dataset_roots WHERE source_id=? UNION SELECT DISTINCT dataset_id FROM dataset_pinned_assets WHERE source_id=?", source, source)
 	if e != nil {
 		return e
 	}

@@ -183,11 +183,16 @@ func (s *Service) PreviewExport(ctx context.Context, id string, options Record) 
 // exportInput returns the rows that can enter the copy manifest, including
 // the export stage's own exclusions. One query binds membership and decisions.
 func (s *Service) exportInput(ctx context.Context, id string) ([]Record, error) {
+	args := append(memberArgs(id), id, id)
 	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+" FROM gallery_assets a WHERE "+memberPredicate()+`
 		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id
 		AND d.stage IN ('collect','clean','dedup','tag','export') AND d.decision='exclude')
-		ORDER BY a.sort_key,a.name,a.id`, id, id, id)
+		AND NOT EXISTS(SELECT 1 FROM dataset_stage_state s JOIN dataset_run_findings f ON f.run_id=s.active_run_id
+		WHERE s.dataset_id=? AND s.active_run_id!='' AND s.stage IN ('collect','clean','dedup','tag','export')
+		AND f.asset_id=a.id AND f.recommended=0
+		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=s.dataset_id AND d.stage=s.stage AND d.asset_id=a.id))
+		ORDER BY a.sort_key,a.name,a.id`, args...)
 }
 
 func (s *Service) planExport(ctx context.Context, id string, raw Record) (*exportPlan, error) {
@@ -240,11 +245,26 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 	if len(selected) == 0 {
 		return nil, failure(409, "export_empty", "导出阶段没有可导出的图片")
 	}
+	if e = s.attachOverlayVersions(ctx, id, selected); e != nil {
+		return nil, e
+	}
 	p.digest = InputDigest("export", selected)
+	overlayRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version FROM dataset_captions WHERE dataset_id=?", id)
+	if e != nil {
+		return nil, e
+	}
+	type overlayEntry struct {
+		text    string
+		version int64
+	}
+	overlays := make(map[string]overlayEntry, len(overlayRows))
+	for _, r := range overlayRows {
+		overlays[str(r["asset_id"])] = overlayEntry{text: str(r["caption_text"]), version: num(r["row_version"])}
+	}
 	offline := []string{}
 	badCaptions := []string{}
 	sources := map[string]bool{}
-	roots, e := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT s.id,s.availability,s.canonical_root_key,s.root_path FROM dataset_roots r JOIN gallery_sources s ON s.id=r.source_id WHERE r.dataset_id=?`, id)
+	roots, e := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT s.id,s.availability,s.canonical_root_key,s.root_path FROM gallery_sources s WHERE s.id IN (SELECT source_id FROM dataset_roots WHERE dataset_id=? UNION SELECT source_id FROM dataset_pinned_assets WHERE dataset_id=?)`, id, id)
 	if e != nil {
 		return nil, e
 	}
@@ -296,6 +316,16 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 		item := Record{"asset_id": a, "source_id": m["source_id"], "name": name, "source_relative_path": m["relative_path"], "output_relative_path": output, "txt_source_relative_path": str(m["txt_relative_path"]), "txt_output_relative_path": candidate + ".txt", "caption": "", "image_size_bytes": num(m["size_bytes"]), "expected_content_version": num(m["content_version"]), "expected_txt_version": num(m["txt_version"]), "image_sha256": str(m["content_sha256"]), "txt_sha256": "", "txt_size_bytes": int64(0)}
 		if !boolOption(o, "include_captions", true) {
 			item["txt_output_relative_path"] = ""
+		} else if ov, hasOverlay := overlays[a]; hasOverlay {
+			item["txt_source_relative_path"] = fmt.Sprintf("overlay:%d", ov.version)
+			caption := transform(ov.text, o)
+			item["caption"] = caption
+			if caption == "" {
+				item["txt_output_relative_path"] = ""
+			} else {
+				item["txt_size_bytes"] = int64(len(caption))
+				item["txt_sha256"] = hashBytes([]byte(caption))
+			}
 		} else {
 			state := str(m["txt_state"])
 			switch state {

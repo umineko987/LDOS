@@ -42,7 +42,11 @@ func TestNativePageMembershipSurvivesRenameAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := gallerycatalog.NativeImageKey{Site: "exhentai", WorkID: "42/token", Page: 7}
-	assetID := gallerycatalog.AssetID(f.source, original)
+	row, err := f.db.QueryRow(f.ctx, "SELECT id FROM gallery_assets WHERE source_id=? AND relative_path=?", f.source, original)
+	if err != nil || row == nil {
+		t.Fatalf("lookup asset id: %v %v", row, err)
+	}
+	assetID := str(row["id"])
 	assertMembership := func(want string) {
 		t.Helper()
 		assets, err := NativeImageAssets(f.ctx, f.db, f.dataset, key.Site, []string{key.WorkID})
