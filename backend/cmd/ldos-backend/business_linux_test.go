@@ -100,6 +100,16 @@ func nativeWait(t *testing.T, check func() bool) {
 	}
 }
 
+func nativeAssetID(t *testing.T, b *businessRuntime, sourceID, relPath string) string {
+	t.Helper()
+	row, err := b.db.QueryRow(b.ctx, "SELECT id FROM gallery_assets WHERE source_id=? AND relative_path=?", sourceID, relPath)
+	nativeOK(t, err)
+	if row == nil {
+		t.Fatalf("missing gallery_asset %s/%s", sourceID, relPath)
+	}
+	return valueString(row["id"])
+}
+
 func TestNativeGalleryDatasetReviewAndExportHandoff(t *testing.T) {
 	b, root := nativeBusinessFixture(t, true)
 	ctx := b.ctx
@@ -123,7 +133,7 @@ func TestNativeGalleryDatasetReviewAndExportHandoff(t *testing.T) {
 	if len(members) != 2 {
 		t.Fatal(members)
 	}
-	a, bid := gallerycatalog.AssetID(sid, "a.png"), gallerycatalog.AssetID(sid, "b.png")
+	a, bid := nativeAssetID(t, b, sid, "a.png"), nativeAssetID(t, b, sid, "b.png")
 	review, err := b.reviews.CreateGallery(ctx, nil, []string{a, bid}, nil)
 	nativeOK(t, err)
 	rid := valueString(review["review_id"])
@@ -191,7 +201,7 @@ func TestNativeGalleryDatasetReviewAndExportHandoff(t *testing.T) {
 	if copySource == nil || copySource["id"] == sid || exported["gallery_warning"] != nil {
 		t.Fatalf("export was not handed off to a separate source: %v %v", copySource, exported)
 	}
-	copyAsset := gallerycatalog.AssetID(valueString(copySource["id"]), "a.png")
+	copyAsset := nativeAssetID(t, b, valueString(copySource["id"]), "a.png")
 	before, err := b.datasets.StageInputDigest(ctx, did, "export")
 	nativeOK(t, err)
 	op, err := b.gallery.Trash(ctx, gallerycatalog.Selection{AssetIDs: []string{copyAsset}})

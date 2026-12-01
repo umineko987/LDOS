@@ -156,6 +156,7 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 	}
 	b.datasets, err = datasets.New(ctx, datasets.Dependencies{Store: db, Settings: initial, Jobs: jobs, Events: events,
 		Catalog: datasetCatalog{b.gallery}, Images: datasetImages{b.gallery},
+		CancelActive: b.cancelDatasetActive,
 		RegisterExport: func(ctx context.Context, path string, committed *os.File) (string, string, error) {
 			sourceID, directoryID, err := b.gallery.RegisterDatasetExport(ctx, path, committed)
 			return sourceID, directoryID, datasetPeerError(err)
@@ -280,11 +281,7 @@ func (b *businessRuntime) register(mux *http.ServeMux) {
 func (b *businessRuntime) batchFinished(ctx context.Context, batch map[string]any) error {
 	id := valueString(batch["id"])
 	root := valueString(batch["output_dir"])
-	if st, err := os.Stat(root); err == nil && st.IsDir() && b.settings.snapshot().Dedup.Enabled {
-		if _, err = b.reviews.StartCrawl(ctx, id); err != nil {
-			return err
-		}
-	}
+	// Legacy independent physical crawl_reviews are retired; only reconcile historical rows if already present.
 	review, err := b.db.QueryRow(ctx, "SELECT status,rejected_image_count FROM crawl_reviews WHERE batch_id=?", id)
 	if err != nil {
 		return err

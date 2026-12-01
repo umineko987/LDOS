@@ -29,6 +29,19 @@ type pipelineRuntime struct {
 }
 
 func (b *businessRuntime) modelSettings() config.Settings { return b.pipeline.models.Settings() }
+func (b *businessRuntime) cancelDatasetActive(ctx context.Context, datasetID string) error {
+	if b.pipeline == nil {
+		return nil
+	}
+	var err error
+	if b.pipeline.atlas != nil {
+		err = errors.Join(err, b.pipeline.atlas.CancelForDeletion(ctx, datasetID))
+	}
+	if b.pipeline.stages != nil {
+		err = errors.Join(err, b.pipeline.stages.CancelForDeletion(ctx, datasetID))
+	}
+	return err
+}
 func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.Bus, downloadSettings *downloads.Store) error {
 	p := &pipelineRuntime{}
 	b.pipeline = p

@@ -10,6 +10,7 @@ import (
 	"ldos/backend/internal/gallery"
 	"ldos/backend/internal/nativesites"
 	"ldos/backend/internal/proxytransport"
+	"ldos/backend/internal/redaction"
 )
 
 // GalleryRunner adapts native in-process downloads to scheduler outcomes.
@@ -35,7 +36,9 @@ func (g GalleryRunner) Run(ctx context.Context, id string, r RunRequest) (RunRes
 	out, err := g.Runner.Run(ctx, requestOptions)
 	result := RunResult{OutputTail: out.OutputTail, TimedOut: out.TimedOut}
 	if errors.Is(err, gallery.ErrNativeConfiguration) {
-		return result, ConfigurationError{err}
+		decision := classifyNativeDownload(err, out.OutputTail, out.TimedOut, r.ProxyURL != "")
+		result.Decision = &decision
+		return result, nil
 	}
 	var report gallery.ArtifactReportError
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.As(err, &report) {
@@ -55,6 +58,8 @@ func classifyNativeDownload(err error, tail string, timedOut, hasProxy bool) Dec
 		return Classify(nil, tail, false, true)
 	case err == nil:
 		return Decision{ErrorClass: "success"}
+	case errors.Is(err, gallery.ErrNativeConfiguration):
+		return Decision{"incompatible_legacy_args", false, false, redaction.Text("任务携带原生下载器不支持的历史参数，无法自动执行，请重新创建任务："+err.Error(), 1000)}
 	case errors.Is(err, gallery.ErrUnsupportedNativeURL):
 		return Decision{"unsupported_url", false, false, err.Error()}
 	case errors.Is(err, nativesites.ErrNoCollectibleImages):

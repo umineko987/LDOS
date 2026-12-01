@@ -151,7 +151,7 @@ func TestNativeBackendReadyWithoutLegacyDependencies(t *testing.T) {
 			t.Fatalf("read task: HTTP %d, %+v, %v", status, row, err)
 		}
 		if row["status"] == "failed" {
-			if row["last_error_class"] != "backend_configuration" || row["pid"] != nil || row["artifact_count"] != float64(0) {
+			if row["last_error_class"] != "incompatible_legacy_args" || row["pid"] != nil || row["artifact_count"] != float64(0) {
 				t.Fatalf("expected option rejection without a subprocess or artifact: %+v", row)
 			}
 			break

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"ldos/backend/internal/activity"
@@ -22,7 +24,6 @@ import (
 	"ldos/backend/internal/datasetstages"
 	"ldos/backend/internal/diagnostics"
 	"ldos/backend/internal/downloads"
-	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/httpapi"
 	"ldos/backend/internal/policy"
 	"ldos/backend/internal/reviews"
@@ -52,20 +53,41 @@ func TestNativeCaptionBOMUndoAndExternalConflict(t *testing.T) {
 	path := filepath.Join(images, "a.txt")
 	nativeOK(t, os.WriteFile(path, []byte(original), 0600))
 	did, sid := attachNativeDataset(t, b, images)
-	id := gallerycatalog.AssetID(sid, "a.png")
+	id := nativeAssetID(t, b, sid, "a.png")
 	annotations, err := b.readAnnotations(b.ctx, []string{id})
 	nativeOK(t, err)
 	if !annotations[id].BOM {
 		t.Fatal("BOM omitted from caption snapshot")
 	}
-	result, err := b.pipeline.captions.Edit(b.ctx, did, id, "cat, edited", annotations[id].DiskVersion)
+	// Dataset edit writes to dataset_captions overlay without mutating raw disk .txt.
+	_, err = b.pipeline.captions.Edit(b.ctx, did, id, "cat, dataset_overlay", "base:"+annotations[id].DiskVersion)
 	nativeOK(t, err)
 	content, err := os.ReadFile(path)
+	nativeOK(t, err)
+	if string(content) != original {
+		t.Fatalf("dataset overlay edit mutated raw disk: %q", content)
+	}
+	// Direct gallery-source edit writes to disk, preserves BOM on undo, and rejects external disk conflict.
+	mux := http.NewServeMux()
+	b.pipeline.captions.Register(mux)
+	putSource := func(text, expected string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"text": text, "expected_version": expected})
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/gallery/sources/"+sid+"/captions/"+id, strings.NewReader(string(body))))
+		return w
+	}
+	w := putSource("cat, edited", annotations[id].DiskVersion)
+	if w.Code != http.StatusOK {
+		t.Fatalf("source caption edit failed: %d %s", w.Code, w.Body.String())
+	}
+	var editResp map[string]any
+	nativeOK(t, json.Unmarshal(w.Body.Bytes(), &editResp))
+	content, err = os.ReadFile(path)
 	nativeOK(t, err)
 	if string(content) != "cat, edited" {
 		t.Fatalf("caption normalization changed: %q", content)
 	}
-	_, err = b.pipeline.captions.Undo(b.ctx, valueString(result["batch_id"]))
+	_, err = b.pipeline.captions.Undo(b.ctx, valueString(editResp["batch_id"]))
 	nativeOK(t, err)
 	content, err = os.ReadFile(path)
 	nativeOK(t, err)
@@ -75,7 +97,12 @@ func TestNativeCaptionBOMUndoAndExternalConflict(t *testing.T) {
 	annotations, err = b.readAnnotations(b.ctx, []string{id})
 	nativeOK(t, err)
 	nativeOK(t, os.WriteFile(path, []byte("external edit"), 0600))
-	_, err = b.pipeline.captions.Edit(b.ctx, did, id, "overwrite", annotations[id].DiskVersion)
+	w = putSource("overwrite", annotations[id].DiskVersion)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"caption_version_conflict"`) {
+		t.Fatalf("expected 409 caption_version_conflict, got %d %s", w.Code, w.Body.String())
+	}
+	// Dataset edit also checks expected_version on overlay.
+	_, err = b.pipeline.captions.Edit(b.ctx, did, id, "overwrite", "stale-version")
 	var conflict *captions.Error
 	if !errors.As(err, &conflict) || conflict.Code != "caption_version_conflict" {
 		t.Fatal(err)
@@ -139,6 +166,13 @@ func TestNativeCrawlReviewJournalSurvivesRescan(t *testing.T) {
 	batch, err := b.crawls.Get(b.ctx, "review-batch")
 	nativeOK(t, err)
 	nativeOK(t, b.batchFinished(b.ctx, batch))
+	// Choice 3: batchFinished no longer auto-starts retired legacy crawl_reviews.
+	if existing, err := b.db.QueryRow(b.ctx, "SELECT batch_id FROM crawl_reviews WHERE batch_id='review-batch'"); err != nil || existing != nil {
+		t.Fatalf("batchFinished unexpectedly auto-started crawl_review: row=%v err=%v", existing, err)
+	}
+	// Historical reconciliation path: if a legacy crawl_review row exists, journal reconciliation still survives rescan.
+	_, err = b.reviews.StartCrawl(b.ctx, "review-batch")
+	nativeOK(t, err)
 	nativeWait(t, func() bool {
 		r, err := b.reviews.GetCrawl(b.ctx, "review-batch")
 		nativeOK(t, err)
@@ -376,10 +410,10 @@ func TestNativeNonDestructiveCleanDedupRestartUndoAndSharedSource(t *testing.T) 
 	_, err = b.gallery.Scan(b.ctx, sid)
 	nativeOK(t, err)
 
-	aID := gallerycatalog.AssetID(sid, "a.png")
-	bID := gallerycatalog.AssetID(sid, "b.png")
-	cID := gallerycatalog.AssetID(sid, "c.png")
-	dID := gallerycatalog.AssetID(sid, "d.png")
+	aID := nativeAssetID(t, b, sid, "a.png")
+	bID := nativeAssetID(t, b, sid, "b.png")
+	cID := nativeAssetID(t, b, sid, "c.png")
+	dID := nativeAssetID(t, b, sid, "d.png")
 
 	ds1, err := b.datasets.Create(b.ctx, datasets.CreateOptions{Name: "Dataset 1", Kind: "character"})
 	nativeOK(t, err)
