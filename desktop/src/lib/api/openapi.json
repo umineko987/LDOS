@@ -283,6 +283,79 @@
         "title": "AtlasItem",
         "type": "object"
       },
+      "AtlasLatestRunInfo": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "empty": {
+            "title": "Empty",
+            "type": "boolean"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
+          },
+          "options": {
+            "additionalProperties": true,
+            "title": "Options",
+            "type": "object"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/AtlasSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "run_id",
+          "options",
+          "counts",
+          "empty",
+          "skipped"
+        ],
+        "title": "AtlasLatestRunInfo",
+        "type": "object"
+      },
       "AtlasOverRepresented": {
         "properties": {
           "cluster": {
@@ -401,6 +474,16 @@
             "title": "Items",
             "type": "array"
           },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtlasLatestRunInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "progress": {
             "anyOf": [
               {
@@ -431,6 +514,11 @@
               }
             ],
             "title": "Running Run Id"
+          },
+          "showing_previous": {
+            "default": false,
+            "title": "Showing Previous",
+            "type": "boolean"
           },
           "skipped": {
             "items": {
@@ -1192,6 +1280,11 @@
             "title": "Asset Id",
             "type": "string"
           },
+          "overlay": {
+            "default": false,
+            "title": "Overlay",
+            "type": "boolean"
+          },
           "state": {
             "enum": [
               "normal",
@@ -1240,6 +1333,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "overlay": {
+            "default": false,
+            "title": "Overlay",
+            "type": "boolean"
           },
           "state": {
             "enum": [
@@ -1532,6 +1630,159 @@
         "title": "CaptionReportItem",
         "type": "object"
       },
+      "CaptionSyncStats": {
+        "properties": {
+          "changed": {
+            "minimum": 0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "conflicts": {
+            "minimum": 0,
+            "title": "Conflicts",
+            "type": "integer"
+          },
+          "failed": {
+            "minimum": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "new": {
+            "minimum": 0,
+            "title": "New",
+            "type": "integer"
+          },
+          "overlay": {
+            "minimum": 0,
+            "title": "Overlay",
+            "type": "integer"
+          },
+          "skipped": {
+            "minimum": 0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "unchanged": {
+            "minimum": 0,
+            "title": "Unchanged",
+            "type": "integer"
+          },
+          "written": {
+            "minimum": 0,
+            "title": "Written",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "overlay",
+          "changed",
+          "new",
+          "unchanged",
+          "skipped",
+          "conflicts",
+          "written",
+          "failed"
+        ],
+        "title": "CaptionSyncStats",
+        "type": "object"
+      },
+      "CaptionSyncToGalleryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Ids"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "sample_limit": {
+            "default": 20,
+            "maximum": 200,
+            "minimum": 0,
+            "title": "Sample Limit",
+            "type": "integer"
+          }
+        },
+        "title": "CaptionSyncToGalleryRequest",
+        "type": "object"
+      },
+      "CaptionSyncToGalleryResponse": {
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionDiffSample"
+            },
+            "title": "Samples",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/CaptionSyncStats"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "dry_run",
+          "stats",
+          "samples",
+          "skipped",
+          "conflicts",
+          "failed"
+        ],
+        "title": "CaptionSyncToGalleryResponse",
+        "type": "object"
+      },
       "CaptionUndoResponse": {
         "properties": {
           "batch_id": {
@@ -1714,6 +1965,22 @@
             "default": false,
             "title": "Escape Parens",
             "type": "boolean"
+          },
+          "expected_versions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Versions"
           },
           "keep_underscores": {
             "default": false,
@@ -3849,6 +4116,7 @@
                 "type": "null"
               }
             ],
+            "description": "来源汇总状态：pending、running、succeeded、completed_with_errors、cancelled、partially_cancelled。",
             "title": "Status"
           }
         },
@@ -5875,6 +6143,17 @@
       },
       "DatasetRootResponse": {
         "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
           "available": {
             "title": "Available",
             "type": "boolean"
@@ -5915,6 +6194,14 @@
           },
           "root_id": {
             "title": "Root Id",
+            "type": "string"
+          },
+          "root_kind": {
+            "enum": [
+              "directory",
+              "asset"
+            ],
+            "title": "Root Kind",
             "type": "string"
           },
           "source_display_name": {
@@ -13884,6 +14171,14 @@
             "title": "Basic Dedup",
             "type": "boolean"
           },
+          "compression_dedup": {
+            "title": "Compression Dedup",
+            "type": "boolean"
+          },
+          "exact_dedup": {
+            "title": "Exact Dedup",
+            "type": "boolean"
+          },
           "filter_character": {
             "title": "Filter Character",
             "type": "boolean"
@@ -14522,6 +14817,28 @@
               }
             ],
             "title": "Basic Dedup"
+          },
+          "compression_dedup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compression Dedup"
+          },
+          "exact_dedup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Dedup"
           },
           "filter_character": {
             "anyOf": [
@@ -18758,6 +19075,7 @@
     },
     "/api/v1/crawls/{batch_id}/review/apply": {
       "post": {
+        "deprecated": true,
         "operationId": "apply_crawl_review_api_v1_crawls__batch_id__review_apply_post",
         "parameters": [
           {
@@ -18803,6 +19121,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -18819,6 +19140,7 @@
     },
     "/api/v1/crawls/{batch_id}/review/decisions": {
       "put": {
+        "deprecated": true,
         "operationId": "update_crawl_review_decisions_api_v1_crawls__batch_id__review_decisions_put",
         "parameters": [
           {
@@ -18873,6 +19195,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           },
           "422": {
             "content": {
@@ -18934,6 +19259,7 @@
     },
     "/api/v1/crawls/{batch_id}/review/retry": {
       "post": {
+        "deprecated": true,
         "operationId": "retry_crawl_review_api_v1_crawls__batch_id__review_retry_post",
         "parameters": [
           {
@@ -18979,6 +19305,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -18995,6 +19324,7 @@
     },
     "/api/v1/crawls/{batch_id}/review/start": {
       "post": {
+        "deprecated": true,
         "operationId": "start_crawl_review_api_v1_crawls__batch_id__review_start_post",
         "parameters": [
           {
@@ -19039,6 +19369,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           },
           "422": {
             "content": {
@@ -19980,6 +20313,63 @@
           }
         },
         "summary": "Run Dataset Caption Ops"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/captions/sync-to-gallery": {
+      "post": {
+        "description": "显式将数据集私有标注覆盖层（dataset_captions）写回到图库原盘同名 .txt 文件。",
+        "operationId": "sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CaptionSyncToGalleryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionSyncToGalleryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sync Dataset Captions To Gallery"
       }
     },
     "/api/v1/datasets/{dataset_id}/captions/{asset_id}": {
@@ -21331,6 +21721,62 @@
           }
         },
         "summary": "Apply Dataset Stage Triage"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/stages/{stage}/decisions": {
+      "delete": {
+        "description": "清除指定阶段的人工覆盖决定，使该阶段重新遵循当前有效机器分析结果。",
+        "operationId": "clear_dataset_stage_decisions_api_v1_datasets__dataset_id__stages__stage__decisions_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage",
+            "required": true,
+            "schema": {
+              "enum": [
+                "collect",
+                "clean",
+                "dedup",
+                "tag",
+                "export"
+              ],
+              "title": "Stage",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clear Dataset Stage Decisions"
       }
     },
     "/api/v1/datasets/{dataset_id}/stages/{stage}/run": {
@@ -23550,6 +23996,27 @@
             }
           },
           {
+            "description": "当该来源存在未处理回收批时的处置方式：restore 先全部恢复后注销，purge 永久清除后注销。",
+            "in": "query",
+            "name": "trash_action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "restore",
+                    "purge"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trash Action"
+            }
+          },
+          {
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -23576,6 +24043,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "来源仍有未处理的回收站批次（source_has_trashed_items），需指定 trash_action=restore 或 trash_action=purge。"
           },
           "422": {
             "content": {

@@ -445,7 +445,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Apply Crawl Review */
+        /**
+         * Apply Crawl Review
+         * @deprecated
+         */
         post: operations["apply_crawl_review_api_v1_crawls__batch_id__review_apply_post"];
         delete?: never;
         options?: never;
@@ -461,7 +464,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Update Crawl Review Decisions */
+        /**
+         * Update Crawl Review Decisions
+         * @deprecated
+         */
         put: operations["update_crawl_review_decisions_api_v1_crawls__batch_id__review_decisions_put"];
         post?: never;
         delete?: never;
@@ -496,7 +502,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retry Crawl Review */
+        /**
+         * Retry Crawl Review
+         * @deprecated
+         */
         post: operations["retry_crawl_review_api_v1_crawls__batch_id__review_retry_post"];
         delete?: never;
         options?: never;
@@ -513,7 +522,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start Crawl Review */
+        /**
+         * Start Crawl Review
+         * @deprecated
+         */
         post: operations["start_crawl_review_api_v1_crawls__batch_id__review_start_post"];
         delete?: never;
         options?: never;
@@ -773,6 +785,26 @@ export interface paths {
         put?: never;
         /** Run Dataset Caption Ops */
         post: operations["run_dataset_caption_ops_api_v1_datasets__dataset_id__captions_ops_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/captions/sync-to-gallery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Dataset Captions To Gallery
+         * @description 显式将数据集私有标注覆盖层（dataset_captions）写回到图库原盘同名 .txt 文件。
+         */
+        post: operations["sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1110,6 +1142,26 @@ export interface paths {
          */
         post: operations["apply_dataset_stage_triage_api_v1_datasets__dataset_id__stages__stage__apply_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/stages/{stage}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear Dataset Stage Decisions
+         * @description 清除指定阶段的人工覆盖决定，使该阶段重新遵循当前有效机器分析结果。
+         */
+        delete: operations["clear_dataset_stage_decisions_api_v1_datasets__dataset_id__stages__stage__decisions_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2638,6 +2690,29 @@ export interface components {
             /** Y */
             y: number;
         };
+        /** AtlasLatestRunInfo */
+        AtlasLatestRunInfo: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Empty */
+            empty: boolean;
+            /** Finished At */
+            finished_at?: number | null;
+            /** Input Digest */
+            input_digest?: string | null;
+            /** Options */
+            options: {
+                [key: string]: unknown;
+            };
+            /** Run Id */
+            run_id: string;
+            /** Skipped */
+            skipped: components["schemas"]["AtlasSkipped"][];
+            /** Started At */
+            started_at?: number | null;
+        };
         /** AtlasOverRepresented */
         AtlasOverRepresented: {
             /** Cluster */
@@ -2677,10 +2752,16 @@ export interface components {
             hints?: components["schemas"]["AtlasHints"] | null;
             /** Items */
             items?: components["schemas"]["AtlasItem"][];
+            latest_run?: components["schemas"]["AtlasLatestRunInfo"] | null;
             progress?: components["schemas"]["AtlasProgress"] | null;
             run?: components["schemas"]["AtlasRunInfo"] | null;
             /** Running Run Id */
             running_run_id?: string | null;
+            /**
+             * Showing Previous
+             * @default false
+             */
+            showing_previous?: boolean;
             /** Skipped */
             skipped?: components["schemas"]["AtlasSkipped"][];
             sprites?: components["schemas"]["AtlasSprites"] | null;
@@ -2957,6 +3038,11 @@ export interface components {
             /** Asset Id */
             asset_id: string;
             /**
+             * Overlay
+             * @default false
+             */
+            overlay?: boolean;
+            /**
              * State
              * @enum {string}
              */
@@ -2974,6 +3060,11 @@ export interface components {
             asset_id: string;
             /** Name */
             name: string;
+            /**
+             * Overlay
+             * @default false
+             */
+            overlay?: boolean;
             /**
              * State
              * @enum {string}
@@ -3069,6 +3160,58 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** CaptionSyncStats */
+        CaptionSyncStats: {
+            /** Changed */
+            changed: number;
+            /** Conflicts */
+            conflicts: number;
+            /** Failed */
+            failed: number;
+            /** New */
+            new: number;
+            /** Overlay */
+            overlay: number;
+            /** Skipped */
+            skipped: number;
+            /** Total */
+            total: number;
+            /** Unchanged */
+            unchanged: number;
+            /** Written */
+            written: number;
+        };
+        /** CaptionSyncToGalleryRequest */
+        CaptionSyncToGalleryRequest: {
+            /** Asset Ids */
+            asset_ids?: string[] | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run?: boolean;
+            /**
+             * Sample Limit
+             * @default 20
+             */
+            sample_limit?: number;
+        };
+        /** CaptionSyncToGalleryResponse */
+        CaptionSyncToGalleryResponse: {
+            /** Conflicts */
+            conflicts: components["schemas"]["CaptionReportItem"][];
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Failed */
+            failed: components["schemas"]["CaptionReportItem"][];
+            /** Samples */
+            samples: components["schemas"]["CaptionDiffSample"][];
+            /** Skipped */
+            skipped: components["schemas"]["CaptionReportItem"][];
+            stats: components["schemas"]["CaptionSyncStats"];
+        };
         /** CaptionUndoResponse */
         CaptionUndoResponse: {
             /** Batch Id */
@@ -3130,6 +3273,10 @@ export interface components {
              * @default false
              */
             escape_parens?: boolean;
+            /** Expected Versions */
+            expected_versions?: {
+                [key: string]: string;
+            } | null;
             /**
              * Keep Underscores
              * @default false
@@ -3664,7 +3811,10 @@ export interface components {
             pre_dedup_skipped_count?: number | null;
             /** Site */
             site?: string | null;
-            /** Status */
+            /**
+             * Status
+             * @description 来源汇总状态：pending、running、succeeded、completed_with_errors、cancelled、partially_cancelled。
+             */
             status?: string | null;
         } & {
             [key: string]: unknown;
@@ -4283,6 +4433,8 @@ export interface components {
         };
         /** DatasetRootResponse */
         DatasetRootResponse: {
+            /** Asset Id */
+            asset_id?: string | null;
             /** Available */
             available: boolean;
             /** Created At */
@@ -4304,6 +4456,11 @@ export interface components {
             relative_path: string;
             /** Root Id */
             root_id: string;
+            /**
+             * Root Kind
+             * @enum {string}
+             */
+            root_kind?: "directory" | "asset";
             /** Source Display Name */
             source_display_name: string;
             /** Source Id */
@@ -6779,6 +6936,10 @@ export interface components {
         ReviewFilterOptions: {
             /** Basic Dedup */
             basic_dedup: boolean;
+            /** Compression Dedup */
+            compression_dedup?: boolean;
+            /** Exact Dedup */
+            exact_dedup?: boolean;
             /** Filter Character */
             filter_character: boolean;
             /** Filter Monochrome */
@@ -6968,6 +7129,10 @@ export interface components {
         StageRunOptions: {
             /** Basic Dedup */
             basic_dedup?: boolean | null;
+            /** Compression Dedup */
+            compression_dedup?: boolean | null;
+            /** Exact Dedup */
+            exact_dedup?: boolean | null;
             /** Filter Character */
             filter_character?: boolean | null;
             /** Filter Monochrome */
@@ -8692,6 +8857,13 @@ export interface operations {
                     "application/json": components["schemas"]["DesktopCrawlReviewOperation"] | components["schemas"]["LegacyCrawlReview"];
                 };
             };
+            /** @description 旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -8728,6 +8900,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DesktopCrawlReviewOperation"] | components["schemas"]["LegacyCrawlReview"];
                 };
+            };
+            /** @description 旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -8794,6 +8973,13 @@ export interface operations {
                     "application/json": components["schemas"]["DesktopCrawlReviewOperation"] | components["schemas"]["LegacyCrawlReview"];
                 };
             };
+            /** @description 旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -8826,6 +9012,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DesktopCrawlReviewOperation"] | components["schemas"]["LegacyCrawlReview"];
                 };
+            };
+            /** @description 旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -9439,6 +9632,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaptionBatchResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CaptionSyncToGalleryRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptionSyncToGalleryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10244,6 +10472,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TriageApplyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_dataset_stage_decisions_api_v1_datasets__dataset_id__stages__stage__decisions_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                stage: "collect" | "clean" | "dedup" | "tag" | "export";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetDecisionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11580,6 +11840,8 @@ export interface operations {
         parameters: {
             query?: {
                 delete_files?: boolean;
+                /** @description 当该来源存在未处理回收批时的处置方式：restore 先全部恢复后注销，purge 永久清除后注销。 */
+                trash_action?: ("restore" | "purge") | null;
             };
             header?: {
                 "Idempotency-Key"?: string | null;
@@ -11599,6 +11861,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["GallerySourceRemovedResponse"];
                 };
+            };
+            /** @description 来源仍有未处理的回收站批次（source_has_trashed_items），需指定 trash_action=restore 或 trash_action=purge。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
