@@ -35,6 +35,20 @@ npm run dev
 
 `dev` 会构建 Go 后端、生成 mygo 绑定并启动 Vite 与桌面窗口。结束开发时退出窗口并停止终端中的开发进程。需要单独运行无窗口后端时，在仓库根目录执行 `./scripts/run.sh`；`./scripts/doctor.sh --json` 可检查运行环境。
 
+## 隔离开发沙箱
+
+为避免日常自用图库和数据库与开发测试混用，可以使用 `scripts/dev-sandbox.py` 在独立目录（默认 `gallery-dl-backend/.dev-sandbox/`）和独立端口（默认 `18787`）启动开发沙箱。沙箱通过可选配置项 `settings_dir` 将下载设置、HF 令牌和托管代理源与可随时重建的 `runtime_dir` 拆分，并复用仓库内的 `.models` 与 `.venv`：
+
+```sh
+./scripts/dev-sandbox.py init --seed          # 初始化沙箱并生成合成测试图库
+./scripts/dev-sandbox.py backend              # 启动沙箱后端（127.0.0.1:18787）
+./scripts/dev-sandbox.py desktop              # 启动隔离 XDG 数据的桌面窗口
+./scripts/dev-sandbox.py reset                # 仅清空 runtime（DB/缓存），保留 settings/downloads/seed
+./scripts/dev-sandbox.py reset --reset-all    # 清空整个沙箱目录并重建
+```
+
+沙箱脚本禁止写入或清理 `gallery-dl-backend/runtime/`、`gallery-dl-backend/config.json` 与外部图库目录。
+
 ## 构建与运行
 
 在 `desktop/` 执行：

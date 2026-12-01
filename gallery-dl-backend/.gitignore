@@ -5,6 +5,7 @@ __pycache__/
 config.json
 credentials/
 runtime/
+.dev-sandbox/
 /*_Clash_*.yaml
 /*_Clash_*.yml
 *.log

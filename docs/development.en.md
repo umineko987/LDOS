@@ -35,6 +35,20 @@ npm run dev
 
 `dev` builds the Go backend, generates mygo bindings, and starts Vite and the desktop window. Close the window and stop the development process in your terminal when finished. To run only the backend, use `./scripts/run.sh` from the repository root; `./scripts/doctor.sh --json` checks the runtime environment.
 
+## Isolated Development Sandbox
+
+To keep development experiments separate from your personal library and database, use `scripts/dev-sandbox.py` to run an isolated profile under `gallery-dl-backend/.dev-sandbox/` on port `18787`. It sets the optional `settings_dir` field to keep download settings, HF tokens, and managed proxy sources outside the disposable `runtime_dir`, while reusing repository `.models` and `.venv`:
+
+```sh
+./scripts/dev-sandbox.py init --seed          # initialize sandbox and generate synthetic test images
+./scripts/dev-sandbox.py backend              # run sandbox backend on 127.0.0.1:18787
+./scripts/dev-sandbox.py desktop              # launch desktop host with isolated XDG directories
+./scripts/dev-sandbox.py reset                # wipe only runtime (DB/caches), keeping settings/downloads/seed
+./scripts/dev-sandbox.py reset --reset-all    # wipe and recreate the entire sandbox
+```
+
+Built-in path guardrails prevent touching `gallery-dl-backend/runtime/`, `gallery-dl-backend/config.json`, or external gallery folders.
+
 ## Build and Run
 
 From `desktop/`:

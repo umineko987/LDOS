@@ -95,6 +95,7 @@ skills-lock.json
 /gallery-dl-backend/config.json
 /gallery-dl-backend/credentials/
 /gallery-dl-backend/runtime/
+/gallery-dl-backend/.dev-sandbox/
 /gallery-dl-backend/bin/mihomo
 /gallery-dl-backend/bin/mihomo.exe
 /gallery-dl-backend/bin/proxy-core
