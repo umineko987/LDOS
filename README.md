@@ -20,13 +20,6 @@ LDOS 是本地 LoRA 图像数据集工作台。从站点采集或从图库选图
 
 桌面版支持 Linux x86_64，按[开发指南](docs/development.md)从源码运行。
 
-## 配置与数据
-
-- 配置入口为 `gallery-dl-backend/config.json`，可用 `GDL_BACKEND_CONFIG` 指定其他配置；路径相对配置文件解析。
-- `GDL_BACKEND_HOST` / `GDL_BACKEND_PORT` 可覆盖监听地址与端口，默认使用回环地址。
-- 用户凭据、代理订阅、数据库、下载文件和本地模型保存在配置指定的本地目录中，不纳入版本控制。
-- 如需使用代理池，先添加订阅，再到设置的网络页面手动启动。登录和模型下载共用代理设置，采集使用站点策略。
-
 ## 致谢
 
 LDOS 的部分站点采集适配参考了 [gallery-dl](https://codeberg.org/mikf/gallery-dl) 的提取器。感谢 Mike Fährmann 和所有贡献者对这些站点的长期研究与维护。
