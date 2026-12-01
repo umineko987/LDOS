@@ -236,7 +236,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS gallery_search_index USING fts5(asset_id UNIN
 
 CREATE TABLE IF NOT EXISTS datasets (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, trigger_word TEXT NOT NULL DEFAULT '', config_json TEXT NOT NULL DEFAULT '{}',
- cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+ cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, lifecycle_state TEXT NOT NULL DEFAULT 'active'
 );
 CREATE INDEX IF NOT EXISTS idx_datasets_updated ON datasets(updated_at);
 CREATE TABLE IF NOT EXISTS dataset_roots (
@@ -245,6 +245,40 @@ CREATE TABLE IF NOT EXISTS dataset_roots (
  relative_path TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL, created_at REAL NOT NULL, UNIQUE(dataset_id, source_id, relative_path)
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_roots_source ON dataset_roots(source_id, dataset_id);
+CREATE TABLE IF NOT EXISTS dataset_pinned_assets (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ asset_id TEXT NOT NULL, source_id TEXT NOT NULL REFERENCES gallery_sources(id) ON DELETE CASCADE,
+ last_known_path TEXT NOT NULL DEFAULT '', last_known_name TEXT NOT NULL DEFAULT '',
+ origin TEXT NOT NULL DEFAULT 'library', created_at REAL NOT NULL, UNIQUE(dataset_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_pinned_assets_asset ON dataset_pinned_assets(asset_id);
+CREATE INDEX IF NOT EXISTS idx_dataset_pinned_assets_dataset ON dataset_pinned_assets(dataset_id, created_at);
+CREATE TABLE IF NOT EXISTS trash_batches (
+ operation_id TEXT NOT NULL REFERENCES gallery_file_operations(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL, source_name_snapshot TEXT NOT NULL DEFAULT '', root_path_snapshot TEXT NOT NULL DEFAULT '',
+ reason TEXT NOT NULL DEFAULT 'manual', status TEXT NOT NULL DEFAULT 'active',
+ item_count INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, settled_at REAL,
+ PRIMARY KEY(operation_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trash_batches_source_status ON trash_batches(source_id, status);
+CREATE TABLE IF NOT EXISTS dataset_stage_state (
+ dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, stage TEXT NOT NULL,
+ active_run_id TEXT NOT NULL DEFAULT '', latest_run_id TEXT NOT NULL DEFAULT '',
+ updated_at REAL NOT NULL, PRIMARY KEY(dataset_id, stage)
+);
+CREATE TABLE IF NOT EXISTS dataset_run_findings (
+ run_id TEXT NOT NULL REFERENCES dataset_stage_runs(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
+ finding_kind TEXT NOT NULL, group_id TEXT NOT NULL DEFAULT '', recommended INTEGER NOT NULL DEFAULT 1,
+ detail_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(run_id, asset_id, finding_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_run_findings_run ON dataset_run_findings(run_id, finding_kind);
+CREATE TABLE IF NOT EXISTS dataset_captions (
+ dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
+ caption_text TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1,
+ last_tagger_contrib_json TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL,
+ PRIMARY KEY(dataset_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_captions_asset ON dataset_captions(asset_id);
 CREATE TABLE IF NOT EXISTS dataset_crawls (
  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, batch_id TEXT NOT NULL REFERENCES crawl_batches(id) ON DELETE CASCADE,
  state TEXT NOT NULL DEFAULT 'pending', root_id TEXT, error_code TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,

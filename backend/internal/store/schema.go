@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 20
+const CurrentSchemaVersion = 21
 const captionOwnerSchemaVersion = 19
+const redesignV21SchemaVersion = 21
 
 //go:embed schema.sql
 var schemaSQL string
@@ -43,6 +44,7 @@ var additiveColumns = []struct{ table, name, definition string }{
 	{"dataset_export_jobs", "options_json", "TEXT NOT NULL DEFAULT '{}'"},
 	{"dataset_decisions", "previous_decision", "TEXT"},
 	{"dataset_decisions", "previous_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"datasets", "lifecycle_state", "TEXT NOT NULL DEFAULT 'active'"},
 }
 
 func (s *Store) initialize(ctx context.Context) error {
@@ -93,6 +95,11 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		if version < captionOwnerSchemaVersion {
 			if err := migrateGalleryReview(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if version < redesignV21SchemaVersion {
+			if err := migrateRedesignV21(ctx, tx); err != nil {
 				return err
 			}
 		}

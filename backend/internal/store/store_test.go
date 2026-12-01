@@ -484,27 +484,35 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	wantLayout := expected["layout"].(map[string]any)
 	// Native tables are additive. Caption batch ownership intentionally changes
 	// in v19 and is checked separately by the caption migration test.
-	for _, name := range []string{"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches"} {
+	for _, name := range []string{
+		"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches",
+		"dataset_pinned_assets", "trash_batches", "dataset_stage_state", "dataset_run_findings", "dataset_captions",
+	} {
 		if _, ok := layout[name]; !ok {
 			t.Fatalf("missing native table %s", name)
 		}
 		delete(layout, name)
 	}
-	if gr, ok := layout["gallery_reviews"].(map[string]any); ok {
-		cols, _ := gr["columns"].([]map[string]any)
-		filtered := make([]map[string]any, 0, len(cols))
-		found := false
-		for _, c := range cols {
-			if c["name"] == "non_destructive" {
-				found = true
-				continue
+	for _, add := range []struct{ table, column string }{
+		{"gallery_reviews", "non_destructive"},
+		{"datasets", "lifecycle_state"},
+	} {
+		if tbl, ok := layout[add.table].(map[string]any); ok {
+			cols, _ := tbl["columns"].([]map[string]any)
+			filtered := make([]map[string]any, 0, len(cols))
+			found := false
+			for _, c := range cols {
+				if c["name"] == add.column {
+					found = true
+					continue
+				}
+				filtered = append(filtered, c)
 			}
-			filtered = append(filtered, c)
+			if !found {
+				t.Fatalf("missing additive column %s.%s", add.table, add.column)
+			}
+			tbl["columns"] = filtered
 		}
-		if !found {
-			t.Fatal("missing additive column gallery_reviews.non_destructive")
-		}
-		gr["columns"] = filtered
 	}
 	delete(layout, "caption_batches")
 	delete(wantLayout, "caption_batches")
