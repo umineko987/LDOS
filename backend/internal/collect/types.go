@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"ldos/backend/internal/discovery"
+	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/store"
@@ -50,18 +51,38 @@ type SiteStatus struct {
 }
 
 type ResolveRequest struct {
-	Input    string   `json:"input"`
-	Sites    []string `json:"sites,omitempty"`
-	ArtistID *int     `json:"artist_id,omitempty"`
+	Input       string   `json:"input"`
+	Sites       []string `json:"sites,omitempty"`
+	ArtistID    *int     `json:"artist_id,omitempty"`
+	EntityKind  string   `json:"entity_kind,omitempty"`  // auto | artist | character | tag
+	DatasetKind string   `json:"dataset_kind,omitempty"` // character | style | concept
+}
+
+type ResolvedEntity struct {
+	Kind          string                    `json:"kind"`
+	CanonicalTag  string                    `json:"canonical_tag"`
+	BaseCharacter string                    `json:"base_character,omitempty"`
+	Copyright     string                    `json:"copyright,omitempty"`
+	OtherNames    []string                  `json:"other_names"`
+	BasePriorTier string                    `json:"base_prior_tier,omitempty"`
+	DanbooruCount int                       `json:"danbooru_count"`
+	SoloCount     int                       `json:"solo_count,omitempty"`
+	IsBanned      bool                      `json:"is_banned,omitempty"`
+	Variants      []knowledge.EntityVariant `json:"variants,omitempty"`
+	PixivTags     []string                  `json:"pixiv_tags,omitempty"`
+	Looks         []string                  `json:"looks,omitempty"`
+	Outfit        []string                  `json:"outfit,omitempty"`
 }
 
 type ResolveResponse struct {
-	ResolvedMode     string                     `json:"resolved_mode"` // url | keyword
-	Sources          []SourceSpec               `json:"sources"`
-	SiteStatuses     []SiteStatus               `json:"site_statuses"`
-	Warnings         []string                   `json:"warnings"`
-	Artist           *discovery.ArtistIdentity  `json:"artist,omitempty"`
-	ArtistCandidates []discovery.ArtistIdentity `json:"artist_candidates,omitempty"`
+	ResolvedMode     string                         `json:"resolved_mode"` // url | keyword
+	Sources          []SourceSpec                   `json:"sources"`
+	SiteStatuses     []SiteStatus                   `json:"site_statuses"`
+	Warnings         []string                       `json:"warnings"`
+	Artist           *discovery.ArtistIdentity      `json:"artist,omitempty"`
+	ArtistCandidates []discovery.ArtistIdentity     `json:"artist_candidates,omitempty"`
+	ResolvedEntity   *ResolvedEntity                `json:"resolved_entity,omitempty"`
+	EntityCandidates []knowledge.EntitySearchResult `json:"entity_candidates,omitempty"`
 }
 
 type BrowseRequest struct {
@@ -171,6 +192,7 @@ type Dependencies struct {
 	BrowseEHPages    func(context.Context, string, int) ([]map[string]any, int, error)
 	Discover         func(context.Context, string, string, int, string) (map[string]any, error)
 	Transport        *discovery.Transport
+	Knowledge        *knowledge.Service
 	PoolCapacity     func(proxypool.Request, string) (int, bool)
 	FetchMedia       func(context.Context, string, string) ([]byte, error)
 }

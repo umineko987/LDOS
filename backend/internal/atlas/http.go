@@ -14,7 +14,7 @@ import (
 func (s *Service) Register(mux *http.ServeMux) {
 	prefix := "/api/v1/datasets/{dataset_id}/atlas"
 	mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
-		v, etag, e := s.Payload(r.Context(), r.PathValue("dataset_id"), r.Header.Get("If-None-Match"))
+		v, etag, e := s.PayloadForLens(r.Context(), r.PathValue("dataset_id"), r.URL.Query().Get("lens"), r.Header.Get("If-None-Match"))
 		if e != nil {
 			respond(w, 0, nil, e)
 			return
@@ -27,17 +27,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 		}
 		respond(w, 200, v, nil)
 	})
-	mux.HandleFunc("POST "+prefix+"/run", func(w http.ResponseWriter, r *http.Request) {
+	runHandler := func(w http.ResponseWriter, r *http.Request) {
 		var body RunRequest
 		e := decode(w, r, &body, true)
+		if e == nil && body.Lens == "" {
+			body.Lens = r.URL.Query().Get("lens")
+		}
 		var v Record
 		if e == nil {
 			v, e = s.Run(r.Context(), r.PathValue("dataset_id"), body)
 		}
 		respond(w, 202, v, e)
-	})
+	}
+	mux.HandleFunc("POST "+prefix+"/run", runHandler)
 	mux.HandleFunc("POST "+prefix+"/cancel", func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Cancel(r.Context(), r.PathValue("dataset_id"))
+		v, e := s.CancelForLens(r.Context(), r.PathValue("dataset_id"), r.URL.Query().Get("lens"))
 		respond(w, 200, v, e)
 	})
 	for _, action := range []string{"remove", "restore"} {
@@ -74,7 +78,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 			respond(w, 0, nil, validation())
 			return
 		}
-		sprite, e := s.Sprite(r.Context(), r.PathValue("dataset_id"), index, run)
+		sprite, e := s.SpriteForLens(r.Context(), r.PathValue("dataset_id"), index, run, r.URL.Query().Get("lens"))
 		if e != nil {
 			respond(w, 0, nil, e)
 			return
@@ -136,16 +140,16 @@ func respond(w http.ResponseWriter, status int, v any, e error) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	if e != nil {
-		api := &Error{500, "atlas_internal", "语义地图操作失败"}
+		api := &Error{Status: 500, Code: "atlas_internal", Message: "语义地图操作失败"}
 		var specific *Error
 		var dataset *datasets.Error
 		if errors.As(e, &specific) {
 			api = specific
 		} else if errors.As(e, &dataset) {
-			api = &Error{dataset.Status, dataset.Code, dataset.Message}
+			api = &Error{Status: dataset.Status, Code: dataset.Code, Message: dataset.Message, Details: dataset.Details}
 		}
 		status = api.Status
-		v = Record{"error": Record{"code": api.Code, "message": api.Message, "details": nil, "request_id": w.Header().Get("X-Request-ID")}}
+		v = Record{"error": Record{"code": api.Code, "message": api.Message, "details": api.Details, "request_id": w.Header().Get("X-Request-ID")}}
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)

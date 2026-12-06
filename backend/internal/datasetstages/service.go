@@ -82,6 +82,9 @@ type Dependencies struct {
 	Store            *store.Store
 	Settings         config.Settings
 	DedupEnabled     func() bool
+	PythonExecutable func() string
+	CheckCCIP        func(context.Context) (bool, string, error)
+	StyleAuditScript string
 	Jobs             *activity.Registry
 	StageInput       func(context.Context, string, string) ([]Row, error)
 	StageInputDigest func(context.Context, string, string) (string, error)
@@ -99,9 +102,11 @@ type Service struct {
 	wg            sync.WaitGroup
 	stopped       bool
 	triage        sync.Mutex
+	auditMu       sync.Mutex
 	starting      map[string]bool
 	owners        map[string]Row
 	tags          map[string]*tagJob
+	audits        map[*auditJob]struct{}
 	reviewBinding sync.RWMutex
 	candidateMu   sync.Mutex
 	candidates    []candidateCache
@@ -111,13 +116,18 @@ type tagJob struct {
 	cancel                  context.CancelFunc
 	done                    chan struct{}
 }
+type auditJob struct {
+	datasetID string
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
 
 func New(ctx context.Context, deps Dependencies) (*Service, error) {
 	if deps.Store == nil || deps.StageInput == nil || deps.StageInputDigest == nil {
 		return nil, errors.New("datasetstages requires Store, StageInput and StageInputDigest")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &Service{deps: deps, ctx: ctx, cancel: cancel, starting: map[string]bool{}, owners: map[string]Row{}, tags: map[string]*tagJob{}}, nil
+	return &Service{deps: deps, ctx: ctx, cancel: cancel, starting: map[string]bool{}, owners: map[string]Row{}, tags: map[string]*tagJob{}, audits: map[*auditJob]struct{}{}}, nil
 }
 func (s *Service) Start() error { _, e := s.Recover(s.ctx); return e }
 func (s *Service) Stop() error {
@@ -128,6 +138,9 @@ func (s *Service) Stop() error {
 	for _, j := range s.tags {
 		j.cancel()
 		jobs = append(jobs, j)
+	}
+	for a := range s.audits {
+		a.cancel()
 	}
 	s.mu.Unlock()
 	for _, j := range jobs {
@@ -171,6 +184,13 @@ func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error
 			jobs = append(jobs, j)
 		}
 	}
+	var audits []*auditJob
+	for a := range s.audits {
+		if a.datasetID == datasetID {
+			a.cancel()
+			audits = append(audits, a)
+		}
+	}
 	var reviewIDs []string
 	for rid, owner := range s.owners {
 		if text(owner["dataset_id"]) == datasetID {
@@ -185,6 +205,13 @@ func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error
 		}
 		select {
 		case <-j.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, a := range audits {
+		select {
+		case <-a.done:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -207,6 +234,9 @@ func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error
 			_ = s.deps.Reviews.Finish(ctx, rid)
 		}
 	}
+	s.auditMu.Lock()
+	s.removeAuditCache(datasetID)
+	s.auditMu.Unlock()
 	return nil
 }
 func (s *Service) write(ctx context.Context, fn func(*sql.Tx) error) error {

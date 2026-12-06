@@ -24,6 +24,7 @@ import (
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/downloads"
 	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/reviews"
 	"ldos/backend/internal/scheduler"
@@ -54,6 +55,7 @@ type businessRuntime struct {
 	discovery *discovery.Service
 	danbooru  *danboorucollect.Service
 	workbench *workbench.Service
+	knowledge *knowledge.Service
 	collect   *collect.Service
 }
 
@@ -202,6 +204,10 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 			return map[string]any{"id": link["batch_id"]}, nil
 		},
 	})
+	b.knowledge, err = b.newKnowledge(jobs, options.Downloads)
+	if err != nil {
+		return nil, err
+	}
 	b.collect = b.newCollect(vault, pool, options.AuthStatus)
 	b.gallery.AddScanListener(func(id string) {
 		if err := b.datasets.OnScanCommitted(ctx, id); err != nil && ctx.Err() == nil {
@@ -263,6 +269,9 @@ func (b *businessRuntime) stop() error {
 	}
 	if b.gallery != nil {
 		result = errors.Join(result, b.gallery.Stop())
+	}
+	if b.knowledge != nil {
+		result = errors.Join(result, b.knowledge.Close())
 	}
 	return result
 }

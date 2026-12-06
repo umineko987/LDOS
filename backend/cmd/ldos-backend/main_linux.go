@@ -129,7 +129,7 @@ func run(args []string) error {
 	}
 	diagnostic := diagnostics.New(ctx, business.modelSettings)
 	defer diagnostic.Stop()
-	options := []httpapi.Option{httpapi.WithProxy(proxy.handler), httpapi.WithAuthorization(auth.Handler()), httpapi.WithTasks(task.service), httpapi.WithSearch(search), business.register,
+	options := []httpapi.Option{httpapi.WithProxy(proxy.handler), httpapi.WithAuthorization(auth.Handler()), httpapi.WithTasks(task.service), httpapi.WithSearch(search), httpapi.WithKnowledge(business.knowledge), business.register,
 		httpapi.WithDiagnostics(httpapi.RuntimeDiagnostics{Settings: business.modelSettings, Tasks: task.scheduler.Summary, Crawls: business.crawls.Status, Ready: func(ctx context.Context) map[string]any {
 			return diagnostic.Readiness(ctx, db.Ping(ctx) == nil, proxy.pool.Status(), proxy.pool.HealthSummary(), task.scheduler.Summary(), business.crawls.Status())
 		}}),

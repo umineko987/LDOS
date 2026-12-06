@@ -102,6 +102,7 @@ func (b *businessRuntime) newCollect(
 			return b.discovery.Discover(ctx, request)
 		},
 		Transport:    b.discovery.Transport,
+		Knowledge:    b.knowledge,
 		PoolCapacity: pool.Capacity,
 	})
 }

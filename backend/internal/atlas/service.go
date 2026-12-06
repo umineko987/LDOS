@@ -7,12 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
 	"ldos/backend/internal/activity"
 	"ldos/backend/internal/config"
+	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/store"
+)
+
+const (
+	LensContent = "content"
+	LensStyle   = "style"
 )
 
 type Record = map[string]any
@@ -28,30 +35,63 @@ type GalleryCallbacks struct {
 	Captions  func(context.Context, []string) (map[string]string, error)
 }
 type Dependencies struct {
-	Store            *store.Store
-	Settings         config.Settings
-	PythonExecutable func() string
-	Jobs             *activity.Registry
-	Events           *activity.Bus
-	Datasets         DatasetCallbacks
-	Gallery          GalleryCallbacks
+	Store              *store.Store
+	Settings           config.Settings
+	PythonExecutable   func() string
+	KaloscopeInstalled func() bool
+	Knowledge          *knowledge.Service
+	Jobs               *activity.Registry
+	Events             *activity.Bus
+	Datasets           DatasetCallbacks
+	Gallery            GalleryCallbacks
 }
 type Error struct {
 	Status        int
 	Code, Message string
+	Details       any
 }
 
-func (e *Error) Error() string                        { return e.Message }
-func failure(status int, code, message string) *Error { return &Error{status, code, message} }
+func (e *Error) Error() string { return e.Message }
+func failure(status int, code, message string) *Error {
+	return &Error{Status: status, Code: code, Message: message}
+}
+func failureWithDetails(status int, code, message string, details any) *Error {
+	return &Error{Status: status, Code: code, Message: message, Details: details}
+}
+
+func normalizeLens(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", LensContent:
+		return LensContent, nil
+	case LensStyle:
+		return LensStyle, nil
+	default:
+		return "", failure(422, "validation_error", "lens 必须为 content 或 style")
+	}
+}
+
+func lensKey(datasetID, lens string) string {
+	if lens == LensStyle {
+		return datasetID + ":" + LensStyle
+	}
+	return datasetID
+}
+
+func lensJobID(datasetID, lens string) string {
+	if lens == LensStyle {
+		return "atlas:" + datasetID + ":" + LensStyle
+	}
+	return "atlas:" + datasetID
+}
 
 type activeRun struct {
-	dataset, id, job, phase string
-	options                 Record
-	force                   bool
-	started                 float64
-	done, total             *int
-	cancel                  context.CancelFunc
-	finished                chan struct{}
+	dataset, lens, id, job, phase string
+	options                       Record
+	force                         bool
+	started                       float64
+	done, total                   *int
+	cancel                        context.CancelFunc
+	finished                      chan struct{}
 }
 type loadedRun struct{ meta, payload Record }
 type Service struct {
@@ -124,7 +164,11 @@ func (s *Service) Availability() Record {
 	} else if !regularFile(s.deps.Settings.Dedup.AtlasScript) {
 		reason = "worker_missing"
 	}
-	return Record{"available": reason == "", "reason": reason}
+	res := Record{"available": reason == "", "reason": reason}
+	if s.deps.KaloscopeInstalled != nil {
+		res["kaloscope_installed"] = s.deps.KaloscopeInstalled()
+	}
+	return res
 }
 func regularFile(path string) bool { st, e := os.Stat(path); return e == nil && st.Mode().IsRegular() }
 func (s *Service) require(ctx context.Context, id string) (Record, error) {
@@ -141,17 +185,22 @@ func (s *Service) require(ctx context.Context, id string) (Record, error) {
 	return r, nil
 }
 
-// CancelForDeletion cancels any in-flight Atlas run for a dataset being deleted
-// and cleans up its on-disk artifacts without requiring lifecycle_state='active'.
+// CancelForDeletion cancels any in-flight Atlas runs (across all lenses) for a
+// dataset being deleted and cleans up its on-disk artifacts without requiring
+// lifecycle_state='active'.
 func (s *Service) CancelForDeletion(ctx context.Context, id string) error {
+	keys := []string{lensKey(id, LensContent), lensKey(id, LensStyle)}
+	var actives []*activeRun
 	s.mu.Lock()
-	active := s.active[id]
-	if active != nil {
-		active.cancel()
+	for _, key := range keys {
+		if active := s.active[key]; active != nil {
+			active.cancel()
+			actives = append(actives, active)
+		}
+		delete(s.failures, key)
 	}
-	delete(s.failures, id)
 	s.mu.Unlock()
-	if active != nil {
+	for _, active := range actives {
 		select {
 		case <-active.finished:
 		case <-ctx.Done():
@@ -181,9 +230,12 @@ func (s *Service) members(ctx context.Context, id string) ([]Record, error) {
 	return s.deps.Datasets.StageInput(ctx, id, "export")
 }
 func (s *Service) runDir(id, run string) string { return filepath.Join(s.root, id, "runs", run) }
-func (s *Service) publish(id, status, run string) {
+func (s *Service) publish(id, lens, status, run string) {
 	if s.deps.Events != nil {
-		_, _ = s.deps.Events.Publish("atlas.updated", Record{"dataset_id": id, "status": status, "run_id": run})
+		if lens == "" {
+			lens = LensContent
+		}
+		_, _ = s.deps.Events.Publish("atlas.updated", Record{"dataset_id": id, "lens": lens, "status": status, "run_id": run})
 	}
 }
 func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
@@ -195,14 +247,18 @@ func clone(v Record) Record {
 	return out
 }
 func (s *Service) State(id string) Record {
+	return s.StateForLens(id, LensContent)
+}
+func (s *Service) StateForLens(id, lens string) Record {
+	key := lensKey(id, lens)
 	s.mu.Lock()
-	r := s.active[id]
+	r := s.active[key]
 	var progress, run, err any
 	if r != nil {
 		progress = Record{"phase": r.phase, "label": label(r.phase), "done": r.done, "total": r.total}
 		run = r.id
 	}
-	if v := s.failures[id]; v != nil {
+	if v := s.failures[key]; v != nil {
 		err = clone(v)
 	}
 	s.mu.Unlock()
