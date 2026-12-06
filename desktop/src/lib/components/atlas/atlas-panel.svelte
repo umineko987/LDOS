@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
+  import InfoIcon from "@lucide/svelte/icons/info";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import ShieldAlertIcon from "@lucide/svelte/icons/shield-alert";
 
@@ -14,19 +15,26 @@
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import type { AtlasLens, AtlasModel } from "#lib/domain/atlas-model.ts";
   import type { KeepPlan } from "#lib/domain/atlas-ops.ts";
-  import type { DatasetCoverageReport, FormClusterStatus, SubjectBucketKey } from "#lib/domain/coverage.ts";
+  import type {
+    BackfillQuerySuggestion,
+    DatasetCoverageReport,
+    FormClusterStatus,
+    SubjectBucketKey,
+  } from "#lib/domain/coverage.ts";
+  import type { TrainingBrief } from "#lib/domain/training-brief.ts";
   import { CLUSTER_PALETTE, clusterColorIndex, rgbCss } from "#lib/gfx/atlas/scene.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 地图右侧面板：
   // 1) 总览与簇：摘要、选择与跨透镜最远点采样、过占比提示、离群图、簇列表；
-  // 2) 覆盖与审计：角色形态矩阵 + 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
+  // 2) 覆盖与审计：角色形态矩阵（多形态支持内联子触发词）+ 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
 
   interface Props {
     model: AtlasModel;
     liveTotal: number;
     method: string | null;
     datasetKind?: DatasetKind;
+    brief?: TrainingBrief | null;
     lens?: AtlasLens;
     carriedSelection?: boolean;
     selection: { readonly live: readonly number[]; readonly removed: readonly number[] };
@@ -54,6 +62,7 @@
     onshowremoved: (show: boolean) => void;
     onrunsameface?: (force: boolean) => void;
     onbackfill?: (query: string, site: "danbooru" | "pixiv") => void;
+    onsaveformtrigger?: (formKey: string, trigger: string) => Promise<void>;
   }
 
   let {
@@ -61,6 +70,7 @@
     liveTotal,
     method,
     datasetKind = "character",
+    brief = null,
     lens = "content",
     carriedSelection = false,
     selection,
@@ -88,12 +98,75 @@
     onshowremoved,
     onrunsameface,
     onbackfill,
+    onsaveformtrigger,
   }: Props = $props();
 
   const MAX_OUTLIERS = 24;
   type PanelTab = "overview" | "audit";
   let tab = $state<PanelTab>("overview");
   let ccipReady = $state(false);
+  let formTriggerDrafts = $state<Readonly<Record<string, string>>>({});
+  let savingFormKey = $state<string | null>(null);
+
+  const isMultiFormCharacter = $derived(datasetKind === "character" && brief?.characterMode === "multi_form");
+
+  function formTriggerValue(formKey: string, current: string | null): string {
+    return Object.hasOwn(formTriggerDrafts, formKey) ? formTriggerDrafts[formKey]! : (current ?? "");
+  }
+
+  function setFormTriggerDraft(formKey: string, value: string) {
+    formTriggerDrafts = { ...formTriggerDrafts, [formKey]: value };
+  }
+
+  async function submitFormTrigger(formKey: string, current: string | null) {
+    if (!onsaveformtrigger || savingFormKey !== null) return;
+    const next = formTriggerValue(formKey, current).trim();
+    if (next === (current ?? "").trim()) return;
+    savingFormKey = formKey;
+    try {
+      await onsaveformtrigger(formKey, next);
+      const rest = { ...formTriggerDrafts };
+      delete rest[formKey];
+      formTriggerDrafts = rest;
+    } finally {
+      savingFormKey = null;
+    }
+  }
+
+  function localizedBackfillReason(item: BackfillQuerySuggestion): string {
+    switch (item.reasonCode) {
+      case "low_full_body_and_simple_bg":
+        return m.atlas_gap_low_full_body_and_simple_bg();
+      case "low_full_body":
+        return m.atlas_gap_low_full_body();
+      case "low_close_up":
+        return m.atlas_gap_low_close_up();
+      case "missing_side_back_views":
+        return m.atlas_gap_missing_side_back_views();
+      case "missing_dynamic_angles":
+        return m.atlas_gap_missing_dynamic_angles();
+      case "simple_background_bias":
+        return m.atlas_gap_simple_background_bias();
+      case "single_artist_dominance":
+        return m.atlas_gap_single_artist_dominance({ author: item.reasonParams.author ?? "" });
+      case "tail_outfit":
+        return m.atlas_gap_tail_outfit({
+          label: item.reasonParams.label ?? "",
+          count: item.reasonParams.count ?? 0,
+          maxImages: item.reasonParams.maxImages ?? 6,
+        });
+      case "dominant_outfit":
+        return m.atlas_gap_dominant_outfit({ label: item.reasonParams.label ?? "" });
+      case "subject_monoculture":
+        return m.atlas_gap_subject_monoculture();
+      case "missing_scenery":
+        return m.atlas_gap_missing_scenery();
+      case "same_face_contamination":
+        return m.atlas_gap_same_face_contamination();
+      default:
+        return item.reason;
+    }
+  }
 
   const tabOptions = $derived<{ value: PanelTab; label: string }[]>([
     { value: "overview", label: m.atlas_tab_overview() },
@@ -158,8 +231,8 @@
 
   const radarPolygon = $derived.by(() => {
     if (!radarScores) return "";
-    const cx = 60;
-    const cy = 60;
+    const cx = 82;
+    const cy = 62;
     const maxR = 42;
     const pts: [number, number][] = [
       [cx, cy - radarScores.viewpointScore * maxR],
@@ -356,6 +429,16 @@
   {:else}
     <!-- 覆盖与审计页签 -->
     <div class="flex flex-col gap-4" data-testid="atlas-audit-tab">
+      {#if coverage?.naturalLanguageMode}
+        <div
+          class="flex items-start gap-2 rounded-md border border-info/35 bg-info-12/30 p-2.5 text-2xs leading-4 text-fg2"
+          data-testid="atlas-nl-mode-note"
+        >
+          <InfoIcon class="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden="true" />
+          <p>{m.atlas_nl_mode_note()}</p>
+        </div>
+      {/if}
+
       {#if datasetKind === "style"}
         <!-- Style 数据集：Reverse-CCIP 同脸 / OC 污染审计 -->
         <section class="flex flex-col gap-2.5 rounded-lg border border-line bg-bg2/55 p-3" data-testid="atlas-same-face-card">
@@ -474,7 +557,7 @@
         {/if}
 
         <!-- 主体多样性摘要 -->
-        {#if coverage}
+        {#if coverage && !coverage.naturalLanguageMode}
           <section class="flex flex-col gap-2" data-testid="atlas-style-diversity">
             <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_style_diversity_title()}</h3>
             <div class="flex flex-col gap-1.5">
@@ -498,96 +581,142 @@
       {:else}
         <!-- Character / Concept 数据集：形态/服装矩阵 -->
         {#if coverage}
-          <section class="flex flex-col gap-2" data-testid="atlas-form-matrix">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_forms_title()}</h3>
-              {#if coverage.forms.clusters.length > 0}
-                <span class="font-mono text-2xs text-fg3 tabular-nums">
-                  {m.atlas_forms_effective({ count: coverage.forms.effectiveFormCount.toFixed(1) })}
-                </span>
-              {/if}
-            </div>
-
-            {#if coverage.forms.clusters.length === 0}
-              <p class="text-2xs text-fg3">{m.atlas_forms_empty()}</p>
-            {:else}
-              <div class="flex flex-col gap-1.5">
-                {#each coverage.forms.clusters as form (form.clusterId)}
-                  <button
-                    type="button"
-                    class="flex flex-col gap-1 rounded-md border border-line bg-bg2/45 p-2 text-left transition-colors hover:border-line2 hover:bg-bg2"
-                    onclick={() => selectAssetsAndOverview(form.assetIds)}
-                    data-testid="atlas-form-cluster"
-                  >
-                    <div class="flex items-center justify-between gap-1.5 text-xs">
-                      <span class="truncate font-medium text-fg">{form.label}</span>
-                      <span class="shrink-0 rounded-sm border px-1 py-0 text-[10px] leading-4 {FORM_STATUS_TONE[form.status]}">
-                        {FORM_STATUS_LABELS[form.status]()}
-                      </span>
-                    </div>
-                    <div class="flex items-center gap-2 text-2xs text-fg3 tabular-nums">
-                      <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-bg0">
-                        <div
-                          class="h-full rounded-full {form.status === 'balanced' ? 'bg-ok/65' : 'bg-warn/70'}"
-                          style:width={`${Math.max(4, Math.round(form.share * 100))}%`}
-                        ></div>
-                      </div>
-                      <span class="font-mono">{form.count} ({percent(form.share)}%)</span>
-                    </div>
-                  </button>
-                {/each}
+          {#if !coverage.naturalLanguageMode}
+            <section class="flex flex-col gap-2" data-testid="atlas-form-matrix">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_forms_title()}</h3>
+                {#if coverage.forms.clusters.length > 0}
+                  <span class="font-mono text-2xs text-fg3 tabular-nums">
+                    {m.atlas_forms_effective({ count: coverage.forms.effectiveFormCount.toFixed(1) })}
+                  </span>
+                {/if}
               </div>
-            {/if}
-          </section>
+
+              {#if coverage.forms.clusters.length === 0}
+                <p class="text-2xs text-fg3">{m.atlas_forms_empty()}</p>
+              {:else}
+                <div class="flex flex-col gap-1.5">
+                  {#each coverage.forms.clusters as form (form.clusterId)}
+                    {@const formKey = String(form.clusterId)}
+                    {@const draftTrigger = formTriggerValue(formKey, form.formTrigger)}
+                    {@const dirtyTrigger = draftTrigger.trim() !== (form.formTrigger ?? "").trim()}
+                    <div
+                      class="flex flex-col gap-1.5 rounded-md border border-line bg-bg2/45 p-2 transition-colors hover:border-line2"
+                      data-testid="atlas-form-cluster"
+                    >
+                      <button
+                        type="button"
+                        class="flex flex-col gap-1 text-left"
+                        onclick={() => selectAssetsAndOverview(form.assetIds)}
+                      >
+                        <div class="flex items-center justify-between gap-1.5 text-xs">
+                          <span class="truncate font-medium text-fg">{form.label}</span>
+                          <span class="shrink-0 rounded-sm border px-1 py-0 text-[10px] leading-4 {FORM_STATUS_TONE[form.status]}">
+                            {FORM_STATUS_LABELS[form.status]()}
+                          </span>
+                        </div>
+                        <div class="flex items-center gap-2 text-2xs text-fg3 tabular-nums">
+                          <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-bg0">
+                            <div
+                              class="h-full rounded-full {form.status === 'balanced' ? 'bg-ok/65' : 'bg-warn/70'}"
+                              style:width={`${Math.max(4, Math.round(form.share * 100))}%`}
+                            ></div>
+                          </div>
+                          <span class="font-mono">{form.count} ({percent(form.share)}%)</span>
+                        </div>
+                      </button>
+
+                      {#if isMultiFormCharacter && onsaveformtrigger}
+                        <form
+                          class="flex items-center gap-1.5 border-t border-line/70 pt-1.5"
+                          onsubmit={(event) => {
+                            event.preventDefault();
+                            void submitFormTrigger(formKey, form.formTrigger);
+                          }}
+                        >
+                          <Input
+                            value={draftTrigger}
+                            oninput={(event) =>
+                              setFormTriggerDraft(formKey, (event.currentTarget as HTMLInputElement).value)}
+                            class="h-6 min-w-0 flex-1 font-mono text-2xs"
+                            placeholder={m.atlas_form_trigger_placeholder()}
+                            aria-label={m.atlas_form_trigger_label({ form: form.label })}
+                            disabled={savingFormKey === formKey}
+                            data-testid="atlas-form-trigger-input"
+                          />
+                          <Button
+                            type="submit"
+                            size="xs"
+                            variant="outline"
+                            class="h-6 px-2 text-2xs"
+                            disabled={!dirtyTrigger || savingFormKey !== null}
+                            data-testid="atlas-form-trigger-save"
+                          >
+                            {m.atlas_form_trigger_save()}
+                          </Button>
+                        </form>
+                      {:else if form.formTrigger}
+                        <span class="self-start rounded-sm border border-gold/40 bg-gold-12/30 px-1.5 py-0 font-mono text-[10px] leading-4 text-tag-character">
+                          {form.formTrigger}
+                        </span>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+          {/if}
 
           <!-- 四维覆盖雷达（视角 / 景别 / 背景 / 画师分散度） -->
           <section class="flex flex-col gap-2.5 rounded-lg border border-line bg-bg2/45 p-3" data-testid="atlas-coverage-radar">
             <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_radar_title()}</h3>
 
-            {#if radarPolygon}
+            {#if !coverage.naturalLanguageMode && radarPolygon}
               <div class="flex items-center justify-center">
-                <svg viewBox="0 0 120 120" class="size-[116px]" aria-hidden="true">
-                  <polygon points="60,18 102,60 60,102 18,60" fill="none" stroke="var(--line2)" stroke-width="1" />
-                  <polygon points="60,39 81,60 60,81 39,60" fill="none" stroke="var(--line)" stroke-width="1" />
-                  <line x1="60" y1="18" x2="60" y2="102" stroke="var(--line)" stroke-width="1" />
-                  <line x1="18" y1="60" x2="102" y2="60" stroke="var(--line)" stroke-width="1" />
+                <svg viewBox="0 0 164 124" class="h-[118px] w-[158px]" aria-hidden="true">
+                  <polygon points="82,20 124,62 82,104 40,62" fill="none" stroke="var(--line2)" stroke-width="1" />
+                  <polygon points="82,41 103,62 82,83 61,62" fill="none" stroke="var(--line)" stroke-width="1" />
+                  <line x1="82" y1="20" x2="82" y2="104" stroke="var(--line)" stroke-width="1" />
+                  <line x1="40" y1="62" x2="124" y2="62" stroke="var(--line)" stroke-width="1" />
                   <polygon points={radarPolygon} fill="var(--info-12)" stroke="var(--info)" stroke-width="1.5" />
-                  <text x="60" y="11" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_viewpoint()}</text>
-                  <text x="112" y="63" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_framing()}</text>
-                  <text x="60" y="116" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_background()}</text>
-                  <text x="8" y="63" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_authors().slice(0, 2)}</text>
+                  <text x="82" y="12" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_viewpoint()}</text>
+                  <text x="129" y="65" text-anchor="start" fill="var(--fg3)" font-size="8">{m.atlas_radar_framing()}</text>
+                  <text x="82" y="118" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_background()}</text>
+                  <text x="35" y="65" text-anchor="end" fill="var(--fg3)" font-size="8">{m.atlas_radar_authors_short()}</text>
                 </svg>
               </div>
             {/if}
 
             <div class="flex flex-col gap-2 text-2xs">
-              <div class="flex flex-col gap-0.5">
-                <span class="font-medium text-fg2">{m.atlas_radar_viewpoint()}</span>
-                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
-                  <span>{m.atlas_radar_front()} {percent(coverage.radar.viewpoint.find((b) => b.key === "front")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_profile()} {percent(coverage.radar.viewpoint.find((b) => b.key === "profile")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_behind()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_behind")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_angles()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_above_below")?.share ?? 0)}%</span>
+              {#if !coverage.naturalLanguageMode}
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-medium text-fg2">{m.atlas_radar_viewpoint()}</span>
+                  <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                    <span>{m.atlas_radar_front()} {percent(coverage.radar.viewpoint.find((b) => b.key === "front")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_profile()} {percent(coverage.radar.viewpoint.find((b) => b.key === "profile")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_behind()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_behind")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_angles()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_above_below")?.share ?? 0)}%</span>
+                  </div>
                 </div>
-              </div>
 
-              <div class="flex flex-col gap-0.5">
-                <span class="font-medium text-fg2">{m.atlas_radar_framing()}</span>
-                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
-                  <span>{m.atlas_radar_close_up()} {percent(coverage.radar.framing.find((b) => b.key === "close_up")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_upper()} {percent(coverage.radar.framing.find((b) => b.key === "upper_body")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_cowboy()} {percent(coverage.radar.framing.find((b) => b.key === "cowboy_shot")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_full()} {percent(coverage.radar.framing.find((b) => b.key === "full_body")?.share ?? 0)}%</span>
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-medium text-fg2">{m.atlas_radar_framing()}</span>
+                  <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                    <span>{m.atlas_radar_close_up()} {percent(coverage.radar.framing.find((b) => b.key === "close_up")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_upper()} {percent(coverage.radar.framing.find((b) => b.key === "upper_body")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_cowboy()} {percent(coverage.radar.framing.find((b) => b.key === "cowboy_shot")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_full()} {percent(coverage.radar.framing.find((b) => b.key === "full_body")?.share ?? 0)}%</span>
+                  </div>
                 </div>
-              </div>
 
-              <div class="flex flex-col gap-0.5">
-                <span class="font-medium text-fg2">{m.atlas_radar_background()}</span>
-                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
-                  <span>{m.atlas_radar_bg_simple()} {percent(coverage.radar.background.find((b) => b.key === "simple")?.share ?? 0)}%</span>
-                  <span>{m.atlas_radar_bg_complex()} {percent(coverage.radar.background.find((b) => b.key === "complex")?.share ?? 0)}%</span>
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-medium text-fg2">{m.atlas_radar_background()}</span>
+                  <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                    <span>{m.atlas_radar_bg_simple()} {percent(coverage.radar.background.find((b) => b.key === "simple")?.share ?? 0)}%</span>
+                    <span>{m.atlas_radar_bg_complex()} {percent(coverage.radar.background.find((b) => b.key === "complex")?.share ?? 0)}%</span>
+                  </div>
                 </div>
-              </div>
+              {/if}
 
               <div class="flex flex-col gap-0.5">
                 <span class="font-medium text-fg2">{m.atlas_radar_authors()}</span>
@@ -612,7 +741,9 @@
         <section class="flex flex-col gap-2" data-testid="atlas-backfill-section">
           <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_backfill_title()}</h3>
           {#if coverage.backfillQueries.length === 0}
-            <p class="text-2xs text-fg3">{m.atlas_backfill_none()}</p>
+            <p class="text-2xs text-fg3">
+              {coverage.naturalLanguageMode ? m.atlas_backfill_nl_note() : m.atlas_backfill_none()}
+            </p>
           {:else}
             <div class="flex flex-col gap-2">
               {#each coverage.backfillQueries as item (`${item.gap}:${item.query}`)}
@@ -622,7 +753,7 @@
                     : 'border-line bg-bg2/45'}"
                   data-testid="atlas-backfill-item"
                 >
-                  <p class="leading-4 text-fg">{item.reason}</p>
+                  <p class="leading-4 text-fg">{localizedBackfillReason(item)}</p>
                   <code class="truncate rounded-sm bg-bg0/80 px-1.5 py-0.5 font-mono text-[10px] text-fg2">{item.query}</code>
                   {#if onbackfill}
                     <Button

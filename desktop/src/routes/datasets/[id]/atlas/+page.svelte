@@ -21,6 +21,7 @@
     type AtlasLens,
   } from "#lib/api/queries/atlas.ts";
   import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import { datasetKeys, updateDataset, type DatasetDetail } from "#lib/api/queries/datasets.ts";
   import {
     buildKnowledgeLookupFromResolved,
     datasetProvenanceQuery,
@@ -63,7 +64,7 @@
   import { KEY_ZOOM_STEP } from "#lib/domain/atlas-view.ts";
   import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
   import { analyzeEraDrift, type EraDriftAsset } from "#lib/domain/era-drift.ts";
-  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
+  import { readTrainingBrief, withFormTrigger, withTrainingBrief } from "#lib/domain/training-brief.ts";
   import type { Job } from "#lib/events/bus.ts";
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { buildColorOverlay } from "#lib/gfx/atlas/scene.ts";
@@ -252,9 +253,9 @@
   );
 
   const captionsByAsset = $derived.by(() => {
-    const map = new Map<string, readonly string[]>();
+    const map = new Map<string, { readonly tags: readonly string[]; readonly text: string }>();
     for (const item of captionsQ.data?.list.items ?? []) {
-      map.set(item.asset_id, item.tags ?? []);
+      map.set(item.asset_id, { tags: item.tags ?? [], text: item.text ?? "" });
     }
     return map;
   });
@@ -270,7 +271,7 @@
       out.push({
         assetId,
         publishedAt,
-        tags: captionsByAsset.get(assetId) ?? provenanceByAsset[assetId]?.tags ?? [],
+        tags: captionsByAsset.get(assetId)?.tags ?? provenanceByAsset[assetId]?.tags ?? [],
         vectorRow: model.vectorRow[i]!,
       });
     }
@@ -294,10 +295,12 @@
       if (isRemoved(model, pending, i)) continue;
       const assetId = model.ids[i]!;
       const prov = provenanceByAsset[assetId];
-      const tags = captionsByAsset.get(assetId) ?? prov?.tags ?? [];
+      const cap = captionsByAsset.get(assetId);
+      const tags = cap?.tags ?? prov?.tags ?? [];
       assets.push({
         assetId,
         tags,
+        text: cap?.text,
         clusterId: model.clusters[i]!,
         author: model.authors[i] ?? prov?.author ?? null,
         artists: prov?.artists,
@@ -330,7 +333,7 @@
   const clusterLabel = (cluster: number) =>
     model?.clusterTags.get(cluster)?.join(" · ") ?? m.atlas_cluster_label({ n: cluster + 1 });
   const thumbnailUrl = (index: number) => api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? ""));
-  const thumbnailByAssetId = (assetId: string) => api.resourceUrl(atlasThumbnailPath(assetId, 128));
+  const thumbnailByAssetId = (assetId: string) => api.resourceUrl(atlasThumbnailPath(assetId, 256));
 
   const refresh = (datasetId = id, targetLens?: AtlasLens) => invalidateAtlas(client, datasetId, targetLens);
 
@@ -469,6 +472,23 @@
     const entityKind = datasetKind === "style" ? "artist" : "character";
     const params = new URLSearchParams({ q: queryText, kind: entityKind, site });
     void goto(`#/datasets/${encodeURIComponent(id)}/collect/online?${params.toString()}`);
+  }
+
+  async function saveFormTrigger(formKey: string, trigger: string) {
+    try {
+      const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
+      const baseConfig = latestDetail?.config ?? dataset.detail?.config;
+      const nextBrief = withFormTrigger(readTrainingBrief(baseConfig), formKey, trigger);
+      const updated = await updateDataset(api, id, { config: withTrainingBrief(baseConfig, nextBrief) });
+      client.setQueryData(datasetKeys.detail(id), updated);
+      void client.invalidateQueries({ queryKey: datasetKeys.list() });
+      const clean = trigger.trim();
+      toast.success(
+        clean ? m.atlas_form_trigger_saved({ trigger: clean }) : m.atlas_form_trigger_cleared(),
+      );
+    } catch (error) {
+      toast.error(m.atlas_form_trigger_failed({ reason: apiErrorMessage(error) }));
+    }
   }
 
   function undoDecision(datasetId: string, ids: readonly string[], restoring: boolean) {
@@ -687,6 +707,7 @@
         {liveTotal}
         method={atlas?.run?.method ?? null}
         {datasetKind}
+        {brief}
         {lens}
         {carriedSelection}
         {selection}
@@ -714,6 +735,7 @@
         onshowremoved={(show) => (showRemoved = show)}
         onrunsameface={(force) => void runSameFaceAudit(force)}
         onbackfill={openBackfill}
+        onsaveformtrigger={saveFormTrigger}
       />
     </div>
   {/if}

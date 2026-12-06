@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useQueryClient } from "@tanstack/svelte-query";
+  import { setContext } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
@@ -23,6 +24,10 @@
     type DatasetKind,
   } from "#lib/api/queries/datasets.ts";
   import {
+    invalidateKnowledgePersonal,
+    upsertKnowledgeOverride,
+  } from "#lib/api/queries/knowledge.ts";
+  import {
     invalidateKnowledgeStudioTags,
     savePersonalTagOverride,
     type KnowledgeResolvedTag,
@@ -40,7 +45,7 @@
     withBlacklist,
     type OpDraft,
   } from "#lib/domain/studio.ts";
-  import { readTrainingBrief, type TrainingBrief } from "#lib/domain/training-brief.ts";
+  import { primaryTargetEntity, readTrainingBrief, type TrainingBrief } from "#lib/domain/training-brief.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import CaptionStudio, { type StudioItem } from "./caption-studio.svelte";
@@ -256,41 +261,34 @@
     studioSearch = quoteSearchTag(tag);
   }
 
-  async function restoreExcludedImages(assetIds: readonly string[], tag: string) {
-    if (!assetIds.length) return;
-    try {
-      for (let start = 0; start < assetIds.length; start += DECISION_BATCH) {
-        const result = await decideMembers(api, datasetId, {
-          stage: "collect",
-          asset_ids: assetIds.slice(start, start + DECISION_BATCH),
-          decision: "clear",
-          reason: "",
-        });
-        applyFunnel(client, result.funnel);
-      }
-      await Promise.all([
-        invalidateCaptions(client, datasetId),
-        client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
-        client.invalidateQueries({ queryKey: datasetKeys.list() }),
-      ]);
-      toast.success(m.studio_hygiene_exclude_undone({ count: assetIds.length, tag }));
-    } catch (error) {
-      toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
-    }
-  }
+  const EXCLUDE_UNDO_PREFIX = "__ldos_tag_exclude__:";
+  let excludeUndoSeq = 0;
+  const excludedUndoMap = new Map<string, { readonly assetIds: readonly string[]; readonly tag: string }>();
 
-  async function excludeAntiPatternImages(tag: string) {
-    const matchedIds = assetIdsCarryingTag(tag);
-    studioSearch = quoteSearchTag(tag);
-    if (saving || !matchedIds.length) return;
-    try {
-      await actions.run(async () => {
-        for (let start = 0; start < matchedIds.length; start += DECISION_BATCH) {
+  const STUDIO_DISTILL_EXTRAS_KEY = Symbol.for("ldos:studio-distill-extras");
+
+  const targetEntityTag = $derived(
+    primaryTargetEntity(
+      effectiveBrief,
+      datasetKind === "style" ? "artist" : datasetKind === "character" ? "character" : undefined,
+    )?.canonicalTag ?? null,
+  );
+  const captionTexts = $derived(items.map((item) => item.text || item.tags.join(", ")));
+
+  async function restoreExcludedImages(
+    assetIds: readonly string[],
+    tag: string,
+    options?: { readonly lockHeld?: boolean },
+  ): Promise<boolean> {
+    if (!assetIds.length) return false;
+    const execute = async (): Promise<boolean> => {
+      try {
+        for (let start = 0; start < assetIds.length; start += DECISION_BATCH) {
           const result = await decideMembers(api, datasetId, {
-            stage: "collect",
-            asset_ids: matchedIds.slice(start, start + DECISION_BATCH),
-            decision: "exclude",
-            reason: `anti_pattern:${normalizeTag(tag)}`,
+            stage: "tag",
+            asset_ids: assetIds.slice(start, start + DECISION_BATCH),
+            decision: "clear",
+            reason: "",
           });
           applyFunnel(client, result.funnel);
         }
@@ -299,15 +297,134 @@
           client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
           client.invalidateQueries({ queryKey: datasetKeys.list() }),
         ]);
+        toast.success(m.studio_hygiene_exclude_undone({ count: assetIds.length, tag }));
+        return true;
+      } catch (error) {
+        toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
+        return false;
+      }
+    };
+    if (options?.lockHeld) return execute();
+    return (await actions.run(execute)) ?? false;
+  }
+
+  async function handleUndoBatch(batchId: string, options?: { lockHeld?: boolean }): Promise<boolean> {
+    if (batchId.startsWith(EXCLUDE_UNDO_PREFIX)) {
+      const entry = excludedUndoMap.get(batchId);
+      if (!entry) return true;
+      excludedUndoMap.delete(batchId);
+      return restoreExcludedImages(entry.assetIds, entry.tag, options);
+    }
+    return feedback.undo(batchId, options);
+  }
+
+  async function excludeAntiPatternImages(tag: string) {
+    const matchedIds = assetIdsCarryingTag(tag);
+    if (saving || !matchedIds.length) return;
+    try {
+      await actions.run(async () => {
+        for (let start = 0; start < matchedIds.length; start += DECISION_BATCH) {
+          const result = await decideMembers(api, datasetId, {
+            stage: "tag",
+            asset_ids: matchedIds.slice(start, start + DECISION_BATCH),
+            decision: "exclude",
+            reason: "antipattern",
+          });
+          applyFunnel(client, result.funnel);
+        }
+        const trimmedSearch = studioSearch.trim();
+        if (trimmedSearch === quoteSearchTag(tag) || trimmedSearch === tag.trim()) {
+          studioSearch = "";
+        }
+        const undoToken = `${EXCLUDE_UNDO_PREFIX}${++excludeUndoSeq}`;
+        excludedUndoMap.set(undoToken, { assetIds: matchedIds, tag });
+        actions.remember({ kind: "caption", batchId: undoToken });
+        await Promise.all([
+          invalidateCaptions(client, datasetId),
+          client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
+          client.invalidateQueries({ queryKey: datasetKeys.list() }),
+        ]);
         toast.success(m.studio_hygiene_exclude_done({ count: matchedIds.length, tag }), {
           action: {
             label: m.captions_undo(),
-            onClick: () => void restoreExcludedImages(matchedIds, tag),
+            onClick: () => {
+              excludedUndoMap.delete(undoToken);
+              void restoreExcludedImages(matchedIds, tag);
+            },
           },
         });
       });
     } catch (error) {
       toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  async function rememberTagPreference(
+    tag: string,
+    preference: "bind_to_trigger" | "keep_for_prompt" | "antipattern" | "clear_antipattern",
+    options: { readonly scope?: "entity" | "global"; readonly currentSlot?: LoraSlot | null } = {},
+  ) {
+    const scope =
+      options.scope === "global" || !targetEntityTag ? "global" : `entity:${targetEntityTag}`;
+    const lora_slot: LoraSlot =
+      preference === "bind_to_trigger"
+        ? datasetKind === "style"
+          ? "style_medium"
+          : "identity_permanent"
+        : preference === "keep_for_prompt"
+          ? options.currentSlot === "expression_pose"
+            ? "expression_pose"
+            : "identity_mutable"
+          : (options.currentSlot ?? "style_medium");
+    const image_action_hint = preference === "antipattern" ? "exclude_image" : "";
+    try {
+      await upsertKnowledgeOverride(api, {
+        scope,
+        tag,
+        lora_slot,
+        image_action_hint,
+      });
+      await Promise.all([
+        invalidateKnowledgePersonal(client),
+        invalidateKnowledgeStudioTags(client),
+      ]);
+      toast.success(m.studio_preference_saved({ tag }));
+    } catch (error) {
+      toast.error(m.studio_override_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  async function rememberTagsPreference(
+    tags: readonly string[],
+    preference: "bind_to_trigger" | "keep_for_prompt",
+  ) {
+    const cleaned = dedupe(tags.map((tag) => tag.trim()).filter(Boolean));
+    if (!cleaned.length) return;
+    const scope = targetEntityTag ? `entity:${targetEntityTag}` : "global";
+    const lora_slot: LoraSlot =
+      preference === "bind_to_trigger"
+        ? datasetKind === "style"
+          ? "style_medium"
+          : "identity_permanent"
+        : "identity_mutable";
+    try {
+      await Promise.all(
+        cleaned.map((tag) =>
+          upsertKnowledgeOverride(api, {
+            scope,
+            tag,
+            lora_slot,
+            image_action_hint: "",
+          }),
+        ),
+      );
+      await Promise.all([
+        invalidateKnowledgePersonal(client),
+        invalidateKnowledgeStudioTags(client),
+      ]);
+      toast.success(m.studio_preference_saved_batch({ count: cleaned.length }));
+    } catch (error) {
+      toast.error(m.studio_override_failed({ reason: apiErrorMessage(error) }));
     }
   }
 
@@ -330,6 +447,17 @@
       toast.error(m.studio_override_failed({ reason: apiErrorMessage(error) }));
     }
   }
+
+  setContext(STUDIO_DISTILL_EXTRAS_KEY, {
+    get captions() {
+      return captionTexts;
+    },
+    get targetEntityTag() {
+      return targetEntityTag;
+    },
+    onrememberPreference: rememberTagPreference,
+    onrememberPreferences: rememberTagsPreference,
+  });
 
   setDistillContext({
     get datasetId() {
@@ -435,7 +563,7 @@
   onpreviewOp={(assetIds, op, versions) => opRequest(assetIds, op, versions, true)}
   onapplyOp={(assetIds, op, versions) => opRequest(assetIds, op, versions, false)}
   onwritten={feedback.written}
-  onundoBatch={feedback.undo}
+  onundoBatch={handleUndoBatch}
   onrefresh={() => void invalidateCaptions(client, datasetId)}
 />
 

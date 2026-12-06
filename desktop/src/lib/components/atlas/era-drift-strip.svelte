@@ -5,6 +5,7 @@
 
   import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import {
     eraWindowFromBuckets,
     filterAssetIdsByEraWindow,
@@ -27,6 +28,7 @@
   let expanded = $state(true);
   let startIdx = $state<number | null>(null);
   let endIdx = $state<number | null>(null);
+  let includeUndated = $state(true);
 
   // 报告桶数量或首尾变化时重置范围选择，避免越界。
   const reportSig = $derived(`${report.granularity}:${report.buckets.map((b) => b.key).join(",")}`);
@@ -59,7 +61,7 @@
   const windowFilter = $derived.by(() => {
     if (!normalizedRange) return null;
     const win = eraWindowFromBuckets(normalizedRange.fromBucket, normalizedRange.toBucket);
-    return filterAssetIdsByEraWindow(assets, win, { includeUndated: false });
+    return filterAssetIdsByEraWindow(assets, win, { includeUndated });
   });
 
   const activeRising = $derived(
@@ -167,6 +169,19 @@
           count: windowFilter.includedAssetIds.length,
         })}
       </span>
+      {#if windowFilter.undatedAssetIds.length > 0}
+        <label
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-ok/35 bg-ok-12/35 px-2 py-0.5 text-2xs text-fg2 tabular-nums"
+          data-testid="atlas-era-include-undated"
+        >
+          <Checkbox
+            checked={includeUndated}
+            disabled={busy}
+            onCheckedChange={(value) => (includeUndated = value === true)}
+          />
+          <span>{m.atlas_era_protect_undated({ count: windowFilter.undatedAssetIds.length })}</span>
+        </label>
+      {/if}
       <Button
         type="button"
         size="xs"
