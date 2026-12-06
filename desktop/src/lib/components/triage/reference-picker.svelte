@@ -26,6 +26,7 @@
     value,
     max,
     recommendations = [],
+    recommendDisabled = false,
     onrecommended,
     onsubmit,
   }: {
@@ -34,6 +35,7 @@
     value: readonly string[];
     max: number;
     recommendations?: readonly AnchorRecommendation[];
+    recommendDisabled?: boolean;
     onrecommended?: (items: readonly AnchorRecommendation[]) => void;
     onsubmit: (ids: string[]) => void;
   } = $props();
@@ -68,6 +70,17 @@
   const items = $derived(members.data?.pages[0]?.items ?? []);
   const more = $derived((members.data?.pages[0]?.total ?? 0) > items.length);
   const recByAsset = $derived(new Map(localRecs.map((item) => [item.asset_id, item] as const)));
+
+  const RECOMMEND_REASON_LABELS: Record<string, () => string> = {
+    core_medoid: m.clean_recommend_reason_core_medoid,
+    cluster_coverage: m.clean_recommend_reason_cluster_coverage,
+    diverse_high_quality: m.clean_recommend_reason_diverse_high_quality,
+  };
+
+  function formatReason(reason: string | null | undefined): string {
+    if (!reason) return "";
+    return RECOMMEND_REASON_LABELS[reason]?.() ?? reason;
+  }
 
   function toggle(assetId: string) {
     if (picked.includes(assetId)) picked = picked.filter((item) => item !== assetId);
@@ -128,7 +141,7 @@
         type="button"
         variant="outline"
         size="xs"
-        disabled={recommending}
+        disabled={recommendDisabled || recommending}
         onclick={() => void autoRecommend()}
         data-testid="clean-references-recommend"
       >
@@ -155,6 +168,7 @@
           <div class="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5">
             {#each localRecs as rec (rec.asset_id)}
               {@const selected = picked.includes(rec.asset_id)}
+              {@const reasonText = formatReason(rec.reason)}
               <button
                 type="button"
                 class={cn(
@@ -162,7 +176,7 @@
                   selected ? "border-(--gold-30) bg-gold-12" : "border-line bg-bg1 hover:border-line2",
                 )}
                 aria-pressed={selected}
-                title={rec.reason}
+                title={reasonText}
                 data-testid="clean-recommended-item"
                 onclick={() => toggle(rec.asset_id)}
               >
@@ -181,9 +195,9 @@
                     <CheckIcon class="size-3" />
                   </span>
                 {/if}
-                {#if rec.reason}
+                {#if reasonText}
                   <span class="absolute inset-x-1 bottom-1 truncate rounded-sm bg-bg0/88 px-1 py-0.5 text-left text-[10px] leading-3 text-fg2">
-                    {rec.reason}
+                    {reasonText}
                   </span>
                 {/if}
               </button>
@@ -211,7 +225,7 @@
               )}
               aria-pressed={selected}
               aria-label={member.name}
-              title={rec ? `${member.name} · ${rec.reason}` : member.name}
+              title={rec ? `${member.name} · ${formatReason(rec.reason)}` : member.name}
               data-testid="clean-reference"
               onclick={() => toggle(member.asset_id)}
             >

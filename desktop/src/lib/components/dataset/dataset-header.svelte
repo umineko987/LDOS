@@ -18,10 +18,13 @@
   import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.ts";
   import type { BasePriorTier } from "#lib/domain/knowledge-types.ts";
   import {
+    bindEntityToTrainingBrief,
     effectivePriorTier,
     primaryTargetEntity,
     storedTrainingBrief,
+    withTrainingBrief,
     type BasePrior,
+    type BindableEntityInput,
   } from "#lib/domain/training-brief.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -46,8 +49,10 @@
   const storedBrief = $derived(storedTrainingBrief(dataset.detail?.config));
   const primaryEntity = $derived(
     storedBrief
-      ? primaryTargetEntity(storedBrief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined) ??
-          primaryTargetEntity(storedBrief)
+      ? primaryTargetEntity(
+          storedBrief,
+          dataset.kind === "style" ? "artist" : dataset.kind === "concept" ? "concept" : "character",
+        ) ?? primaryTargetEntity(storedBrief)
       : null,
   );
   const priorTier = $derived<BasePriorTier>(storedBrief ? effectivePriorTier(storedBrief) : "unlisted");
@@ -95,11 +100,18 @@
     editOpen = true;
   }
 
-  async function save(values: DatasetFormValues) {
+  async function save(values: DatasetFormValues & { readonly boundEntity?: BindableEntityInput | null }) {
+    const nextConfig = values.boundEntity
+      ? withTrainingBrief(
+          dataset.detail?.config,
+          bindEntityToTrainingBrief(storedBrief, values.kind, values.boundEntity),
+        )
+      : undefined;
     const updated = await updateDataset(api, dataset.id, {
       name: values.name,
       kind: values.kind,
       trigger_word: values.triggerWord,
+      ...(nextConfig ? { config: nextConfig } : {}),
     });
     client.setQueryData<DatasetDetail>(datasetKeys.detail(dataset.id), updated);
     void client.invalidateQueries({ queryKey: datasetKeys.list() });
@@ -174,7 +186,7 @@
               </span>
             {/if}
           {:else}
-            <span class="truncate text-fg3">{m.brief_capsule_unset()}</span>
+            <span class="truncate text-fg2">{m.brief_capsule_unset()}</span>
           {/if}
         </button>
       </span>

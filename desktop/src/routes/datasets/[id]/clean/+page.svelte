@@ -67,7 +67,7 @@
   let viewerIndex = $state(0);
 
   async function recommendReferences() {
-    if (recommending) return;
+    if (!modelsReady || running || recommending) return;
     recommending = true;
     try {
       const res = await recommendDatasetAnchors(api, id, { top_k: Math.min(8, MAX_REFERENCES) });
@@ -255,7 +255,7 @@
         <Button
           variant="outline"
           size="xs"
-          disabled={recommending}
+          disabled={!modelsReady || running || recommending}
           onclick={() => void recommendReferences()}
           data-testid="clean-recommend-anchors"
         >
@@ -421,6 +421,7 @@
   value={references}
   max={MAX_REFERENCES}
   recommendations={recommendedAnchors}
+  recommendDisabled={!modelsReady || running}
   onrecommended={(recs) => (recommendedAnchors = recs)}
   onsubmit={(ids) => (references = ids)}
 />

@@ -34,7 +34,7 @@
     withTrainingBrief,
     type BasePrior,
     type CharacterMode,
-    type EraWindow,
+    type ConceptMode,
     type StyleMode,
     type TargetEntity,
     type TargetEntityKind,
@@ -45,7 +45,7 @@
 
   import type { DatasetContext } from "./context.ts";
 
-  // 训练简报编辑器：绑定 0..N 目标角色/画师或标记为 OC，选择底模先验、解耦模式与可选时代窗口；
+  // 训练目标与配方编辑器：绑定 0..N 目标角色/画师/概念或标记为 OC，选择底模先验与解耦模式；
   // 保存时通过 withTrainingBrief(dataset.detail.config, brief) 完整保留 tag_blacklist 等既有配置。
   let {
     open = $bindable(false),
@@ -69,8 +69,8 @@
   let unlistedOc = $state(false);
   let characterMode = $state<CharacterMode>("body_only");
   let styleMode = $state<StyleMode>("absorb_medium");
-  let fromYearText = $state("");
-  let toYearText = $state("");
+  let conceptMode = $state<ConceptMode>("pose_action");
+  let conceptCoreTagsText = $state("");
   let formTriggers = $state.raw<Readonly<Record<string, string>> | undefined>(undefined);
 
   let searchInput = $state("");
@@ -84,7 +84,14 @@
   let saveError = $state<string | null>(null);
 
   const isStyle = $derived(dataset.kind === "style");
+  const isConcept = $derived(dataset.kind === "concept");
   const packInstalled = $derived(knowledgeQ.data?.installed ?? true);
+  const conceptCoreTagsList = $derived(
+    conceptCoreTagsText
+      .split(/[,，\n]/)
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
 
   function reset() {
     const current = readTrainingBrief(dataset.detail?.config);
@@ -93,8 +100,8 @@
     unlistedOc = current.unlistedOc;
     characterMode = current.characterMode;
     styleMode = current.styleMode;
-    fromYearText = current.eraWindow?.fromYear ? String(current.eraWindow.fromYear) : "";
-    toYearText = current.eraWindow?.toYear ? String(current.eraWindow.toYear) : "";
+    conceptMode = current.conceptMode;
+    conceptCoreTagsText = current.conceptCoreTags.join(", ");
     formTriggers = current.formTriggers;
     searchInput = "";
     searchKind = dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : "";
@@ -179,6 +186,13 @@
     { value: "era_scoped", label: m.brief_style_mode_era_scoped() },
   ]);
 
+  const conceptModeOptions = $derived<{ value: ConceptMode; label: string }[]>([
+    { value: "pose_action", label: m.brief_concept_mode_pose_action() },
+    { value: "outfit_item", label: m.brief_concept_mode_outfit_item() },
+    { value: "composition", label: m.brief_concept_mode_composition() },
+    { value: "effect_other", label: m.brief_concept_mode_effect_other() },
+  ]);
+
   function entityKey(kind: TargetEntityKind, canonicalTag: string): string {
     return `${kind}:${normalizeTag(canonicalTag)}`;
   }
@@ -217,10 +231,18 @@
     });
   }
 
-  function inferManualKind(): KnowledgeEntityKind {
+  function inferManualKind(): TargetEntityKind {
     if (searchKind === "artist") return "artist";
     if (searchKind === "character") return "character";
-    return isStyle ? "artist" : "character";
+    if (isStyle) return "artist";
+    if (isConcept) return "concept";
+    return "character";
+  }
+
+  function entityKindLabel(kind: TargetEntityKind): string {
+    if (kind === "artist") return m.brief_search_kind_artist();
+    if (kind === "concept") return m.brief_search_kind_concept();
+    return m.brief_search_kind_character();
   }
 
   function addManualTag() {
@@ -260,36 +282,20 @@
     }
   }
 
-  function parseYear(raw: string): number | undefined {
-    const cleaned = raw.trim();
-    if (!cleaned) return undefined;
-    const parsed = Number.parseInt(cleaned, 10);
-    return Number.isInteger(parsed) && parsed >= 1970 && parsed <= 2100 ? parsed : undefined;
-  }
-
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (saving) return;
     saving = true;
     saveError = null;
     try {
-      const fromYear = parseYear(fromYearText);
-      const toYear = parseYear(toYearText);
-      const eraWindow: EraWindow | null =
-        fromYear !== undefined || toYear !== undefined
-          ? {
-              ...(fromYear !== undefined ? { fromYear } : {}),
-              ...(toYear !== undefined ? { toYear } : {}),
-            }
-          : null;
-
       const nextBrief: TrainingBrief = {
         basePrior,
         targetEntities,
-        unlistedOc,
+        unlistedOc: isConcept ? false : unlistedOc,
         characterMode,
         styleMode,
-        eraWindow,
+        conceptMode,
+        conceptCoreTags: conceptCoreTagsList,
         ...(formTriggers ? { formTriggers } : {}),
       };
 
@@ -334,18 +340,20 @@
         </div>
       {/if}
 
-      <!-- OC / 未收录画师一等公民开关 -->
-      <div class="flex flex-col gap-1 rounded-md border border-line bg-bg2/45 px-3 py-2.5">
-        <label class="flex items-center gap-2 text-xs font-medium text-fg">
-          <Checkbox
-            checked={unlistedOc}
-            onCheckedChange={(value) => (unlistedOc = value === true)}
-            data-testid="brief-oc-toggle"
-          />
-          {m.brief_oc_toggle()}
-        </label>
-        <p class="ps-6 text-2xs text-fg3">{m.brief_oc_hint()}</p>
-      </div>
+      {#if !isConcept}
+        <!-- OC / 未收录画师一等公民开关 -->
+        <div class="flex flex-col gap-1 rounded-md border border-line bg-bg2/45 px-3 py-2.5">
+          <label class="flex items-center gap-2 text-xs font-medium text-fg">
+            <Checkbox
+              checked={unlistedOc}
+              onCheckedChange={(value) => (unlistedOc = value === true)}
+              data-testid="brief-oc-toggle"
+            />
+            {m.brief_oc_toggle()}
+          </label>
+          <p class="ps-6 text-2xs text-fg3">{m.brief_oc_hint()}</p>
+        </div>
+      {/if}
 
       <!-- 知识库实体搜索与绑定（支持 0..N，含联网刷新） -->
       <div class="flex flex-col gap-2">
@@ -382,22 +390,24 @@
               <PlusIcon class="size-3.5" data-icon="inline-start" />
               {m.brief_entity_manual_add()}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={refreshingTag !== null}
-              onclick={() => void refreshEntity(inferManualKind(), searchInput)}
-              data-testid="brief-entity-live-refresh"
-            >
-              {#if refreshingTag !== null}
-                <LoaderCircleIcon class="size-3.5 animate-spin" data-icon="inline-start" />
-                {m.brief_entity_refreshing()}
-              {:else}
-                <RefreshCwIcon class="size-3.5" data-icon="inline-start" />
-                {m.brief_entity_refresh()}
-              {/if}
-            </Button>
+            {#if inferManualKind() !== "concept"}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={refreshingTag !== null}
+                onclick={() => void refreshEntity(inferManualKind() as KnowledgeEntityKind, searchInput)}
+                data-testid="brief-entity-live-refresh"
+              >
+                {#if refreshingTag !== null}
+                  <LoaderCircleIcon class="size-3.5 animate-spin" data-icon="inline-start" />
+                  {m.brief_entity_refreshing()}
+                {:else}
+                  <RefreshCwIcon class="size-3.5" data-icon="inline-start" />
+                  {m.brief_entity_refresh()}
+                {/if}
+              </Button>
+            {/if}
           {/if}
         </div>
 
@@ -461,7 +471,7 @@
               {@const isRefreshing = refreshingTag === `${entity.kind}:${entity.canonicalTag}`}
               <div class="flex items-center gap-1.5 rounded-md border border-line2 bg-bg2 px-2 py-1 text-xs">
                 <Badge variant="outline" class="px-1 py-0 text-2xs">
-                  {entity.kind === "artist" ? m.brief_search_kind_artist() : m.brief_search_kind_character()}
+                  {entityKindLabel(entity.kind)}
                 </Badge>
                 <span class="font-mono text-fg">{entity.canonicalTag}</span>
                 <span class="rounded-sm border px-1 py-0 text-2xs {PRIOR_TONE[tier]}">
@@ -470,15 +480,17 @@
                 {#if entity.danbooruCount !== undefined}
                   <span class="font-mono text-2xs text-fg3 tabular-nums">{entity.danbooruCount.toLocaleString()}</span>
                 {/if}
-                <button
-                  type="button"
-                  class="rounded p-0.5 text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
-                  title={m.brief_entity_refresh()}
-                  disabled={refreshingTag !== null}
-                  onclick={() => void refreshEntity(entity.kind, entity.canonicalTag)}
-                >
-                  <RefreshCwIcon class="size-3 {isRefreshing ? 'animate-spin' : ''}" />
-                </button>
+                {#if entity.kind !== "concept"}
+                  <button
+                    type="button"
+                    class="rounded p-0.5 text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
+                    title={m.brief_entity_refresh()}
+                    disabled={refreshingTag !== null}
+                    onclick={() => void refreshEntity(entity.kind as KnowledgeEntityKind, entity.canonicalTag)}
+                  >
+                    <RefreshCwIcon class="size-3 {isRefreshing ? 'animate-spin' : ''}" />
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="rounded p-0.5 text-fg3 transition-colors hover:bg-bg3 hover:text-danger"
@@ -507,7 +519,7 @@
         />
       </div>
 
-      <!-- 角色 / 画风解耦模式 -->
+      <!-- 角色 / 画风 / 概念解耦模式 -->
       {#if isStyle}
         <div class="flex flex-col gap-1.5">
           <span class="text-xs font-medium text-fg2">{m.brief_style_mode_label()}</span>
@@ -529,6 +541,53 @@
               {m.brief_style_mode_era_scoped_hint()}
             {/if}
           </p>
+        </div>
+      {:else if isConcept}
+        <div class="flex flex-col gap-3">
+          <div class="flex flex-col gap-1.5">
+            <span class="text-xs font-medium text-fg2">{m.brief_concept_mode_label()}</span>
+            <Segmented
+              size="sm"
+              label={m.brief_concept_mode_label()}
+              value={conceptMode}
+              options={conceptModeOptions}
+              onchange={(next) => (conceptMode = next)}
+              class="self-start"
+              data-testid="brief-concept-mode"
+            />
+            <p class="text-2xs text-fg3">
+              {#if conceptMode === "pose_action"}
+                {m.brief_concept_mode_pose_action_hint()}
+              {:else if conceptMode === "outfit_item"}
+                {m.brief_concept_mode_outfit_item_hint()}
+              {:else if conceptMode === "composition"}
+                {m.brief_concept_mode_composition_hint()}
+              {:else}
+                {m.brief_concept_mode_effect_other_hint()}
+              {/if}
+            </p>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <label for="brief-concept-core-tags-{uid}" class="text-xs font-medium text-fg2">
+              {m.brief_concept_core_tags_label()}
+            </label>
+            <Input
+              id="brief-concept-core-tags-{uid}"
+              class="h-8 font-mono text-xs"
+              placeholder={m.brief_concept_core_tags_placeholder()}
+              bind:value={conceptCoreTagsText}
+              data-testid="brief-concept-core-tags"
+            />
+            <p class="text-2xs text-fg3">{m.brief_concept_core_tags_hint()}</p>
+            {#if conceptCoreTagsList.length > 0}
+              <div class="flex flex-wrap gap-1 pt-0.5" data-testid="brief-concept-core-chips">
+                {#each conceptCoreTagsList as tag (tag)}
+                  <Badge variant="secondary" class="font-mono text-2xs">{tag}</Badge>
+                {/each}
+              </div>
+            {/if}
+          </div>
         </div>
       {:else}
         <div class="flex flex-col gap-1.5">
@@ -553,45 +612,6 @@
           </p>
         </div>
       {/if}
-
-      <!-- 可选时代年份窗口 -->
-      <div class="flex flex-col gap-1.5">
-        <span class="text-xs font-medium text-fg2">{m.brief_era_window_label()}</span>
-        <div class="flex items-center gap-2">
-          <Input
-            type="number"
-            min={1970}
-            max={2100}
-            class="h-7 w-36 font-mono text-xs tabular-nums"
-            placeholder={m.brief_era_from_placeholder()}
-            bind:value={fromYearText}
-            data-testid="brief-era-from"
-          />
-          <span class="text-xs text-fg3">—</span>
-          <Input
-            type="number"
-            min={1970}
-            max={2100}
-            class="h-7 w-36 font-mono text-xs tabular-nums"
-            placeholder={m.brief_era_to_placeholder()}
-            bind:value={toYearText}
-            data-testid="brief-era-to"
-          />
-          {#if fromYearText || toYearText}
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onclick={() => {
-                fromYearText = "";
-                toYearText = "";
-              }}
-            >
-              {m.brief_era_clear()}
-            </Button>
-          {/if}
-        </div>
-      </div>
 
       {#if saveError}
         <p class="text-xs text-danger" role="alert">{saveError}</p>

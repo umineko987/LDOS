@@ -32,7 +32,13 @@
     type CollectSiteStatus,
   } from "#lib/api/queries/collect.ts";
   import { createDanbooruRequestScope } from "#lib/api/queries/danbooru.ts";
-  import { datasetKeys, invalidateForDatasetEvent } from "#lib/api/queries/datasets.ts";
+  import {
+    datasetDetailQuery,
+    datasetKeys,
+    invalidateForDatasetEvent,
+    updateDataset,
+    type DatasetDetail,
+  } from "#lib/api/queries/datasets.ts";
   import { accounts, accountsQuery, networkKeys } from "#lib/api/queries/network.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import { Badge } from "#lib/components/ui/badge/index.ts";
@@ -41,6 +47,11 @@
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
   import type { BasePriorTier } from "#lib/domain/knowledge-types.ts";
+  import {
+    bindEntityToTrainingBrief,
+    storedTrainingBrief,
+    withTrainingBrief,
+  } from "#lib/domain/training-brief.ts";
   import {
     clickCollectItem,
     compileSubmitSources,
@@ -140,10 +151,11 @@
   let submitting = $state(false);
   let pendingAuthSite = $state<string | null>(null);
 
-  const entityKindOptions = $derived<{ value: "auto" | "character" | "artist"; label: string }[]>([
+  const entityKindOptions = $derived<{ value: CollectEntityKind; label: string }[]>([
     { value: "auto", label: m.collect_entity_kind_auto() },
     { value: "character", label: m.collect_entity_kind_character() },
     { value: "artist", label: m.collect_entity_kind_artist() },
+    { value: "tag", label: m.collect_entity_kind_tag() },
   ]);
 
   const PRIOR_LABELS: Record<BasePriorTier, () => string> = {
@@ -671,10 +683,42 @@
     submitError = null;
 
     const { body, key } = submitTracker.attemptFor({ sources: compiledSubmit });
+    const entityToBind = resolvedEntity;
 
     try {
       const res = await submitCollect(api, datasetId, body, key);
       submitTracker.reset();
+
+      if (entityToBind?.canonical_tag) {
+        void (async () => {
+          try {
+            const detail =
+              client.getQueryData<DatasetDetail>(datasetKeys.detail(datasetId)) ??
+              (await client.fetchQuery(datasetDetailQuery(api, datasetId)));
+            const currentBrief = storedTrainingBrief(detail?.config);
+            if (!currentBrief || currentBrief.targetEntities.length === 0) {
+              const targetKind = datasetKind ?? detail?.kind ?? "character";
+              const nextBrief = bindEntityToTrainingBrief(currentBrief, targetKind, {
+                canonical_tag: entityToBind.canonical_tag,
+                kind: entityToBind.kind,
+                display_name: entityToBind.other_names[0] || entityToBind.canonical_tag,
+                base_prior_tier: entityToBind.base_prior_tier || undefined,
+                copyright: entityToBind.copyright,
+                danbooru_count: entityToBind.danbooru_count,
+                solo_count: entityToBind.solo_count,
+                is_banned: entityToBind.is_banned,
+              });
+              const updated = await updateDataset(api, datasetId, {
+                config: withTrainingBrief(detail?.config, nextBrief),
+              });
+              client.setQueryData<DatasetDetail>(datasetKeys.detail(datasetId), updated);
+              void client.invalidateQueries({ queryKey: datasetKeys.list() });
+            }
+          } catch {
+            // Non-blocking: entity auto-binding must not interrupt collect submission.
+          }
+        })();
+      }
 
       void client.invalidateQueries({ queryKey: datasetKeys.crawls(datasetId) });
       invalidateForDatasetEvent(client, "dataset.updated", {
@@ -868,7 +912,7 @@
             <Segmented
               size="sm"
               label={m.collect_entity_kind_label()}
-              value={entityKind === "tag" ? "auto" : entityKind}
+              value={entityKind}
               options={entityKindOptions}
               onchange={(next) => {
                 entityKind = next;
