@@ -1,0 +1,786 @@
+package knowledge
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"ldos/backend/internal/activity"
+	"ldos/backend/internal/downloads"
+	"ldos/backend/internal/redaction"
+
+	"golang.org/x/sys/unix"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	defaultPackHFRevision = "main"
+	defaultPackHFFilename = "knowledge.sqlite3"
+	maxPackDownloadBytes  = 2 << 30 // 2 GiB safety cap
+)
+
+// packHandle wraps a read-only SQLite pool with reference counting so
+// hot-reloading or removing the pack never closes an active handle under an
+// in-flight query.
+type packHandle struct {
+	db     *sql.DB
+	meta   PackMeta
+	counts PackCounts
+	size   int64
+
+	mu      sync.Mutex
+	refs    int
+	retired bool
+	closed  bool
+}
+
+func (h *packHandle) inc() {
+	h.mu.Lock()
+	h.refs++
+	h.mu.Unlock()
+}
+
+func (h *packHandle) release() {
+	h.mu.Lock()
+	h.refs--
+	shouldClose := h.retired && h.refs == 0 && !h.closed
+	if shouldClose {
+		h.closed = true
+	}
+	h.mu.Unlock()
+	if shouldClose && h.db != nil {
+		_ = h.db.Close()
+	}
+}
+
+func (h *packHandle) retire() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.retired = true
+	shouldClose := h.refs == 0 && !h.closed
+	if shouldClose {
+		h.closed = true
+	}
+	h.mu.Unlock()
+	if shouldClose && h.db != nil {
+		_ = h.db.Close()
+	}
+}
+
+func (s *Service) acquirePack() *packHandle {
+	s.packMu.RLock()
+	h := s.pack
+	if h != nil {
+		h.inc()
+	}
+	s.packMu.RUnlock()
+	return h
+}
+
+func (s *Service) swapPack(next *packHandle) {
+	s.packMu.Lock()
+	old := s.pack
+	s.pack = next
+	s.packMu.Unlock()
+	if old != nil {
+		old.retire()
+	}
+}
+
+func (s *Service) packPath() string {
+	return filepath.Join(s.packDir, PackFileName)
+}
+
+// openAndValidatePack verifies SQLite integrity, schema_version, required
+// tables, and FTS5 readability before opening a read-only pool.
+func openAndValidatePack(ctx context.Context, path string) (*packHandle, error) {
+	if err := rejectSymlinks(path); err != nil {
+		return nil, err
+	}
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil {
+		return nil, statErr
+	}
+	if info.Size() == 0 {
+		return nil, errors.New("knowledge pack file is empty")
+	}
+
+	db, err := sql.Open("sqlite", sqliteDSN(path, true))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(4)
+
+	var ok bool
+	defer func() {
+		if !ok {
+			_ = db.Close()
+		}
+	}()
+
+	var check string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check); err != nil {
+		return nil, fmt.Errorf("SQLite integrity check failed: %w", err)
+	}
+	if check != "ok" {
+		return nil, fmt.Errorf("SQLite integrity check returned %q", check)
+	}
+
+	var meta PackMeta
+	var sourcesRaw, manifestRaw string
+	err = db.QueryRowContext(
+		ctx,
+		`SELECT schema_version, pack_version, built_at, sources_json, sha256_manifest FROM pack_meta LIMIT 1`,
+	).Scan(&meta.SchemaVersion, &meta.PackVersion, &meta.BuiltAt, &sourcesRaw, &manifestRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pack_meta table: %w", err)
+	}
+	if meta.SchemaVersion != PackSchemaVersion {
+		return nil, fmt.Errorf("unsupported knowledge pack schema_version %d (expected %d)", meta.SchemaVersion, PackSchemaVersion)
+	}
+	meta.Sources = safeJSONRaw(sourcesRaw, "[]")
+	meta.SHA256Manifest = safeJSONRaw(manifestRaw, "{}")
+
+	// Verify all required tables, required columns, and FTS5 virtual table are queryable.
+	var counts PackCounts
+	tableTargets := []struct {
+		schemaQuery string
+		countQuery  string
+		dest        *int
+		name        string
+	}{
+		{
+			`SELECT canonical_tag, danbooru_category, lora_slot, category_l1, category_l2, parent_tag, post_count, other_names_json, image_action_hint, deprecated FROM tags LIMIT 0`,
+			`SELECT COUNT(*) FROM tags`,
+			&counts.Tags,
+			"tags",
+		},
+		{
+			`SELECT alias, canonical_tag FROM tag_aliases LIMIT 0`,
+			`SELECT COUNT(*) FROM tag_aliases`,
+			&counts.TagAliases,
+			"tag_aliases",
+		},
+		{
+			`SELECT antecedent, consequent FROM tag_implications LIMIT 0`,
+			`SELECT COUNT(*) FROM tag_implications`,
+			&counts.TagImplications,
+			"tag_implications",
+		},
+		{
+			`SELECT tag_a, tag_b, relation_group FROM tag_near_synonyms LIMIT 0`,
+			`SELECT COUNT(*) FROM tag_near_synonyms`,
+			&counts.TagNearSynonyms,
+			"tag_near_synonyms",
+		},
+		{
+			`SELECT canonical_tag, base_character, copyright, looks_json, outfit_json, core_tags_json, other_names_json, danbooru_count, solo_count, base_prior_tier, pixiv_tags_json, wiki_url FROM characters LIMIT 0`,
+			`SELECT COUNT(*) FROM characters`,
+			&counts.Characters,
+			"characters",
+		},
+		{
+			`SELECT canonical_tag, other_names_json, danbooru_count, e621_count, base_prior_tier, is_banned, pixiv_tags_json, urls_json, wiki_url FROM artists LIMIT 0`,
+			`SELECT COUNT(*) FROM artists`,
+			&counts.Artists,
+			"artists",
+		},
+	}
+	for _, t := range tableTargets {
+		rows, err := db.QueryContext(ctx, t.schemaQuery)
+		if err != nil {
+			return nil, fmt.Errorf("knowledge pack table %s missing required columns: %w", t.name, err)
+		}
+		_ = rows.Close()
+		if err := db.QueryRowContext(ctx, t.countQuery).Scan(t.dest); err != nil {
+			return nil, fmt.Errorf("knowledge pack missing or unreadable table %s: %w", t.name, err)
+		}
+	}
+	ftsRows, err := db.QueryContext(ctx, `SELECT entity_kind, canonical_tag, base_character, copyright, other_names FROM entity_fts LIMIT 0`)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge pack entity_fts missing required columns: %w", err)
+	}
+	_ = ftsRows.Close()
+	var ftsCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM entity_fts").Scan(&ftsCount); err != nil {
+		return nil, fmt.Errorf("knowledge pack entity_fts table unreadable: %w", err)
+	}
+
+	ok = true
+	return &packHandle{
+		db:     db,
+		meta:   meta,
+		counts: counts,
+		size:   info.Size(),
+	}, nil
+}
+
+func safeJSONRaw(raw, fallback string) json.RawMessage {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" && json.Valid([]byte(trimmed)) {
+		return json.RawMessage(trimmed)
+	}
+	return json.RawMessage(fallback)
+}
+
+// loadInitialPack attempts to open an existing knowledge.sqlite3 on startup.
+// Missing packs are completely normal (graceful degradation).
+func (s *Service) loadInitialPack(ctx context.Context) {
+	path := s.packPath()
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	handle, err := openAndValidatePack(ctx, path)
+	if err != nil {
+		s.stateMu.Lock()
+		s.lastError = redaction.Text(err.Error(), 400)
+		s.stateMu.Unlock()
+		return
+	}
+	s.swapPack(handle)
+}
+
+// InstallOrUpdate stages a knowledge pack from a local file, direct URL, or HF
+// dataset repo, validates its SHA-256 and SQLite+FTS5 schema, atomically swaps
+// knowledge.sqlite3 in place, and hot-reloads the read-only DB pool.
+func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (Status, error) {
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	req.URL = strings.TrimSpace(req.URL)
+	req.HFRepo = strings.TrimSpace(req.HFRepo)
+	req.HFRevision = strings.TrimSpace(req.HFRevision)
+	req.HFFilename = strings.TrimSpace(req.HFFilename)
+	req.LocalPath = strings.TrimSpace(req.LocalPath)
+	req.ExpectedSHA256 = strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
+
+	sourcesSet := 0
+	if req.URL != "" {
+		sourcesSet++
+	}
+	if req.HFRepo != "" {
+		sourcesSet++
+	}
+	if req.LocalPath != "" {
+		sourcesSet++
+	}
+	switch req.Mode {
+	case "":
+		if sourcesSet != 1 {
+			return Status{}, validationError("必须指定且仅指定 url、hf_repo 或 local_path 之一")
+		}
+	case "remote":
+		if req.LocalPath != "" || (req.URL == "") == (req.HFRepo == "") {
+			return Status{}, validationError("mode=remote 时必须指定且仅指定 url 或 hf_repo 之一")
+		}
+	case "local_file":
+		if req.LocalPath == "" || req.URL != "" || req.HFRepo != "" {
+			return Status{}, validationError("mode=local_file 时必须仅指定 local_path")
+		}
+	case "seed_minimal", "build", "fetch_hf":
+		if sourcesSet != 0 {
+			return Status{}, validationError("mode=" + req.Mode + " 不能同时指定 url、hf_repo 或 local_path")
+		}
+	default:
+		return Status{}, validationError("mode 必须为 remote、local_file、seed_minimal 或 build")
+	}
+	if req.ExpectedSHA256 != "" {
+		if len(req.ExpectedSHA256) != 64 {
+			return Status{}, validationError("expected_sha256 必须为 64 位十六进制 SHA-256")
+		}
+		if _, err := hex.DecodeString(req.ExpectedSHA256); err != nil {
+			return Status{}, validationError("expected_sha256 必须为有效十六进制字符串")
+		}
+	}
+
+	if !s.installMu.TryLock() {
+		return Status{}, failure(http.StatusConflict, "knowledge_pack_busy", "知识包正在安装或更新中")
+	}
+	defer s.installMu.Unlock()
+
+	s.stateMu.Lock()
+	s.installing = true
+	s.installMessage = "正在准备知识包安装"
+	s.lastError = ""
+	s.stateMu.Unlock()
+
+	jobID := s.startActivityJob("knowledge_pack_install", "安装领域知识包", map[string]string{"target": "knowledge_pack"})
+	finishStatus := activity.StatusSucceeded
+	finishMsg := "知识包安装完成"
+	defer func() {
+		s.stateMu.Lock()
+		s.installing = false
+		s.installMessage = ""
+		s.stateMu.Unlock()
+		s.finishActivityJob(jobID, finishStatus, finishMsg)
+	}()
+
+	failInstall := func(status int, code, msg string, secrets ...string) (Status, error) {
+		safe := redaction.Text(msg, 400, secrets...)
+		finishStatus = activity.StatusFailed
+		finishMsg = safe
+		s.stateMu.Lock()
+		s.lastError = safe
+		s.stateMu.Unlock()
+		return Status{}, failure(status, code, safe)
+	}
+
+	if err := ensurePrivateDir(s.packDir); err != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_path_error", "无法创建知识包目录: "+err.Error())
+	}
+	targetPath := s.packPath()
+	if err := rejectSymlinks(targetPath); err != nil {
+		return failInstall(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
+	}
+
+	stagingName := "." + PackFileName + "." + rand.Text() + ".part"
+	stagingPath := filepath.Join(s.packDir, stagingName)
+	defer os.Remove(stagingPath)
+
+	var secrets []string
+	var computedSHA string
+	var stageErr error
+
+	if req.Mode == "seed_minimal" || req.Mode == "build" || req.Mode == "fetch_hf" {
+		var env downloads.Environment
+		if req.Mode != "seed_minimal" && s.downloads != nil {
+			var err error
+			env, err = s.downloads.Resolve(ctx, "knowledge-pack-"+rand.Text(), downloads.Overrides{})
+			if err != nil {
+				return failInstall(http.StatusServiceUnavailable, "knowledge_pack_download_env_failed", "解析下载环境失败: "+err.Error())
+			}
+			defer func() {
+				_ = s.downloads.Release(context.WithoutCancel(ctx), env)
+			}()
+			if env.Token != nil && *env.Token != "" {
+				secrets = append(secrets, *env.Token)
+			}
+			if env.Proxy != nil && *env.Proxy != "" {
+				secrets = append(secrets, *env.Proxy)
+			}
+		}
+		if req.Mode == "seed_minimal" {
+			s.setInstallProgress(jobID, "正在构建内置基线知识包", 0, 0)
+		} else {
+			s.setInstallProgress(jobID, "正在从上游数据源构建知识包", 0, 0)
+		}
+		computedSHA, stageErr = s.buildPackToStaging(ctx, stagingPath, req.Mode, env, secrets)
+		if stageErr != nil {
+			var apiErr *Error
+			if errors.As(stageErr, &apiErr) {
+				return failInstall(apiErr.Status, apiErr.Code, apiErr.Message, secrets...)
+			}
+			return failInstall(http.StatusBadGateway, "knowledge_pack_build_failed", "构建知识包失败: "+stageErr.Error(), secrets...)
+		}
+	} else if req.LocalPath != "" {
+		s.setInstallProgress(jobID, "正在校验并暂存本地知识包", 0, 0)
+		computedSHA, stageErr = stageLocalPackFile(ctx, req.LocalPath, stagingPath)
+		if stageErr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(stageErr, os.ErrNotExist) {
+				status = http.StatusNotFound
+			}
+			return failInstall(status, "knowledge_pack_import_failed", "导入本地知识包失败: "+stageErr.Error())
+		}
+	} else {
+		var env downloads.Environment
+		if s.downloads != nil {
+			var err error
+			env, err = s.downloads.Resolve(ctx, "knowledge-pack-"+rand.Text(), downloads.Overrides{})
+			if err != nil {
+				return failInstall(http.StatusServiceUnavailable, "knowledge_pack_download_env_failed", "解析下载环境失败: "+err.Error())
+			}
+			defer func() {
+				_ = s.downloads.Release(context.WithoutCancel(ctx), env)
+			}()
+		}
+		if env.Token != nil && *env.Token != "" {
+			secrets = append(secrets, *env.Token)
+		}
+		if env.Proxy != nil && *env.Proxy != "" {
+			secrets = append(secrets, *env.Proxy)
+		}
+
+		downloadURL, sendHFToken, err := resolvePackDownloadURL(req, env)
+		if err != nil {
+			return failInstall(http.StatusUnprocessableEntity, "invalid_pack_url", err.Error(), secrets...)
+		}
+		client, err := s.packHTTPClient(env)
+		if err != nil {
+			return failInstall(http.StatusUnprocessableEntity, "invalid_download_proxy", err.Error(), secrets...)
+		}
+		token := ""
+		if sendHFToken && env.Token != nil {
+			token = *env.Token
+		}
+		s.setInstallProgress(jobID, "正在下载知识包", 0, 0)
+		computedSHA, stageErr = downloadPackToStaging(ctx, client, downloadURL, stagingPath, token, func(done, total int64) {
+			s.setInstallProgress(jobID, "正在下载知识包", int(done), int(total))
+		})
+		if stageErr != nil {
+			return failInstall(http.StatusBadGateway, "knowledge_pack_download_failed", "下载知识包失败: "+stageErr.Error(), secrets...)
+		}
+	}
+
+	if req.ExpectedSHA256 != "" && computedSHA != req.ExpectedSHA256 {
+		return failInstall(http.StatusBadGateway, "knowledge_pack_checksum_mismatch", "知识包 SHA-256 校验不匹配")
+	}
+
+	s.setInstallProgress(jobID, "正在校验知识包 SQLite 与 FTS5 结构", 0, 0)
+	if err := os.Chmod(stagingPath, 0600); err != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_chmod_failed", err.Error())
+	}
+	probeHandle, err := openAndValidatePack(ctx, stagingPath)
+	if err != nil {
+		return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_invalid_schema", "知识包结构校验失败: "+err.Error())
+	}
+	// Close the staging handle before renaming so Linux/SQLite points cleanly to targetPath.
+	probeHandle.retire()
+
+	if err := rejectSymlinks(targetPath); err != nil {
+		return failInstall(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
+	}
+	if err := os.Rename(stagingPath, targetPath); err != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_publish_failed", "发布知识包失败: "+err.Error())
+	}
+	_ = secureSQLiteFiles(targetPath)
+
+	liveHandle, err := openAndValidatePack(ctx, targetPath)
+	if err != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_reload_failed", "热重载知识包失败: "+err.Error())
+	}
+	s.swapPack(liveHandle)
+	return s.Status(ctx), nil
+}
+
+// Remove retires the active read-only pool and removes knowledge.sqlite3 from disk.
+func (s *Service) Remove(ctx context.Context) (Status, error) {
+	if !s.installMu.TryLock() {
+		return Status{}, failure(http.StatusConflict, "knowledge_pack_busy", "知识包正在安装或更新中")
+	}
+	defer s.installMu.Unlock()
+
+	target := s.packPath()
+	if err := rejectSymlinks(target); err != nil {
+		return Status{}, failure(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
+	}
+
+	s.swapPack(nil)
+	for _, candidate := range []string{target, target + "-wal", target + "-shm"} {
+		if err := os.Remove(candidate); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Status{}, failure(http.StatusInternalServerError, "knowledge_pack_remove_failed", "移除知识包失败: "+err.Error())
+		}
+	}
+	s.stateMu.Lock()
+	s.lastError = ""
+	s.stateMu.Unlock()
+	return s.Status(ctx), nil
+}
+
+func resolvePackDownloadURL(req InstallPackRequest, env downloads.Environment) (string, bool, error) {
+	raw := req.URL
+	sendHFToken := false
+	if raw == "" {
+		sendHFToken = true
+		repo := strings.Trim(req.HFRepo, "/")
+		if repo == "" || strings.Contains(repo, "..") || strings.ContainsAny(repo, " \t\r\n?#@") {
+			return "", false, errors.New("hf_repo 格式无效")
+		}
+		rev := req.HFRevision
+		if rev == "" {
+			rev = defaultPackHFRevision
+		}
+		if strings.Contains(rev, "..") || strings.ContainsAny(rev, " /\t\r\n?#@") {
+			return "", false, errors.New("hf_revision 格式无效")
+		}
+		file := req.HFFilename
+		if file == "" {
+			file = defaultPackHFFilename
+		}
+		if strings.Contains(file, "..") || strings.HasPrefix(file, "/") || strings.ContainsAny(file, "\t\r\n?#@") {
+			return "", false, errors.New("hf_filename 格式无效")
+		}
+		endpoint := "https://huggingface.co"
+		if env.HFEndpoint != nil && strings.TrimSpace(*env.HFEndpoint) != "" {
+			endpoint = strings.TrimRight(strings.TrimSpace(*env.HFEndpoint), "/")
+		}
+		raw = endpoint + "/datasets/" + repo + "/resolve/" + url.PathEscape(rev) + "/" + file
+	} else {
+		if strings.HasPrefix(raw, "https://huggingface.co/") {
+			sendHFToken = true
+			if env.HFEndpoint != nil && strings.TrimSpace(*env.HFEndpoint) != "" {
+				raw = strings.TrimRight(strings.TrimSpace(*env.HFEndpoint), "/") + strings.TrimPrefix(raw, "https://huggingface.co")
+			}
+		} else if env.HFEndpoint != nil && strings.TrimSpace(*env.HFEndpoint) != "" {
+			mirrorBase := strings.TrimRight(strings.TrimSpace(*env.HFEndpoint), "/") + "/"
+			if strings.HasPrefix(raw, mirrorBase) {
+				sendHFToken = true
+			}
+		}
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", false, errors.New("知识包下载地址必须为合法 HTTP(S) URL 且不能包含凭据")
+	}
+	return parsed.String(), sendHFToken, nil
+}
+
+func (s *Service) packHTTPClient(env downloads.Environment) (*http.Client, error) {
+	if s.opts.PackHTTPClient != nil {
+		return s.opts.PackHTTPClient(env)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = 120 * time.Second
+	if env.Proxy != nil && strings.TrimSpace(*env.Proxy) != "" {
+		parsed, err := url.Parse(strings.TrimSpace(*env.Proxy))
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.Port() == "" {
+			return nil, errors.New("下载代理地址无效")
+		}
+		transport.Proxy = http.ProxyURL(parsed)
+	}
+	return &http.Client{Transport: transport, Timeout: 30 * time.Minute}, nil
+}
+
+func stageLocalPackFile(ctx context.Context, srcPath, dstPath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	src, err := openRegularNoFollow(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, maxPackDownloadBytes+1))
+	if copyErr == nil && written > maxPackDownloadBytes {
+		copyErr = errors.New("knowledge pack exceeds maximum allowed size")
+	}
+	syncErr := dst.Sync()
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if syncErr != nil {
+		return "", syncErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func downloadPackToStaging(
+	ctx context.Context,
+	client *http.Client,
+	targetURL, dstPath, token string,
+	progress func(done, total int64),
+) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "ldos-knowledge-pack/1.0")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("knowledge pack download HTTP %d", resp.StatusCode)
+	}
+
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	buf := make([]byte, 256<<10)
+	var done int64
+	total := max(int64(0), resp.ContentLength)
+	if progress != nil {
+		progress(done, total)
+	}
+	var readErr error
+	for {
+		if readErr = ctx.Err(); readErr != nil {
+			break
+		}
+		var n int
+		n, readErr = resp.Body.Read(buf)
+		if n > 0 {
+			if done+int64(n) > maxPackDownloadBytes {
+				readErr = errors.New("knowledge pack exceeds maximum allowed size")
+				break
+			}
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				readErr = wErr
+				break
+			}
+			_, _ = h.Write(buf[:n])
+			done += int64(n)
+			if progress != nil {
+				progress(done, total)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				readErr = nil
+			}
+			break
+		}
+	}
+	if readErr == nil {
+		readErr = dst.Sync()
+	}
+	if cErr := dst.Close(); readErr == nil {
+		readErr = cErr
+	}
+	if readErr != nil {
+		return "", readErr
+	}
+	if resp.ContentLength >= 0 && done != resp.ContentLength {
+		return "", io.ErrUnexpectedEOF
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *Service) resolveBuildPython() (string, error) {
+	candidates := []string{}
+	if s.opts.PythonExecutable != nil {
+		if v := strings.TrimSpace(s.opts.PythonExecutable()); v != "" {
+			candidates = append(candidates, v)
+		}
+	}
+	if v := strings.TrimSpace(s.defaultPython); v != "" {
+		candidates = append(candidates, v)
+	}
+	for _, candidate := range candidates {
+		if st, err := os.Stat(candidate); err == nil && st.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	if found, err := exec.LookPath("python3"); err == nil && found != "" {
+		return found, nil
+	}
+	return "", failure(http.StatusServiceUnavailable, "knowledge_pack_python_missing", "找不到可用的 Python 3 解释器以构建知识包")
+}
+
+func (s *Service) buildPackToStaging(
+	ctx context.Context,
+	stagingPath, mode string,
+	env downloads.Environment,
+	secrets []string,
+) (string, error) {
+	scriptPath := strings.TrimSpace(s.buildScript)
+	if scriptPath == "" {
+		return "", failure(http.StatusServiceUnavailable, "knowledge_pack_builder_missing", "未配置知识包构建脚本")
+	}
+	if err := rejectSymlinks(scriptPath); err != nil {
+		return "", failure(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
+	}
+	st, err := os.Lstat(scriptPath)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", failure(http.StatusNotFound, "knowledge_pack_builder_missing", "知识包构建脚本不存在")
+	}
+	pythonExe, err := s.resolveBuildPython()
+	if err != nil {
+		return "", err
+	}
+
+	args := []string{scriptPath, "--output", stagingPath, "--json"}
+	var stdinPayload []byte
+	if mode == "seed_minimal" {
+		args = append(args, "--seed-minimal")
+	} else {
+		args = append(args, "--fetch-hf", "--config-stdin")
+		// Pass proxy URL and HF token strictly over stdin JSON, never in argv or env.
+		cfg := map[string]string{}
+		if env.HFEndpoint != nil && strings.TrimSpace(*env.HFEndpoint) != "" {
+			cfg["hf_endpoint"] = strings.TrimSpace(*env.HFEndpoint)
+		}
+		if env.Proxy != nil && strings.TrimSpace(*env.Proxy) != "" {
+			cfg["proxy_url"] = strings.TrimSpace(*env.Proxy)
+		}
+		if env.Token != nil && strings.TrimSpace(*env.Token) != "" {
+			cfg["hf_token"] = strings.TrimSpace(*env.Token)
+		}
+		var mErr error
+		stdinPayload, mErr = json.Marshal(cfg)
+		if mErr != nil {
+			return "", mErr
+		}
+	}
+
+	cmdEnv := []string{"PYTHONUTF8=1", "PYTHONUNBUFFERED=1"}
+	for _, key := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if val, ok := os.LookupEnv(key); ok {
+			cmdEnv = append(cmdEnv, key+"="+val)
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, pythonExe, args...)
+	cmd.Env = cmdEnv
+	if len(stdinPayload) > 0 {
+		cmd.Stdin = bytes.NewReader(stdinPayload)
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		msg := strings.TrimSpace(string(output))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", failure(http.StatusBadGateway, "knowledge_pack_build_failed", "构建知识包失败: "+redaction.Text(msg, 350, secrets...))
+	}
+
+	if err := rejectSymlinks(stagingPath); err != nil {
+		return "", err
+	}
+	f, err := openRegularNoFollow(stagingPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	written, err := io.Copy(h, io.LimitReader(f, maxPackDownloadBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if written > maxPackDownloadBytes {
+		return "", errors.New("knowledge pack exceeds maximum allowed size")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
