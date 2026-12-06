@@ -1,8 +1,10 @@
 // 训练简报（TrainingBrief）的纯解析/序列化：存在 dataset.config.brief 下，
-// 声明底模先验、目标角色/画师（含 OC/私有画师一等公民开关）、服装与画风解耦模式及时代窗口。
+// 声明底模先验、目标角色/画师/概念（含 OC/私有画师一等公民开关）、服装与画风/概念解耦模式。
 
 import { normalizeTag } from "./captions.ts";
 import { inferBasePriorTier, isBasePriorTier, type BasePriorTier } from "./knowledge-types.ts";
+
+export type { EraWindow } from "./era-drift.ts";
 
 /** 训练简报在 dataset.config 中的键名。 */
 export const TRAINING_BRIEF_KEY = "brief";
@@ -16,7 +18,10 @@ export type CharacterMode = (typeof CHARACTER_MODES)[number];
 export const STYLE_MODES = ["absorb_medium", "keep_medium", "era_scoped"] as const;
 export type StyleMode = (typeof STYLE_MODES)[number];
 
-export const TARGET_ENTITY_KINDS = ["character", "artist"] as const;
+export const CONCEPT_MODES = ["pose_action", "outfit_item", "composition", "effect_other"] as const;
+export type ConceptMode = (typeof CONCEPT_MODES)[number];
+
+export const TARGET_ENTITY_KINDS = ["character", "artist", "concept"] as const;
 export type TargetEntityKind = (typeof TARGET_ENTITY_KINDS)[number];
 
 export interface TargetEntity {
@@ -30,20 +35,14 @@ export interface TargetEntity {
   readonly isBanned?: boolean;
 }
 
-export interface EraWindow {
-  readonly fromYear?: number;
-  readonly toYear?: number;
-  readonly fromTs?: number;
-  readonly toTs?: number;
-}
-
 export interface TrainingBrief {
   readonly basePrior: BasePrior;
   readonly targetEntities: readonly TargetEntity[];
   readonly unlistedOc: boolean;
   readonly characterMode: CharacterMode;
   readonly styleMode: StyleMode;
-  readonly eraWindow: EraWindow | null;
+  readonly conceptMode: ConceptMode;
+  readonly conceptCoreTags: readonly string[];
   readonly formTriggers?: Readonly<Record<string, string>>;
 }
 
@@ -53,12 +52,14 @@ export const DEFAULT_TRAINING_BRIEF: TrainingBrief = {
   unlistedOc: false,
   characterMode: "body_only",
   styleMode: "absorb_medium",
-  eraWindow: null,
+  conceptMode: "pose_action",
+  conceptCoreTags: [],
 };
 
 const BASE_PRIOR_SET: ReadonlySet<string> = new Set(BASE_PRIORS);
 const CHARACTER_MODE_SET: ReadonlySet<string> = new Set(CHARACTER_MODES);
 const STYLE_MODE_SET: ReadonlySet<string> = new Set(STYLE_MODES);
+const CONCEPT_MODE_SET: ReadonlySet<string> = new Set(CONCEPT_MODES);
 const ENTITY_KIND_SET: ReadonlySet<string> = new Set(TARGET_ENTITY_KINDS);
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -67,10 +68,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 
 function nonNegativeInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function cleanString(value: unknown): string | undefined {
@@ -119,27 +116,19 @@ function parseTargetEntities(raw: unknown): TargetEntity[] {
   return entities;
 }
 
-function parseEraWindow(raw: unknown): EraWindow | null {
-  if (!isPlainRecord(raw)) return null;
-  let fromYear = nonNegativeInt(raw.fromYear);
-  let toYear = nonNegativeInt(raw.toYear);
-  if (fromYear !== undefined && toYear !== undefined && fromYear > toYear) {
-    [fromYear, toYear] = [toYear, fromYear];
+function parseConceptCoreTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const item of raw) {
+    const clean = cleanString(item);
+    if (!clean) continue;
+    const key = normalizeTag(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    tags.push(clean);
   }
-  let fromTs = finiteNumber(raw.fromTs);
-  let toTs = finiteNumber(raw.toTs);
-  if (fromTs !== undefined && toTs !== undefined && fromTs > toTs) {
-    [fromTs, toTs] = [toTs, fromTs];
-  }
-  if (fromYear === undefined && toYear === undefined && fromTs === undefined && toTs === undefined) {
-    return null;
-  }
-  return {
-    ...(fromYear !== undefined ? { fromYear } : {}),
-    ...(toYear !== undefined ? { toYear } : {}),
-    ...(fromTs !== undefined ? { fromTs } : {}),
-    ...(toTs !== undefined ? { toTs } : {}),
-  };
+  return tags;
 }
 
 function parseFormTriggers(raw: unknown): Record<string, string> | undefined {
@@ -158,9 +147,9 @@ export function createTrainingBrief(overrides: Partial<TrainingBrief> = {}): Tra
   return parseTrainingBrief({ ...DEFAULT_TRAINING_BRIEF, ...overrides });
 }
 
-/** 将任意反序列化对象解析为合法、不可变的 TrainingBrief；坏字段安全回退到默认值。 */
+/** 将任意反序列化对象解析为合法、不可变的 TrainingBrief；坏字段安全回退到默认值，静默忽略已废弃的 eraWindow。 */
 export function parseTrainingBrief(raw: unknown): TrainingBrief {
-  if (!isPlainRecord(raw)) return { ...DEFAULT_TRAINING_BRIEF, targetEntities: [] };
+  if (!isPlainRecord(raw)) return { ...DEFAULT_TRAINING_BRIEF, targetEntities: [], conceptCoreTags: [] };
 
   const basePrior =
     typeof raw.basePrior === "string" && BASE_PRIOR_SET.has(raw.basePrior)
@@ -174,9 +163,13 @@ export function parseTrainingBrief(raw: unknown): TrainingBrief {
     typeof raw.styleMode === "string" && STYLE_MODE_SET.has(raw.styleMode)
       ? (raw.styleMode as StyleMode)
       : DEFAULT_TRAINING_BRIEF.styleMode;
+  const conceptMode =
+    typeof raw.conceptMode === "string" && CONCEPT_MODE_SET.has(raw.conceptMode)
+      ? (raw.conceptMode as ConceptMode)
+      : DEFAULT_TRAINING_BRIEF.conceptMode;
   const unlistedOc = raw.unlistedOc === true;
   const targetEntities = parseTargetEntities(raw.targetEntities);
-  const eraWindow = parseEraWindow(raw.eraWindow);
+  const conceptCoreTags = parseConceptCoreTags(raw.conceptCoreTags);
   const formTriggers = parseFormTriggers(raw.formTriggers);
 
   return {
@@ -185,7 +178,8 @@ export function parseTrainingBrief(raw: unknown): TrainingBrief {
     unlistedOc,
     characterMode,
     styleMode,
-    eraWindow,
+    conceptMode,
+    conceptCoreTags,
     ...(formTriggers ? { formTriggers } : {}),
   };
 }
@@ -202,7 +196,7 @@ export function readTrainingBrief(config: Readonly<Record<string, unknown>> | nu
   return storedTrainingBrief(config) ?? createTrainingBrief();
 }
 
-/** 将 TrainingBrief 规范化为可落盘的纯 JSON 对象（不含 undefined 键）。 */
+/** 将 TrainingBrief 规范化为可落盘的纯 JSON 对象（不含 undefined 键与已移除的 eraWindow）。 */
 export function serializeTrainingBrief(brief: TrainingBrief): Record<string, unknown> {
   const clean = parseTrainingBrief(brief);
   const serialized: Record<string, unknown> = {
@@ -220,7 +214,8 @@ export function serializeTrainingBrief(brief: TrainingBrief): Record<string, unk
     unlistedOc: clean.unlistedOc,
     characterMode: clean.characterMode,
     styleMode: clean.styleMode,
-    eraWindow: clean.eraWindow ? { ...clean.eraWindow } : null,
+    conceptMode: clean.conceptMode,
+    conceptCoreTags: [...clean.conceptCoreTags],
   };
   if (clean.formTriggers && Object.keys(clean.formTriggers).length > 0) {
     serialized.formTriggers = { ...clean.formTriggers };
@@ -241,7 +236,95 @@ export function withTrainingBrief(
   };
 }
 
-/** 取训练简报里的主目标实体（可按 character / artist 过滤）。 */
+export interface BindableEntityInput {
+  readonly canonical_tag: string;
+  readonly kind?: string;
+  readonly display_name?: string;
+  readonly base_prior_tier?: string;
+  readonly core_tags?: readonly string[];
+  readonly copyright?: string;
+  readonly danbooru_count?: number;
+  readonly solo_count?: number;
+  readonly is_banned?: boolean;
+}
+
+/**
+ * 将知识库检索到的实体（角色 / 画师 / 概念）绑定到 TrainingBrief：
+ * 自动填充对应 kind 的 targetEntities、priorTier，以及 concept 模式下的 conceptCoreTags（若用户尚未自定义），
+ * 不覆盖用户已自定义的底模先验、解耦模式或形态触发词。
+ */
+export function bindEntityToTrainingBrief(
+  brief: TrainingBrief | null | undefined,
+  kind: "character" | "style" | "concept",
+  entity: BindableEntityInput,
+): TrainingBrief {
+  const base = brief ? parseTrainingBrief(brief) : createTrainingBrief();
+  const canonicalTag = cleanString(entity.canonical_tag);
+  if (!canonicalTag) return base;
+
+  const targetKind: TargetEntityKind =
+    kind === "style" ? "artist" : kind === "concept" ? "concept" : "character";
+  const normalizedCanonical = normalizeTag(canonicalTag);
+  const existingSame = base.targetEntities.find(
+    (item) => item.kind === targetKind && normalizeTag(item.canonicalTag) === normalizedCanonical,
+  );
+
+  const priorTier =
+    typeof entity.base_prior_tier === "string" && isBasePriorTier(entity.base_prior_tier)
+      ? entity.base_prior_tier
+      : existingSame?.priorTier;
+  const danbooruCount = nonNegativeInt(entity.danbooru_count) ?? existingSame?.danbooruCount;
+  const soloCount = nonNegativeInt(entity.solo_count) ?? existingSame?.soloCount;
+  const isBanned = typeof entity.is_banned === "boolean" ? entity.is_banned : existingSame?.isBanned;
+
+  const nextEntity: TargetEntity = {
+    kind: targetKind,
+    canonicalTag,
+    displayName: cleanString(entity.display_name) ?? existingSame?.displayName ?? canonicalTag,
+    ...(existingSame?.baseCharacter !== undefined ? { baseCharacter: existingSame.baseCharacter } : {}),
+    ...(priorTier !== undefined ? { priorTier } : {}),
+    ...(danbooruCount !== undefined ? { danbooruCount } : {}),
+    ...(soloCount !== undefined ? { soloCount } : {}),
+    ...(isBanned !== undefined ? { isBanned } : {}),
+  };
+
+  const nextEntities = [
+    nextEntity,
+    ...base.targetEntities.filter((item) => item.kind !== targetKind),
+  ];
+
+  let nextConceptCoreTags: readonly string[] = base.conceptCoreTags;
+  if (kind === "concept" && base.conceptCoreTags.length === 0) {
+    const incomingCore = parseConceptCoreTags(entity.core_tags);
+    nextConceptCoreTags = incomingCore.length > 0 ? incomingCore : [canonicalTag];
+  }
+
+  return parseTrainingBrief({
+    ...base,
+    targetEntities: nextEntities,
+    conceptCoreTags: nextConceptCoreTags,
+  });
+}
+
+/** 设置或清除某个形态簇的独立触发词（trigger 为空白时移除该键）。 */
+export function withFormTrigger(brief: TrainingBrief, formKey: string, trigger: string): TrainingBrief {
+  const clean = parseTrainingBrief(brief);
+  const key = formKey.trim();
+  if (!key) return clean;
+  const nextTrigger = trigger.trim();
+  const nextTriggers: Record<string, string> = { ...(clean.formTriggers ?? {}) };
+  if (nextTrigger) {
+    nextTriggers[key] = nextTrigger;
+  } else {
+    delete nextTriggers[key];
+  }
+  return parseTrainingBrief({
+    ...clean,
+    formTriggers: Object.keys(nextTriggers).length > 0 ? nextTriggers : undefined,
+  });
+}
+
+/** 取训练简报里的主目标实体（可按 character / artist / concept 过滤）。 */
 export function primaryTargetEntity(brief: TrainingBrief, kind?: TargetEntityKind): TargetEntity | null {
   if (!kind) return brief.targetEntities[0] ?? null;
   return brief.targetEntities.find((entity) => entity.kind === kind) ?? null;

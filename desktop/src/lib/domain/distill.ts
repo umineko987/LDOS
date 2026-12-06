@@ -19,6 +19,8 @@ import {
 } from "./knowledge-types.ts";
 import type { TrainingBrief } from "./training-brief.ts";
 
+export type CaptionStyle = "booru_tags" | "natural_language" | "mixed" | "empty";
+
 export type CooccurrenceBand = "core" | "variable" | "mid" | "tail";
 
 export type PruneReason =
@@ -98,6 +100,8 @@ export interface DistillTag {
 export interface DistillSummary {
   readonly kind: DatasetKind;
   readonly total: number;
+  readonly captionStyle: CaptionStyle;
+  readonly naturalLanguageMode: boolean;
   readonly bands: Readonly<Record<CooccurrenceBand, readonly DistillTag[]>>;
   readonly recommended: readonly DistillTag[];
   readonly pendingRecommended: readonly DistillTag[];
@@ -115,6 +119,7 @@ export interface DistillOptions {
   readonly kind: DatasetKind;
   readonly total: number;
   readonly entries: readonly DistillInputTag[];
+  readonly captions?: readonly string[] | null;
   readonly triggerWord?: string;
   readonly blacklist?: readonly string[];
   readonly categoryOf?: CategoryLookup;
@@ -244,6 +249,75 @@ export const SUBTHRESHOLD_REPAIR_SCORE_FLOOR = 0.1;
 export const SUBTHRESHOLD_REPAIR_CLUSTER_PRESENCE = 0.6;
 export const SUBTHRESHOLD_REPAIR_MIN_CLUSTER_SIZE = 3;
 
+const CJK_PROSE_PUNCT_RE = /[。！？]/;
+const CJK_LONG_RUN_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]{12,}/;
+const SENTENCE_BREAK_RE = /[.!?]\s+\S/;
+const MULTIWORD_SENTENCE_END_RE = /(?:^|\s)[a-zA-Z]{2,}\s+[a-zA-Z]{2,}[^,，\n]*[.!?]$/;
+
+function isNaturalLanguageCaption(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  if (CJK_PROSE_PUNCT_RE.test(text)) return true;
+
+  const segments = text
+    .split(/[,，\n]+/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  if (!segments.length) return false;
+  if (segments.some((segment) => CJK_LONG_RUN_RE.test(segment))) return true;
+
+  let totalWords = 0;
+  let maxWords = 0;
+  let shortBooruSegments = 0;
+  for (const segment of segments) {
+    const words = segment.split(/\s+/).filter(Boolean).length;
+    totalWords += words;
+    if (words > maxWords) maxWords = words;
+    if (words <= 4 && !/[.!?。！？]$/.test(segment) && !SENTENCE_BREAK_RE.test(segment)) {
+      shortBooruSegments += 1;
+    }
+  }
+
+  const avgWords = totalWords / segments.length;
+  const shortBooruRatio = shortBooruSegments / segments.length;
+  const hasSentencePunct = SENTENCE_BREAK_RE.test(text) || MULTIWORD_SENTENCE_END_RE.test(text);
+
+  if (avgWords >= 6) return true;
+  if (hasSentencePunct && (avgWords >= 4 || maxWords >= 6 || segments.length <= 3)) return true;
+  if (maxWords >= 8 && shortBooruRatio < 0.5) return true;
+  return false;
+}
+
+/**
+ * 识别数据集标注风格（Booru 短标签 / 自然语言长句 / 混合 / 空）：
+ * 当自然语言比例 >= 70% 时返回 `"natural_language"`，用于降级关闭 Booru 词频解耦误报。
+ */
+export function detectCaptionStyle(captions: readonly string[]): CaptionStyle {
+  let nonEmpty = 0;
+  let nlCount = 0;
+  for (const raw of captions) {
+    if (!raw || !raw.trim()) continue;
+    nonEmpty += 1;
+    if (isNaturalLanguageCaption(raw)) nlCount += 1;
+  }
+  if (nonEmpty === 0) return "empty";
+  const nlRatio = nlCount / nonEmpty;
+  if (nlRatio >= 0.7) return "natural_language";
+  if (nlRatio <= 0.2) return "booru_tags";
+  return "mixed";
+}
+
+function resolveDistillCaptionStyle(
+  captions: readonly string[] | null | undefined,
+  entries: readonly DistillInputTag[],
+): CaptionStyle {
+  if (captions !== undefined && captions !== null) {
+    return detectCaptionStyle(captions);
+  }
+  if (!entries.length) return "empty";
+  return detectCaptionStyle(entries.map((entry) => entry.tag));
+}
+
 export function isWatermarkOrCreditTag(tag: string): boolean {
   return WATERMARK_CREDIT_TAGS.has(normalizeTag(tag));
 }
@@ -315,6 +389,7 @@ function pruneDecision(
   brief: TrainingBrief | null | undefined,
   priorLooks: ReadonlySet<string>,
   priorOutfit: ReadonlySet<string>,
+  conceptCoreKeys: ReadonlySet<string>,
 ): { recommended: boolean; reason: PruneReason | null } {
   if (protectedTrigger) return { recommended: false, reason: null };
   // 反模式标签（chibi/4koma/comic/sketch/monochrome 等）只能排除整图，绝不可作为删标签建议。
@@ -323,10 +398,12 @@ function pruneDecision(
   if (isNoisyPlatformTag(tag) || category === "meta" || slot === "quality_noise_meta") {
     return { recommended: true, reason: "noisy_meta" };
   }
-  // 强 Booru 构图/背景/姿态槽位永远受保护，绝不作为固有特征删掉。
-  if (slot && BIAS_PROTECTED_SLOTS.has(slot)) return { recommended: false, reason: null };
 
   const key = normalizeTag(tag);
+  const isExplicitConcept = kind === "concept" && conceptCoreKeys.has(key);
+
+  // 强 Booru 构图/背景/姿态槽位永远受保护，除非用户显式将其声明为 concept 核心标签。
+  if (!isExplicitConcept && slot && BIAS_PROTECTED_SLOTS.has(slot)) return { recommended: false, reason: null };
 
   switch (kind) {
     case "character": {
@@ -350,11 +427,39 @@ function pruneDecision(
         return { recommended: true, reason: "style_artist_tag" };
       }
       return { recommended: false, reason: null };
-    case "concept":
+    case "concept": {
+      if (isExplicitConcept) {
+        return { recommended: true, reason: "core_concept_trait" };
+      }
+      if (brief) {
+        if (category !== "general" || slot === "style_medium" || slot === "identity_permanent") {
+          return { recommended: false, reason: null };
+        }
+        if (conceptCoreKeys.size > 0) {
+          if (
+            brief.conceptMode === "outfit_item" &&
+            band === "core" &&
+            (slot === "identity_mutable" || slot === "ambiguous_accessory")
+          ) {
+            return { recommended: true, reason: "core_concept_trait" };
+          }
+          return { recommended: false, reason: null };
+        }
+        if (band === "core") {
+          if (brief.conceptMode === "outfit_item") {
+            return slot === "identity_mutable" || slot === "ambiguous_accessory" || slot === null
+              ? { recommended: true, reason: "core_concept_trait" }
+              : { recommended: false, reason: null };
+          }
+          return { recommended: true, reason: "core_concept_trait" };
+        }
+        return { recommended: false, reason: null };
+      }
       if (band === "core" && category === "general" && slot !== "style_medium") {
         return { recommended: true, reason: "core_concept_trait" };
       }
       return { recommended: false, reason: null };
+    }
   }
 }
 
@@ -368,6 +473,7 @@ export function distillTags({
   kind,
   total,
   entries,
+  captions,
   triggerWord = "",
   blacklist = [],
   categoryOf,
@@ -376,12 +482,21 @@ export function distillTags({
   characterPrior = null,
 }: DistillOptions): DistillSummary {
   const safeTotal = Math.max(0, total);
+  const captionStyle = resolveDistillCaptionStyle(captions, entries);
+  const naturalLanguageMode = captionStyle === "natural_language";
   const trigger = triggerWord.trim();
   const normalizedTrigger = trigger ? normalizeTag(trigger) : "";
   const banned = new Set(blacklist.map((item) => item.trim()).filter(Boolean));
   const bannedNormalized = new Set(blacklist.map((item) => normalizeTag(item)).filter(Boolean));
   const priorLooks = normalizedSet(characterPrior?.looks);
   const priorOutfit = normalizedSet(characterPrior?.outfit);
+  const conceptCoreKeys = new Set<string>([
+    ...normalizedSet(brief?.conceptCoreTags),
+    ...(brief?.targetEntities ?? [])
+      .filter((entity) => entity.kind === "concept")
+      .map((entity) => normalizeTag(entity.canonicalTag))
+      .filter(Boolean),
+  ]);
 
   const bands: Record<CooccurrenceBand, DistillTag[]> = {
     core: [],
@@ -394,31 +509,37 @@ export function distillTags({
   for (const entry of entries) {
     const tag = entry.tag.trim();
     if (!tag) continue;
+    const key = normalizeTag(tag);
     const category = entry.category ?? (categoryOf ? tagCategory(tag, categoryOf) : FALLBACK_CATEGORY);
     const band = cooccurrenceBand(entry.count, safeTotal);
     const ratio = safeTotal > 0 ? Math.min(1, Math.max(0, entry.count / safeTotal)) : 0;
     const protectedTrigger = Boolean(
-      trigger && (tag === trigger || (normalizedTrigger && normalizeTag(tag) === normalizedTrigger)),
+      trigger && (tag === trigger || (normalizedTrigger && key === normalizedTrigger)),
     );
-    const blacklisted = banned.has(tag) || bannedNormalized.has(normalizeTag(tag));
+    const blacklisted = banned.has(tag) || bannedNormalized.has(key);
     const known = resolveTagKnowledge(tag, knowledge);
     const slot = classifyTagSlot(tag, category, knowledge);
     const imageActionHint = known?.imageActionHint ?? null;
-    const guard = protectedTrigger || imageActionHint === "exclude_image"
-      ? null
-      : resolveBiasGuard(kind, slot, category, ratio, tag);
-    const decision = pruneDecision(
-      kind,
-      tag,
-      category,
-      band,
-      protectedTrigger,
-      slot,
-      imageActionHint,
-      brief,
-      priorLooks,
-      priorOutfit,
-    );
+    const isExplicitConcept = kind === "concept" && conceptCoreKeys.has(key);
+    const guard =
+      naturalLanguageMode || protectedTrigger || imageActionHint === "exclude_image" || isExplicitConcept
+        ? null
+        : resolveBiasGuard(kind, slot, category, ratio, tag);
+    const decision = naturalLanguageMode
+      ? { recommended: false, reason: null }
+      : pruneDecision(
+          kind,
+          tag,
+          category,
+          band,
+          protectedTrigger,
+          slot,
+          imageActionHint,
+          brief,
+          priorLooks,
+          priorOutfit,
+          conceptCoreKeys,
+        );
 
     const row: DistillTag = {
       tag,
@@ -449,6 +570,8 @@ export function distillTags({
   return {
     kind,
     total: safeTotal,
+    captionStyle,
+    naturalLanguageMode,
     bands,
     recommended,
     pendingRecommended,
@@ -467,6 +590,7 @@ export function distillFromFrequencyTable(
   table: FrequencyTable,
   options: {
     readonly kind: DatasetKind;
+    readonly captions?: readonly string[] | null;
     readonly triggerWord?: string;
     readonly blacklist?: readonly string[];
     readonly brief?: TrainingBrief | null;
@@ -487,6 +611,7 @@ export function distillFromFrequencyTable(
     kind: options.kind,
     total: table.total,
     entries,
+    captions: options.captions,
     triggerWord: options.triggerWord,
     blacklist: options.blacklist,
     brief: options.brief,
@@ -730,10 +855,52 @@ export interface SemanticDistillOptions extends DistillOptions {
   readonly overTokenBudget?: boolean;
 }
 
+export type KeepForPromptBucket = "outfit_accessory" | "pose_expression" | "framing_bg" | "other";
+
+export interface CreatorKeepForPromptItem {
+  readonly item: SemanticDistillTag;
+  readonly bucket: KeepForPromptBucket;
+}
+
+export type CreatorInterferenceKind = "antipattern" | "singleton_noise";
+
+export interface CreatorInterferenceItem {
+  readonly item: SemanticDistillTag;
+  readonly kind: CreatorInterferenceKind;
+}
+
+export interface CreatorDistillGroups {
+  /** 建议融入触发词（从 .txt 剥离）的标签。 */
+  readonly bindToTrigger: readonly SemanticDistillTag[];
+  /** 建议保留用于提示词控制的标签（按创作者直觉分桶）。 */
+  readonly keepForPrompt: readonly CreatorKeepForPromptItem[];
+  /** 按桶聚合的保留标签，便于 UI 直接渲染 4 个子分组。 */
+  readonly keepForPromptByBucket: Readonly<Record<KeepForPromptBucket, readonly SemanticDistillTag[]>>;
+  /** 干扰项：反模式整图排除（antipattern）+ 单张极稀噪声标签（singleton_noise）。 */
+  readonly interference: readonly CreatorInterferenceItem[];
+  readonly counts: {
+    readonly bindToTrigger: number;
+    readonly keepForPrompt: number;
+    readonly interference: number;
+    readonly antipattern: number;
+    readonly singletonNoise: number;
+  };
+}
+
+export function classifyKeepForPromptBucket(item: Pick<SemanticDistillTag, "slot">): KeepForPromptBucket {
+  if (item.slot === "identity_mutable" || item.slot === "ambiguous_accessory") return "outfit_accessory";
+  if (item.slot === "expression_pose") return "pose_expression";
+  if (item.slot === "scene_composition" || item.slot === "environment_lighting") return "framing_bg";
+  return "other";
+}
+
 export interface SemanticDistillSummary {
   readonly kind: DatasetKind;
   readonly total: number;
+  readonly captionStyle: CaptionStyle;
+  readonly naturalLanguageMode: boolean;
   readonly quadrants: Readonly<Record<SemanticQuadrant, readonly SemanticDistillTag[]>>;
+  readonly creatorGroups: CreatorDistillGroups;
   readonly protectedTriggerTags: readonly SemanticDistillTag[];
   /** 严格独立的图片级排除建议（chibi / 4koma / comic / sketch / monochrome 等）。 */
   readonly imageExclusions: readonly SemanticDistillTag[];
@@ -752,6 +919,8 @@ export interface SemanticDistillSummary {
     readonly subThresholdRepairs: number;
   };
 }
+
+export type DistillReport = SemanticDistillSummary;
 
 interface NormalizedEntry {
   readonly key: string;
@@ -827,6 +996,7 @@ export function distillSemanticTags({
   kind,
   total,
   entries,
+  captions,
   triggerWord = "",
   blacklist = [],
   categoryOf,
@@ -839,6 +1009,8 @@ export function distillSemanticTags({
   overTokenBudget = false,
 }: SemanticDistillOptions): SemanticDistillSummary {
   const safeTotal = Math.max(0, total);
+  const captionStyle = resolveDistillCaptionStyle(captions, entries);
+  const naturalLanguageMode = captionStyle === "natural_language";
   const trigger = triggerWord.trim();
   const normalizedTrigger = trigger ? normalizeTag(trigger) : "";
   const banned = new Set(blacklist.map((item) => item.trim()).filter(Boolean));
@@ -856,6 +1028,13 @@ export function distillSemanticTags({
       .map((entity) => normalizeTag(entity.canonicalTag))
       .filter(Boolean),
   );
+  const conceptCoreKeys = new Set<string>([
+    ...normalizedSet(brief?.conceptCoreTags),
+    ...(brief?.targetEntities ?? [])
+      .filter((entity) => entity.kind === "concept")
+      .map((entity) => normalizeTag(entity.canonicalTag))
+      .filter(Boolean),
+  ]);
   const priorLooks = normalizedSet(characterPrior?.looks);
   const priorOutfit = normalizedSet(characterPrior?.outfit);
   const characterMode = brief?.characterMode ?? "body_only";
@@ -890,6 +1069,99 @@ export function distillSemanticTags({
       known,
       slot,
     });
+  }
+
+  // 1b. 自然语言模式：优雅降级，关闭 Booru 词频解耦与标签偏置误报
+  if (naturalLanguageMode) {
+    const emptyQuadrants: Record<SemanticQuadrant, SemanticDistillTag[]> = {
+      absorb: [],
+      bias_guard: [],
+      variable_repair: [],
+      hygiene: [],
+    };
+    const nlProtected: SemanticDistillTag[] = [];
+    const nlExclusions: SemanticDistillTag[] = [];
+    for (const item of entryMap.values()) {
+      if (item.protectedTrigger) {
+        nlProtected.push({
+          tag: item.tag,
+          count: item.count,
+          ratio: item.ratio,
+          category: item.category,
+          band: item.band,
+          slot: item.slot,
+          quadrant: "variable_repair",
+          actionKind: "keep",
+          autoChecked: false,
+          protectedTrigger: true,
+          blacklisted: item.blacklisted,
+        });
+      } else if (item.known?.imageActionHint === "exclude_image") {
+        const excl: SemanticDistillTag = {
+          tag: item.tag,
+          count: item.count,
+          ratio: item.ratio,
+          category: item.category,
+          band: item.band,
+          slot: item.slot,
+          quadrant: "hygiene",
+          actionKind: "exclude_images",
+          autoChecked: false,
+          protectedTrigger: false,
+          blacklisted: item.blacklisted,
+          hygieneReason: "anti_pattern_image",
+          imageActionHint: "exclude_image",
+        };
+        emptyQuadrants.hygiene.push(excl);
+        nlExclusions.push(excl);
+      }
+    }
+    nlExclusions.sort(byCountThenTag);
+    emptyQuadrants.hygiene.sort(byCountThenTag);
+    const nlInterference: CreatorInterferenceItem[] = nlExclusions.map((item) => ({
+      item,
+      kind: "antipattern",
+    }));
+    return {
+      kind,
+      total: safeTotal,
+      captionStyle,
+      naturalLanguageMode: true,
+      quadrants: emptyQuadrants,
+      creatorGroups: {
+        bindToTrigger: [],
+        keepForPrompt: [],
+        keepForPromptByBucket: {
+          outfit_accessory: [],
+          pose_expression: [],
+          framing_bg: [],
+          other: [],
+        },
+        interference: nlInterference,
+        counts: {
+          bindToTrigger: 0,
+          keepForPrompt: 0,
+          interference: nlInterference.length,
+          antipattern: nlInterference.length,
+          singletonNoise: 0,
+        },
+      },
+      protectedTriggerTags: nlProtected,
+      imageExclusions: nlExclusions,
+      tagHygiene: [],
+      subThresholdRepairs: [],
+      synonymGroups: [],
+      implicationRedundancies: [],
+      counts: {
+        absorb: 0,
+        bias_guard: 0,
+        variable_repair: 0,
+        hygiene: emptyQuadrants.hygiene.length,
+        imageExclusions: nlExclusions.length,
+        tagHygiene: 0,
+        subThresholdRepairs: 0,
+      },
+    };
   }
 
   // 2. 子阈值簇内一致性修复
@@ -1113,8 +1385,11 @@ export function distillSemanticTags({
       continue;
     }
 
-    // 5c. 偏置防护（Bias Guard，永远受保护、绝不自动勾选删除）
-    const guard = resolveBiasGuard(kind, item.slot, item.category, item.ratio, item.tag);
+    // 5c. 偏置防护（Bias Guard，永远受保护、绝不自动勾选删除；若在 concept 模式被显式声明为核心概念词则跳过）
+    const isExplicitConceptCore = kind === "concept" && conceptCoreKeys.has(item.key);
+    const guard = isExplicitConceptCore
+      ? null
+      : resolveBiasGuard(kind, item.slot, item.category, item.ratio, item.tag);
     if (guard) {
       quadrants.bias_guard.push({
         tag: item.tag,
@@ -1202,7 +1477,35 @@ export function distillSemanticTags({
         absorbReason = "style_medium_core";
       }
     } else if (kind === "concept") {
-      if (
+      if (isExplicitConceptCore) {
+        absorbReason = "core_concept_trait";
+      } else if (brief) {
+        if (
+          item.category === "general" &&
+          item.slot !== "style_medium" &&
+          item.slot !== "identity_permanent" &&
+          !(item.slot && BIAS_PROTECTED_SLOTS.has(item.slot))
+        ) {
+          if (conceptCoreKeys.size > 0) {
+            if (
+              brief.conceptMode === "outfit_item" &&
+              item.band === "core" &&
+              (item.slot === "identity_mutable" || item.slot === "ambiguous_accessory")
+            ) {
+              absorbReason = "core_concept_trait";
+            }
+          } else if (item.band === "core") {
+            if (
+              brief.conceptMode !== "outfit_item" ||
+              item.slot === "identity_mutable" ||
+              item.slot === "ambiguous_accessory" ||
+              item.slot === null
+            ) {
+              absorbReason = "core_concept_trait";
+            }
+          }
+        }
+      } else if (
         item.band === "core" &&
         item.category === "general" &&
         item.slot !== "style_medium" &&
@@ -1322,10 +1625,61 @@ export function distillSemanticTags({
   const imageExclusions = quadrants.hygiene.filter((item) => item.actionKind === "exclude_images");
   const tagHygiene = quadrants.hygiene.filter((item) => item.actionKind !== "exclude_images");
 
+  // 7. 创作者三分组投影（bindToTrigger / keepForPrompt / interference）
+  const singletonNoise: SemanticDistillTag[] = [];
+  const keepVariable: SemanticDistillTag[] = [];
+  for (const item of quadrants.variable_repair) {
+    if (safeTotal >= 5 && item.count <= 1 && !(item.repairs?.length)) {
+      singletonNoise.push(item);
+    } else {
+      keepVariable.push(item);
+    }
+  }
+  singletonNoise.sort(byCountThenTag);
+
+  const keepForPromptByBucket: Record<KeepForPromptBucket, SemanticDistillTag[]> = {
+    outfit_accessory: [],
+    pose_expression: [],
+    framing_bg: [],
+    other: [],
+  };
+  const keepForPrompt: CreatorKeepForPromptItem[] = [];
+  for (const item of [...quadrants.bias_guard, ...keepVariable]) {
+    const bucket = classifyKeepForPromptBucket(item);
+    keepForPromptByBucket[bucket].push(item);
+    keepForPrompt.push({ item, bucket });
+  }
+  keepForPromptByBucket.outfit_accessory.sort(byCountThenTag);
+  keepForPromptByBucket.pose_expression.sort(byCountThenTag);
+  keepForPromptByBucket.framing_bg.sort(byCountThenTag);
+  keepForPromptByBucket.other.sort(byCountThenTag);
+
+  const interference: CreatorInterferenceItem[] = [
+    ...imageExclusions.map((item) => ({ item, kind: "antipattern" as const })),
+    ...singletonNoise.map((item) => ({ item, kind: "singleton_noise" as const })),
+  ];
+
+  const creatorGroups: CreatorDistillGroups = {
+    bindToTrigger: [...quadrants.absorb],
+    keepForPrompt,
+    keepForPromptByBucket,
+    interference,
+    counts: {
+      bindToTrigger: quadrants.absorb.length,
+      keepForPrompt: keepForPrompt.length,
+      interference: interference.length,
+      antipattern: imageExclusions.length,
+      singletonNoise: singletonNoise.length,
+    },
+  };
+
   return {
     kind,
     total: safeTotal,
+    captionStyle,
+    naturalLanguageMode: false,
     quadrants,
+    creatorGroups,
     protectedTriggerTags,
     imageExclusions,
     tagHygiene,

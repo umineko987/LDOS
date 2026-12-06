@@ -9,8 +9,8 @@ export const DATASET_STAGES = ["collect", "clean", "dedup", "tag", "export"] as 
 
 export type PipelineStage = (typeof DATASET_STAGES)[number];
 
-/** 阶段轨道和 `[` / `]` 键盘切换共用的完整顺序：图谱位于去重与打标之间。 */
-export const STAGE_ORDER = ["collect", "clean", "dedup", "atlas", "tag", "export"] as const;
+/** 阶段轨道和 `[` / `]` 键盘切换共用的完整顺序：图谱位于打标与导出之间。 */
+export const STAGE_ORDER = ["collect", "clean", "dedup", "tag", "atlas", "export"] as const;
 
 export type OrderedStage = (typeof STAGE_ORDER)[number];
 

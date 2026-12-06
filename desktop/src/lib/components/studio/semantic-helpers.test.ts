@@ -211,5 +211,33 @@ describe("studio semantic helpers", () => {
     expect(card.outfit_clusters).toEqual([
       { label: "white_dress + ribbon", count: 2, tags: ["white_dress", "ribbon"], trigger: "xingli_dress" },
     ]);
+
+    const styleCard = buildDistilledPersonalCard({
+      datasetId: "ds-style",
+      datasetName: "Painterly Style",
+      datasetKind: "style",
+      triggerWord: "sks_style",
+      brief: createTrainingBrief({
+        targetEntities: [{ kind: "artist", canonicalTag: "wlop", displayName: "WLOP" }],
+      }),
+    });
+    expect(styleCard.kind).toBe("style");
+    expect(styleCard.canonical_tag).toBe("wlop");
+    expect(styleCard.is_oc).toBe(false);
+
+    const conceptCard = buildDistilledPersonalCard({
+      datasetId: "ds-concept",
+      datasetName: "Dutch Angle Concept",
+      datasetKind: "concept",
+      triggerWord: "sks_dutch",
+      brief: createTrainingBrief({
+        conceptMode: "composition",
+        conceptCoreTags: ["dutch_angle", "fisheye"],
+        targetEntities: [{ kind: "concept", canonicalTag: "dutch_angle", displayName: "Dutch Angle" }],
+      }),
+    });
+    expect(conceptCard.kind).toBe("concept");
+    expect(conceptCard.canonical_tag).toBe("dutch_angle");
+    expect(conceptCard.looks).toEqual(["dutch_angle", "fisheye"]);
   });
 });

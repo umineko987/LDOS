@@ -70,9 +70,11 @@ describe("library queries", () => {
     expect(libraryKeys.annotation("a1")).toEqual(["library", "annotation", "a1"]);
   });
 
-  it("资源路径转义 id", () => {
+  it("资源路径转义 id 并强制限制缩略图尺寸为 256 或 512", () => {
     expect(assetThumbnailPath("a/1")).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
-    expect(assetThumbnailPath("a1", 128)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=128");
+    expect(assetThumbnailPath("a1", 512)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=512");
+    expect(assetThumbnailPath("a1", 128 as 256)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=256");
+    expect(assetThumbnailPath("a1", 1024 as 512)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=512");
     expect(assetContentPath("a1")).toBe("/api/v1/gallery/assets/a1/content");
   });
 

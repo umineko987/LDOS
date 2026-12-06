@@ -90,28 +90,29 @@ describe("adjacentStage", () => {
     expect(adjacentStage(order, null, 1)).toBe("a");
     expect(adjacentStage(order, null, -1)).toBe("c");
   });
-  it("按 STAGE_ORDER 在六段（图谱在去重与打标之间）之间循环", () => {
-    expect(STAGE_ORDER).toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
-    expect(adjacentStage(STAGE_ORDER, "dedup", 1)).toBe("atlas");
-    expect(adjacentStage(STAGE_ORDER, "atlas", 1)).toBe("tag");
-    expect(adjacentStage(STAGE_ORDER, "tag", -1)).toBe("atlas");
+  it("按 STAGE_ORDER 在六段（图谱在打标与导出之间）之间循环", () => {
+    expect(STAGE_ORDER).toEqual(["collect", "clean", "dedup", "tag", "atlas", "export"]);
+    expect(adjacentStage(STAGE_ORDER, "dedup", 1)).toBe("tag");
+    expect(adjacentStage(STAGE_ORDER, "tag", 1)).toBe("atlas");
+    expect(adjacentStage(STAGE_ORDER, "atlas", 1)).toBe("export");
+    expect(adjacentStage(STAGE_ORDER, "atlas", -1)).toBe("tag");
     expect(adjacentStage(STAGE_ORDER, "export", 1)).toBe("collect");
     expect(adjacentStage(STAGE_ORDER, "collect", -1)).toBe("export");
   });
 });
 
 describe("railEntries", () => {
-  it("把图谱插在去重和打标之间，且保持五段漏斗计数", () => {
+  it("把图谱插在打标和导出之间，且保持五段漏斗计数", () => {
     const entries = railEntries(railStages(FUNNEL));
     expect(entries.map((entry) => (entry.kind === "atlas" ? entry.stage : entry.item.stage))).toEqual([
       "collect",
       "clean",
       "dedup",
-      "atlas",
       "tag",
+      "atlas",
       "export",
     ]);
-    expect(entries[3]).toEqual({ kind: "atlas", stage: "atlas" });
+    expect(entries[4]).toEqual({ kind: "atlas", stage: "atlas" });
   });
 });
 

@@ -88,6 +88,9 @@ describe("atlasQuery", () => {
     expect(atlasKeys.detail("d1")).toEqual(["atlas", "d1"]);
     expect(atlasJobId("d1")).toBe("atlas:d1");
     expect(atlasThumbnailPath("a/1")).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
+    expect(atlasThumbnailPath("a/1", 512)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=512");
+    expect(atlasThumbnailPath("a/1", 128 as 256)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
+    expect(atlasThumbnailPath("a/1", 1024 as 512)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=512");
   });
 });
 

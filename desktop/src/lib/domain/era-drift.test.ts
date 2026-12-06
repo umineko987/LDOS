@@ -193,10 +193,16 @@ describe("filterAssetIdsByEraWindow & eraWindowFromBuckets", () => {
     const all = filterAssetIdsByEraWindow(assets, null);
     expect(all.includedAssetIds).toEqual(["old", "mid", "new", "undated"]);
 
+    // 默认 includeUndated = true：无发布时间的本地图片绝不被静默排除
     const byYears = filterAssetIdsByEraWindow(assets, { fromYear: 2024, toYear: 2022 });
-    expect(byYears.includedAssetIds).toEqual(["mid", "new"]);
-    expect(byYears.excludedAssetIds).toEqual(["old", "undated"]);
+    expect(byYears.includedAssetIds).toEqual(["mid", "new", "undated"]);
+    expect(byYears.excludedAssetIds).toEqual(["old"]);
     expect(byYears.undatedAssetIds).toEqual(["undated"]);
+
+    // 仅显式传入 { includeUndated: false } 时才排除无发布时间资产
+    const dropUndated = filterAssetIdsByEraWindow(assets, { fromYear: 2023 }, { includeUndated: false });
+    expect(dropUndated.includedAssetIds).toEqual(["new"]);
+    expect(dropUndated.excludedAssetIds).toEqual(["old", "mid", "undated"]);
 
     const keepUndated = filterAssetIdsByEraWindow(assets, { fromYear: 2023 }, { includeUndated: true });
     expect(keepUndated.includedAssetIds).toEqual(["new", "undated"]);
@@ -207,6 +213,7 @@ describe("filterAssetIdsByEraWindow & eraWindowFromBuckets", () => {
     const win = eraWindowFromBuckets(b2, b1);
     expect(win.fromYear).toBe(2022);
     expect(win.toYear).toBe(2024);
-    expect(filterAssetIdsByEraWindow(assets, win).includedAssetIds).toEqual(["mid", "new"]);
+    expect(filterAssetIdsByEraWindow(assets, win).includedAssetIds).toEqual(["mid", "new", "undated"]);
+    expect(filterAssetIdsByEraWindow(assets, win, { includeUndated: false }).includedAssetIds).toEqual(["mid", "new"]);
   });
 });

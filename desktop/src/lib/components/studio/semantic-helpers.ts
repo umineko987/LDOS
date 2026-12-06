@@ -60,9 +60,11 @@ export function biasGuardBackfillQuery(
 ): string {
   const isOc = Boolean(brief?.unlistedOc);
   const entity = brief
-    ? primaryTargetEntity(brief, kind === "style" ? "artist" : kind === "character" ? "character" : undefined)
+    ? primaryTargetEntity(brief, kind === "style" ? "artist" : kind === "concept" ? "concept" : "character")
     : null;
-  const anchorRaw = isOc ? (entity?.displayName ?? "") : (entity?.canonicalTag ?? "");
+  const anchorRaw = isOc
+    ? (entity?.displayName ?? "")
+    : (entity?.canonicalTag ?? (kind === "concept" ? (brief?.conceptCoreTags[0] ?? "") : ""));
   const anchor = isOc ? anchorRaw.trim() : formatDanbooruToken(anchorRaw);
   const base = anchor ? [anchor] : [];
   const clean = isOc ? [] : ["-chibi", "-comic"];
@@ -280,16 +282,24 @@ export function buildDistilledPersonalCard(options: DistillPersonalCardOptions):
     artistPrior = null,
   } = options;
 
-  const cardKind: "character" | "style" = datasetKind === "style" ? "style" : "character";
+  const cardKind: "character" | "style" | "concept" =
+    datasetKind === "style" ? "style" : datasetKind === "concept" ? "concept" : "character";
   const primary = brief
-    ? primaryTargetEntity(brief, cardKind === "style" ? "artist" : "character")
+    ? primaryTargetEntity(
+        brief,
+        cardKind === "style" ? "artist" : cardKind === "concept" ? "concept" : "character",
+      )
     : null;
 
-  const looksPool: string[] = [];
+  const looksPool: string[] = cardKind === "concept" ? [...(brief?.conceptCoreTags ?? [])] : [];
   const stylePool: string[] = [...(artistPrior?.styleMediumTags ?? [])];
 
   for (const absorbed of expectedAbsorbed) {
-    if (absorbed.slot === "identity_permanent") looksPool.push(absorbed.tag);
+    if (cardKind === "concept") {
+      looksPool.push(absorbed.tag);
+    } else if (absorbed.slot === "identity_permanent") {
+      looksPool.push(absorbed.tag);
+    }
     if (absorbed.slot === "style_medium") stylePool.push(absorbed.tag);
   }
 

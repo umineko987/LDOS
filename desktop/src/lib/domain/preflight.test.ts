@@ -374,4 +374,77 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
     expect(animagineConcept.overfitRisk).toBe("low");
     expect(animagineConcept.notes).toEqual(["healthy_budget_and_diversity"]);
   });
+
+  it("Concept 预检：显式声明的 conceptCoreTags 归入预期吸收而不误报 blacklisted_bias_tag 或 untagged_visual_leak", () => {
+    const captions = Array.from({ length: 4 }, (_, i) => ({
+      asset_id: `c${i}`,
+      name: `c${i}.png`,
+      state: "normal",
+      tags: ["sks_pose", "arms_up", "1girl", "detailed_background"],
+    }));
+
+    const report = buildPreflightReport({
+      kind: "concept",
+      members: captions.map((c) => ({ asset_id: c.asset_id, name: c.name, relative_path: c.name, width: 1024, height: 1024 })),
+      captions,
+      triggerWord: "sks_pose",
+      blacklist: ["arms_up"],
+      brief: createTrainingBrief({
+        conceptMode: "pose_action",
+        conceptCoreTags: ["arms_up", "stretching"],
+        targetEntities: [{ kind: "concept", canonicalTag: "arms_up", displayName: "Arms Up", priorTier: "strong" }],
+      }),
+      taggerScores: captions.map((c) => ({ assetId: c.asset_id, scores: { arms_up: 0.9, stretching: 0.85 } })),
+    });
+
+    expect(report.absorption.expectedAbsorbed.map((e) => [e.tag, e.source])).toEqual([
+      ["arms_up", "blacklisted"],
+      ["stretching", "prior_omitted"],
+    ]);
+    expect(report.absorption.accidentalRisks).toEqual([]);
+    expect(report.absorption.basePriorGuidance.priorTier).toBe("strong");
+    expect(report.status).toBe("ready");
+  });
+
+  it("自然语言模式预检：抑制 Booru 词频误报与 short 误判，同时保留分辨率、作者垄断与视觉反模式诊断", () => {
+    const nlCaptions = Array.from({ length: 4 }, (_, i) => ({
+      asset_id: `n${i}`,
+      name: `n${i}.png`,
+      state: "normal",
+      tags: [
+        `An anime girl with long blue hair stands in a bright sunlit classroom. She wears a navy uniform and smiles warmly (${i}).`,
+      ],
+    }));
+
+    const report = buildPreflightReport({
+      kind: "character",
+      members: nlCaptions.map((c) => ({ asset_id: c.asset_id, name: c.name, relative_path: c.name, width: 1024, height: 1024 })),
+      captions: nlCaptions,
+      triggerWord: "sks",
+      pinTrigger: true,
+      blacklist: ["simple_background"],
+      provenance: [
+        { asset_id: "n0", author: "same_author" },
+        { asset_id: "n1", author: "same_author" },
+        { asset_id: "n2", author: "same_author" },
+        { asset_id: "n3", author: "other_author" },
+      ],
+      taggerScores: nlCaptions.map((c) => ({
+        assetId: c.asset_id,
+        scores: { white_background: 0.9, ...(c.asset_id === "n0" ? { chibi: 0.85 } : {}) },
+      })),
+    });
+
+    expect(report.captionStyle).toBe("natural_language");
+    expect(report.naturalLanguageMode).toBe(true);
+    expect(report.captions?.short).toEqual([]);
+    expect(report.absorption.expectedAbsorbed).toEqual([]);
+    const riskCodes = report.absorption.accidentalRisks.map((r) => r.code);
+    // 抑制 Booru 标签泄露误报
+    expect(riskCodes).not.toContain("blacklisted_bias_tag");
+    expect(riskCodes).not.toContain("untagged_visual_leak");
+    // 保留作者集中与视觉反模式诊断
+    expect(riskCodes).toContain("character_single_artist_dominance");
+    expect(riskCodes).toContain("anti_pattern_surviving");
+  });
 });

@@ -63,9 +63,11 @@ const BATCH = {
 };
 
 describe("图片地址", () => {
-  it("缩略图和原图按 asset id 编码", () => {
+  it("缩略图和原图按 asset id 编码并强制限制缩略图尺寸为 256 或 512", () => {
     expect(assetThumbnailPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/thumbnail?size=256");
-    expect(assetThumbnailPath("a", 128)).toBe("/api/v1/gallery/assets/a/thumbnail?size=128");
+    expect(assetThumbnailPath("a", 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
+    expect(assetThumbnailPath("a", 128 as 256)).toBe("/api/v1/gallery/assets/a/thumbnail?size=256");
+    expect(assetThumbnailPath("a", 1024 as 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
     expect(assetContentPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/content");
   });
 });
