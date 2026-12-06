@@ -203,9 +203,12 @@
   const primaryEntity = $derived(
     primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
   );
+  const entityPriorKind = $derived<"character" | "artist" | null>(
+    primaryEntity?.kind === "character" || primaryEntity?.kind === "artist" ? primaryEntity.kind : null,
+  );
   const entityPrior = createQuery(() => ({
-    ...knowledgeEntityPriorQuery(api, primaryEntity?.kind ?? "character", primaryEntity?.canonicalTag ?? ""),
-    enabled: !brief.unlistedOc && Boolean(primaryEntity?.canonicalTag),
+    ...knowledgeEntityPriorQuery(api, entityPriorKind ?? "character", primaryEntity?.canonicalTag ?? ""),
+    enabled: !brief.unlistedOc && entityPriorKind !== null && Boolean(primaryEntity?.canonicalTag),
   }));
   const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
   const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
@@ -250,12 +253,22 @@
   const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, entityPrior.data));
   const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
 
+  const existingCaptionTexts = $derived(
+    entries.map((item) => item.text || item.tags.join(", ")).filter(Boolean),
+  );
+
   const semanticDistill = $derived(
     plan && dataset.kind
       ? distillSemanticTags({
           kind: dataset.kind,
           total: plan.total,
           entries: plan.frequency,
+          captions:
+            mode === "overwrite"
+              ? undefined
+              : existingCaptionTexts.length > 0
+                ? existingCaptionTexts
+                : undefined,
           triggerWord: dataset.triggerWord,
           blacklist: currentBlacklist,
           brief,
@@ -744,63 +757,74 @@
             <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
           {#if semanticDistill && plan.frequency.length}
-            {@const previewTags = pendingBlacklistCandidates.slice(0, 6).map((item) => item.tag)}
-            <div
-              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
-              data-testid="tag-distill-summary"
-            >
-              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
-                    <SparklesIcon class="size-3.5 text-warn" />
-                    {m.tag_distill_title({ kind: KIND_LABEL[semanticDistill.kind]() })}
-                  </span>
-                  <span class="font-mono text-2xs text-fg3 tabular-nums">
-                    {m.tag_distill_quadrant_summary({
-                      absorb: semanticDistill.counts.absorb,
-                      guard: semanticDistill.counts.bias_guard,
-                      hygiene: semanticDistill.counts.hygiene,
-                    })}
-                  </span>
-                  {#if semanticDistill.counts.bias_guard > 0}
-                    <span class="rounded-sm border border-warn/35 bg-warn-12 px-1.5 py-0.5 font-mono text-2xs text-warn tabular-nums">
-                      {m.tag_distill_bias_protected({ count: semanticDistill.counts.bias_guard })}
-                    </span>
-                  {/if}
-                  {#if semanticDistill.counts.imageExclusions > 0}
-                    <span class="rounded-sm border border-danger/35 bg-danger-12 px-1.5 py-0.5 font-mono text-2xs text-danger tabular-nums">
-                      {m.tag_distill_antipattern_alert({ count: semanticDistill.counts.imageExclusions })}
-                    </span>
-                  {/if}
-                </div>
-                {#if previewTags.length > 0}
-                  <p class="truncate text-2xs text-fg2">
-                    {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
-                  </p>
-                {:else if totalRecommendedForBlacklist > 0}
-                  <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
-                {:else}
-                  <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
-                {/if}
-              </div>
-              <div class="flex flex-none items-center gap-1.5">
-                {#if pendingBlacklistCandidates.length > 0}
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={blacklistingDistill}
-                    onclick={() => void blacklistRecommended()}
-                    data-testid="tag-distill-blacklist"
-                  >
-                    <BanIcon class="size-3" />
-                    {m.tag_distill_add_blacklist({ count: pendingBlacklistCandidates.length })}
-                  </Button>
-                {/if}
+            {#if semanticDistill.naturalLanguageMode}
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/35 bg-info-12/30 px-3.5 py-2.5"
+                data-testid="tag-distill-summary"
+              >
+                <p class="min-w-0 flex-1 text-2xs leading-4 text-fg2" data-testid="tag-nl-mode-banner">
+                  {m.studio_nl_mode_banner()}
+                </p>
                 <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
                   {m.tag_distill_open_studio()}
                 </Button>
               </div>
-            </div>
+            {:else}
+              {@const previewTags = pendingBlacklistCandidates.slice(0, 6).map((item) => item.tag)}
+              {@const interferenceTotal = semanticDistill.creatorGroups.counts.interference + semanticDistill.tagHygiene.length}
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
+                data-testid="tag-distill-summary"
+              >
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
+                      <SparklesIcon class="size-3.5 text-warn" />
+                      {m.tag_distill_title({ kind: KIND_LABEL[semanticDistill.kind]() })}
+                    </span>
+                    <span class="font-mono text-2xs text-fg3 tabular-nums">
+                      {m.studio_creator_groups_summary({
+                        kind: KIND_LABEL[semanticDistill.kind](),
+                        bind: semanticDistill.creatorGroups.counts.bindToTrigger,
+                        keep: semanticDistill.creatorGroups.counts.keepForPrompt,
+                        interference: interferenceTotal,
+                      })}
+                    </span>
+                    {#if semanticDistill.counts.imageExclusions > 0}
+                      <span class="rounded-sm border border-danger/35 bg-danger-12 px-1.5 py-0.5 font-mono text-2xs text-danger tabular-nums">
+                        {m.tag_distill_antipattern_alert({ count: semanticDistill.counts.imageExclusions })}
+                      </span>
+                    {/if}
+                  </div>
+                  {#if previewTags.length > 0}
+                    <p class="truncate text-2xs text-fg2">
+                      {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
+                    </p>
+                  {:else if totalRecommendedForBlacklist > 0}
+                    <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
+                  {:else}
+                    <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
+                  {/if}
+                </div>
+                <div class="flex flex-none items-center gap-1.5">
+                  {#if pendingBlacklistCandidates.length > 0}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={blacklistingDistill}
+                      onclick={() => void blacklistRecommended()}
+                      data-testid="tag-distill-blacklist"
+                    >
+                      <BanIcon class="size-3" />
+                      {m.tag_distill_add_blacklist({ count: pendingBlacklistCandidates.length })}
+                    </Button>
+                  {/if}
+                  <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                    {m.tag_distill_open_studio()}
+                  </Button>
+                </div>
+              </div>
+            {/if}
           {/if}
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">

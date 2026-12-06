@@ -259,7 +259,7 @@
       </p>
     {/if}
 
-    <!-- 触发词吸收账本（Absorption Ledger） -->
+    <!-- 训练集体检单 · 触发词解耦检查 -->
     <div
       class="flex flex-col gap-2.5 rounded-md border border-line2/80 bg-bg0/60 p-3"
       data-testid="preflight-absorption-ledger"
@@ -276,12 +276,26 @@
           {/if}
         </div>
         <span class="font-mono text-2xs text-fg3 tabular-nums">
-          {m.preflight_ledger_counts({
-            absorbed: ledger.expectedAbsorbed.length,
-            risks: ledger.accidentalRisks.length,
-          })}
+          {#if report.naturalLanguageMode}
+            {m.preflight_ledger_nl_counts({ risks: ledger.accidentalRisks.length })}
+          {:else}
+            {m.preflight_ledger_counts({
+              absorbed: ledger.expectedAbsorbed.length,
+              risks: ledger.accidentalRisks.length,
+            })}
+          {/if}
         </span>
       </div>
+
+      {#if report.naturalLanguageMode}
+        <div
+          class="flex items-start gap-2 rounded-sm border border-ok/30 bg-ok-12/20 px-2.5 py-2 text-2xs leading-4 text-fg2"
+          data-testid="preflight-nl-mode-note"
+        >
+          <CheckCircle2Icon class="mt-0.5 size-3.5 flex-none text-ok" />
+          <p>{m.preflight_nl_mode_note()}</p>
+        </div>
+      {/if}
 
       <!-- 1. 高危意外吸收预警（红/琥珀警报） -->
       {#if ledger.accidentalRisks.length > 0}
@@ -368,43 +382,45 @@
         </div>
       {/if}
 
-      <!-- 2. 预期被触发词吸收（绿色清单） -->
-      <div
-        class="flex flex-col gap-1.5 rounded-sm border border-ok/30 bg-ok-12/20 px-2.5 py-2"
-        data-testid="preflight-expected-absorbed"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <h4 class="flex items-center gap-1.5 text-2xs font-semibold text-ok">
-            <ShieldCheckIcon class="size-3.5 flex-none" />
-            <span>{m.preflight_expected_heading({ count: ledger.expectedAbsorbed.length })}</span>
-          </h4>
-          <span class="text-2xs text-fg3">{m.preflight_expected_hint()}</span>
+      <!-- 2. 将由触发词记住的特征（仅 Booru 模式显示） -->
+      {#if !report.naturalLanguageMode}
+        <div
+          class="flex flex-col gap-1.5 rounded-sm border border-ok/30 bg-ok-12/20 px-2.5 py-2"
+          data-testid="preflight-expected-absorbed"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="flex items-center gap-1.5 text-2xs font-semibold text-ok">
+              <ShieldCheckIcon class="size-3.5 flex-none" />
+              <span>{m.preflight_expected_heading({ count: ledger.expectedAbsorbed.length })}</span>
+            </h4>
+            <span class="text-2xs text-fg3">{m.preflight_expected_hint()}</span>
+          </div>
+          {#if ledger.expectedAbsorbed.length > 0}
+            <ul class="flex flex-wrap gap-1">
+              {#each ledger.expectedAbsorbed.slice(0, 24) as item (item.tag)}
+                {@const resolved = resolvedByTag.get(normalizeTag(item.tag))}
+                {@const other = primaryOtherName(resolved, item.tag)}
+                <li
+                  class="inline-flex items-center gap-1 rounded-sm border border-ok/35 bg-bg1/85 px-1.5 py-0.5 text-2xs"
+                  title={otherNamesTooltip(item.tag, resolved)}
+                >
+                  <span class="font-mono text-fg">{item.tag}</span>
+                  {#if other}
+                    <span class="text-fg3">{other}</span>
+                  {/if}
+                  <span class="font-mono text-ok tabular-nums">
+                    {item.source === "prior_omitted"
+                      ? m.preflight_absorbed_prior()
+                      : `${Math.round(item.ratio * 100)}%`}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="text-2xs text-fg3">{m.preflight_expected_empty()}</p>
+          {/if}
         </div>
-        {#if ledger.expectedAbsorbed.length > 0}
-          <ul class="flex flex-wrap gap-1">
-            {#each ledger.expectedAbsorbed.slice(0, 24) as item (item.tag)}
-              {@const resolved = resolvedByTag.get(normalizeTag(item.tag))}
-              {@const other = primaryOtherName(resolved, item.tag)}
-              <li
-                class="inline-flex items-center gap-1 rounded-sm border border-ok/35 bg-bg1/85 px-1.5 py-0.5 text-2xs"
-                title={otherNamesTooltip(item.tag, resolved)}
-              >
-                <span class="font-mono text-fg">{item.tag}</span>
-                {#if other}
-                  <span class="text-fg3">{other}</span>
-                {/if}
-                <span class="font-mono text-ok tabular-nums">
-                  {item.source === "prior_omitted"
-                    ? m.preflight_absorbed_prior()
-                    : `${Math.round(item.ratio * 100)}%`}
-                </span>
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <p class="text-2xs text-fg3">{m.preflight_expected_empty()}</p>
-        {/if}
-      </div>
+      {/if}
 
       <!-- 3. 底模先验校准建议 + 定向补采缺口 -->
       <div

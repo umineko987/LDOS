@@ -25,6 +25,7 @@
     type ExportPlan,
     type ExportRename,
   } from "#lib/api/queries/exports.ts";
+  import type { KnowledgePersonalCardKind } from "#lib/api/queries/knowledge.ts";
   import {
     datasetProvenanceQuery,
     datasetSameFaceAuditQuery,
@@ -123,9 +124,12 @@
   const primaryEntity = $derived(
     primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
   );
+  const entityPriorKind = $derived<"character" | "artist" | null>(
+    primaryEntity?.kind === "character" || primaryEntity?.kind === "artist" ? primaryEntity.kind : null,
+  );
   const entityPrior = createQuery(() => ({
-    ...knowledgeEntityPriorQuery(api, primaryEntity?.kind ?? "character", primaryEntity?.canonicalTag ?? ""),
-    enabled: !brief.unlistedOc && Boolean(primaryEntity?.canonicalTag),
+    ...knowledgeEntityPriorQuery(api, entityPriorKind ?? "character", primaryEntity?.canonicalTag ?? ""),
+    enabled: !brief.unlistedOc && entityPriorKind !== null && Boolean(primaryEntity?.canonicalTag),
   }));
   const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
   const artistPrior = $derived(brief.unlistedOc ? null : entityProfileToArtistPrior(entityPrior.data));
@@ -280,6 +284,7 @@
       return {
         assetId: item.asset_id,
         tags: item.tags,
+        text: item.text,
         clusterId: clusterMap?.get(item.asset_id) ?? null,
         author: prov?.author || null,
         artists: prov?.artists,
@@ -300,11 +305,11 @@
 
   const hasSucceededExport = $derived(records.some((record) => record.status === "succeeded"));
 
-  // ---- Tier 3 沉淀为本地实体档案 ----
+  // ---- 保存为本地实体模板 ----
   let cardDialogOpen = $state(false);
   let cardSaving = $state(false);
   let cardError = $state<string | null>(null);
-  let cardKind = $state<"character" | "style">("character");
+  let cardKind = $state<KnowledgePersonalCardKind>("character");
   let cardName = $state("");
   let cardCanonicalTag = $state("");
   let cardIsOc = $state(false);
@@ -372,6 +377,7 @@
   const cardKinds = $derived([
     { value: "character" as const, label: m.dataset_kind_character() },
     { value: "style" as const, label: m.dataset_kind_style() },
+    { value: "concept" as const, label: m.dataset_kind_concept() },
   ]);
 
   const ISSUES: Record<ExportFormIssue, () => string> = {
@@ -761,7 +767,7 @@
       </div>
 
       <label class="flex flex-col gap-1 text-xs text-fg2">
-        {m.preflight_card_looks()}
+        {cardKind === "concept" ? m.preflight_card_concept_tags() : m.preflight_card_looks()}
         <Input
           bind:value={cardLooksText}
           disabled={cardSaving}
