@@ -93,7 +93,11 @@ func (s *Service) InstalledBytes(key string) int64 {
 	return total
 }
 
-const dinoRepository = "facebookresearch_dinov2_7764ea0f912e53c92e82eb78a2a1631e92725fc8"
+const (
+	dinoRepository         = "facebookresearch_dinov2_7764ea0f912e53c92e82eb78a2a1631e92725fc8"
+	KaloscopeStyleKey      = "kaloscope-style"
+	kaloscopeStyleRevision = "9943edc1c2baaa6b496e1e71be8f161cb7be8252"
+)
 
 type modelFile struct {
 	Path, URL, Hash string
@@ -107,5 +111,11 @@ func defaultModelFiles() map[string][]modelFile {
 		"completeness": {{"review_filters/completeness_mobilenetv3_v2.2_dist.onnx", "https://huggingface.co/deepghs/anime_completeness/resolve/315b0207c474c7dd0e9f6e282a51ffe00f3f11bd/mobilenetv3_v2.2_dist/model.onnx", "41908bb124475dd853707452743ce4599fb03c4adacbd4188d8e35fd8705256f", 16827558}},
 		"monochrome":   {{"review_filters/monochrome_mobilenetv3_large_100_dist.onnx", "https://huggingface.co/deepghs/monochrome_detect/resolve/15df450f9d1c74e192bc15514e90c8a864b56b86/mobilenetv3_large_100_dist/model.onnx", "73d0a20dc80958467956b963bf32ec5fe597d05d6d09e1d1d7c57ba4883ed070", 16822434}},
 		"ccip":         {{"review_filters/ccip_feat.onnx", "https://huggingface.co/deepghs/ccip_onnx/resolve/eb2acdd29af1703388d3d0c04221add322bc9110/ccip-caformer-24-randaug-pruned/model_feat.onnx", "4ea118d16496274f4f6e08d3afc768cc592389e8f7f32f8732ce2215c228ac5f", 150248245}, {"review_filters/ccip_metric.onnx", "https://huggingface.co/deepghs/ccip_onnx/resolve/eb2acdd29af1703388d3d0c04221add322bc9110/ccip-caformer-24-randaug-pruned/model_metrics.onnx", "7e4646fdfbe369ad485b227ec47ac4092c98b8deef3af44e19fdbd8ba7bc25c1", 1649}},
+		// Optional Dual-Lens Style Atlas model (LSNet-XL 448x448 ONNX, Apache-2.0, non-gated).
+		// Must stay optional and never block /readyz when uninstalled.
+		KaloscopeStyleKey: {
+			{"kaloscope/kaloscope_2-0.onnx", "https://huggingface.co/DraconicDragon/Kaloscope-onnx/resolve/" + kaloscopeStyleRevision + "/v2.0/kaloscope_2-0.onnx", "b50ab39b8986a2da9c4070226fb7f1009a34896ddf3c316156a84c64b0433219", 733886867},
+			{"kaloscope/class_mapping.csv", "https://huggingface.co/DraconicDragon/Kaloscope-onnx/resolve/" + kaloscopeStyleRevision + "/v2.0/class_mapping.csv", "45aa78dacd9751de1c7a7293237845072c093dc915b72f1d4b5597ea2ff92cd4", 750182},
+		},
 	}
 }

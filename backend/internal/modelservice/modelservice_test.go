@@ -505,3 +505,155 @@ func TestDownloadIntegrityAndProxyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestKaloscopeStyleOptionalRegistrationAndInstall(t *testing.T) {
+	s := testService(t)
+	ctx := context.Background()
+
+	// Pinned catalog metadata must be present and strictly optional.
+	files := s.dedupFiles[KaloscopeStyleKey]
+	if len(files) != 2 {
+		t.Fatalf("expected 2 pinned kaloscope files, got %d", len(files))
+	}
+	if !strings.Contains(files[0].URL, kaloscopeStyleRevision+"/v2.0/kaloscope_2-0.onnx") || !strings.Contains(files[1].URL, kaloscopeStyleRevision+"/v2.0/class_mapping.csv") {
+		t.Fatalf("unexpected kaloscope URLs: %+v", files)
+	}
+	if s.KaloscopeInstalled() {
+		t.Fatal("kaloscope should start uninstalled")
+	}
+
+	listing, e := s.ListModels(ctx)
+	must(t, e)
+	var item Record
+	for _, row := range listing["items"].([]Record) {
+		if row["key"] == KaloscopeStyleKey {
+			item = row
+			break
+		}
+	}
+	if item == nil {
+		t.Fatal("kaloscope-style missing from ListModels")
+	}
+	if item["family"] != "dedup" || item["status"] != "missing" || item["gated"] != false || item["license"] != "Apache-2.0" {
+		t.Fatalf("unexpected kaloscope catalog item: %#v", item)
+	}
+	if item["size_bytes"].(int64) != 733886867+750182 {
+		t.Fatalf("unexpected kaloscope size_bytes: %v", item["size_bytes"])
+	}
+	if len(item["installs_with"].([]string)) != 0 {
+		t.Fatalf("kaloscope should install independently: %v", item["installs_with"])
+	}
+	// Must NOT appear in tagger catalog.
+	for _, row := range s.ModelCatalog() {
+		if row["key"] == KaloscopeStyleKey {
+			t.Fatal("kaloscope-style must not pollute tagger ModelCatalog")
+		}
+	}
+
+	// Install through mirror + HF token + proxy pool lease, verifying SHA-256 and atomic publish.
+	onnxPayload := []byte("synthetic kaloscope onnx payload")
+	csvPayload := []byte("class_id,class_name\n0,artist_a\n1,artist_b\n")
+	onnxSum := sha256.Sum256(onnxPayload)
+	csvSum := sha256.Sum256(csvPayload)
+	s.dedupFiles[KaloscopeStyleKey] = []modelFile{
+		{Path: files[0].Path, URL: files[0].URL, Hash: hex.EncodeToString(onnxSum[:]), Size: int64(len(onnxPayload))},
+		{Path: files[1].Path, URL: files[1].URL, Hash: hex.EncodeToString(csvSum[:]), Size: int64(len(csvPayload))},
+	}
+
+	secret := "hf_kaloscope_token"
+	var requestedPaths []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			t.Errorf("missing HF bearer token on mirrored kaloscope fetch")
+		}
+		mu.Lock()
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "kaloscope_2-0.onnx"):
+			_, _ = w.Write(onnxPayload)
+		case strings.HasSuffix(r.URL.Path, "class_mapping.csv"):
+			_, _ = w.Write(csvPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	pool := &testPool{endpoint: "http://127.0.0.1:1"}
+	s.deps.Downloads = downloads.NewWithPool(s.deps.Settings.RuntimeDir, pool)
+	_, e = s.deps.Downloads.Update(downloads.Update{HFMirror: downloads.String(server.URL), HFToken: downloads.String(secret), ProxyMode: downloads.String("pool")})
+	must(t, e)
+	s.deps.Options.Client = func(env downloads.Environment) (*http.Client, error) {
+		if env.ProxySource != "pool" {
+			t.Errorf("expected pool proxy lease, got %q", env.ProxySource)
+		}
+		return server.Client(), nil
+	}
+
+	started, e := s.Install(ctx, []string{KaloscopeStyleKey}, false)
+	must(t, e)
+	startedOps := started["started"].([]Record)
+	if len(startedOps) != 1 || startedOps[0]["family"] != "dedup" {
+		t.Fatalf("unexpected install start response: %#v", startedOps)
+	}
+
+	s.mu.Lock()
+	op := s.setup
+	s.mu.Unlock()
+	if op != nil {
+		select {
+		case <-op.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("kaloscope setup did not finish")
+		}
+	}
+
+	if !s.KaloscopeInstalled() {
+		status, _ := s.SetupStatus(ctx)
+		t.Fatalf("kaloscope should be installed after setup: %#v", status)
+	}
+	pool.mu.Lock()
+	a, r := pool.acquired, pool.released
+	pool.mu.Unlock()
+	if a != 1 || r != 1 {
+		t.Fatalf("expected 1 acquired and 1 released lease, got %d/%d", a, r)
+	}
+	mu.Lock()
+	paths := append([]string{}, requestedPaths...)
+	mu.Unlock()
+	if len(paths) != 2 {
+		t.Fatalf("expected 2 mirrored downloads, got %v", paths)
+	}
+
+	// Installing kaloscope-style alone must not mutate dedup.enabled in config.json.
+	var saved Record
+	must(t, readJSON(s.deps.Settings.Path, &saved))
+	if saved["dedup"].(map[string]any)["enabled"] != false {
+		t.Fatalf("kaloscope install unexpectedly flipped dedup.enabled: %#v", saved)
+	}
+
+	after, e := s.ListModels(ctx)
+	must(t, e)
+	for _, row := range after["items"].([]Record) {
+		if row["key"] == KaloscopeStyleKey {
+			if row["status"] != "installed" || row["installed_bytes"].(int64) != int64(len(onnxPayload)+len(csvPayload)) {
+				t.Fatalf("unexpected installed kaloscope row: %#v", row)
+			}
+		}
+		if row["key"] == "dino" && row["status"] != "missing" {
+			t.Fatalf("installing kaloscope should not mark dino installed: %#v", row)
+		}
+	}
+
+	// Symlinked weight file must be rejected by KaloscopeInstalled.
+	target := filepath.Join(s.deps.Settings.Dedup.ModelDir, files[0].Path)
+	decoy := filepath.Join(t.TempDir(), "decoy.onnx")
+	must(t, os.WriteFile(decoy, onnxPayload, 0600))
+	must(t, os.Remove(target))
+	must(t, os.Symlink(decoy, target))
+	if s.KaloscopeInstalled() {
+		t.Fatal("symlinked kaloscope weight must not be accepted as installed")
+	}
+}

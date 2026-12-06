@@ -30,6 +30,11 @@ var dedupEntries = []dedupEntry{
 	{"completeness", "画面完整度（anime_completeness）", "completeness", "", "https://huggingface.co/deepghs/anime_completeness", []string{"clean"}},
 	{"monochrome", "单色检测（monochrome_detect）", "monochrome", "", "https://huggingface.co/deepghs/monochrome_detect", []string{"clean"}},
 	{"ccip", "角色一致性（CCIP）", "ccip", "", "https://huggingface.co/deepghs/ccip_onnx", []string{"clean"}},
+	{KaloscopeStyleKey, "画风特征（Kaloscope 2.0）", KaloscopeStyleKey, "Apache-2.0", "https://huggingface.co/DraconicDragon/Kaloscope-onnx", []string{"atlas"}},
+}
+
+func isFilterModel(name string) bool {
+	return name == "completeness" || name == "monochrome" || name == "ccip"
 }
 
 func (s *Service) modelProgress(key string) (int64, int64) {
@@ -64,6 +69,26 @@ func (s *Service) basicInstalled(key string) bool {
 	if key == "dino" {
 		p := filepath.Join(s.deps.Settings.Dedup.ModelDir, "torch", "hub", dinoRepository, "hubconf.py")
 		return safePath(p) == nil && fileSize(p) > 0
+	}
+	return true
+}
+
+// KaloscopeInstalled reports whether the optional Kaloscope style model files are present
+// with expected regular-file sizes. Uninstalled state never degrades /readyz.
+func (s *Service) KaloscopeInstalled() bool {
+	files := s.dedupFiles[KaloscopeStyleKey]
+	if len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		p := filepath.Join(s.deps.Settings.Dedup.ModelDir, f.Path)
+		if safePath(p) != nil {
+			return false
+		}
+		st, e := os.Lstat(p)
+		if e != nil || !st.Mode().IsRegular() || st.Size() == 0 || (f.Size > 0 && st.Size() != f.Size) {
+			return false
+		}
 	}
 	return true
 }
@@ -147,6 +172,8 @@ func (s *Service) setupStatus(ctx context.Context) (Record, string, error) {
 		d, t := s.modelProgress(key)
 		models[key] = Record{"installed": caps[key].Available, "downloaded_bytes": d, "expected_bytes": t}
 	}
+	kd, kt := s.modelProgress(KaloscopeStyleKey)
+	models[KaloscopeStyleKey] = Record{"installed": s.KaloscopeInstalled(), "downloaded_bytes": kd, "expected_bytes": kt}
 	return Record{"phase": phase, "enabled": enabled, "installed": sscd && dino, "using_proxy": phase == "installing" && proxy, "downloaded_bytes": done, "expected_bytes": total, "message": message, "requested_models": selected, "review_filters": map[string]Capability{"filter_monochrome": caps["monochrome"], "filter_sketch": caps["completeness"], "filter_character": caps["ccip"]}, "models": models}, enableFailure, nil
 }
 func (s *Service) ListModels(ctx context.Context) (Record, error) {
@@ -364,7 +391,7 @@ func (s *Service) InstallSetup(ctx context.Context, proxy string, models []strin
 		return nil, failure(422, "invalid_model_proxy", "模型选择无效")
 	}
 	for _, v := range models {
-		if v != "dedup" && v != "completeness" && v != "monochrome" && v != "ccip" {
+		if v != "dedup" && !isFilterModel(v) && v != KaloscopeStyleKey {
 			return nil, failure(422, "invalid_model_proxy", "模型选择无效")
 		}
 	}
@@ -436,7 +463,11 @@ func (s *Service) startSetupLocked(models []string, env downloads.Environment) {
 		e := s.runSetup(ctx, op, env)
 		status, message, phase := "succeeded", "模型已安装并启用", "ready"
 		if !contains(models, "dedup") {
-			message = "过滤模型已准备并通过 CPU 推理校验"
+			if len(models) == 1 && models[0] == KaloscopeStyleKey {
+				message = "画风特征模型（Kaloscope 2.0）已下载并完成完整性校验"
+			} else {
+				message = "过滤模型已准备并通过 CPU 推理校验"
+			}
 		}
 		var api *Error
 		if e != nil {
@@ -494,21 +525,30 @@ func (s *Service) runSetup(ctx context.Context, op *operation, env downloads.Env
 		}
 	}
 	updates := map[string]any{}
-	python := s.Settings().Dedup.PythonExecutable
-	if _, e = exec.LookPath(python); e != nil {
-		fallback := filepath.Join(filepath.Dir(s.deps.Settings.Dedup.CoreScript), ".venv", "bin", "python")
-		if _, e = exec.LookPath(fallback); e != nil {
-			return e
+	needDedup := contains(op.models, "dedup")
+	filters := []string{}
+	for _, v := range op.models {
+		if isFilterModel(v) {
+			filters = append(filters, v)
 		}
-		python = fallback
-		s.mu.Lock()
-		s.dedupPython = fallback
-		s.mu.Unlock()
 	}
-	if python != s.deps.Settings.Dedup.PythonExecutable {
-		updates["python_executable"] = python
+	python := s.Settings().Dedup.PythonExecutable
+	if needDedup || len(filters) > 0 {
+		if _, e = exec.LookPath(python); e != nil {
+			fallback := filepath.Join(filepath.Dir(s.deps.Settings.Dedup.CoreScript), ".venv", "bin", "python")
+			if _, e = exec.LookPath(fallback); e != nil {
+				return e
+			}
+			python = fallback
+			s.mu.Lock()
+			s.dedupPython = fallback
+			s.mu.Unlock()
+		}
+		if python != s.deps.Settings.Dedup.PythonExecutable {
+			updates["python_executable"] = python
+		}
 	}
-	if contains(op.models, "dedup") {
+	if needDedup {
 		if e = s.installDINORepository(ctx, client); e != nil {
 			return e
 		}
@@ -521,12 +561,6 @@ func (s *Service) runSetup(ctx context.Context, op *operation, env downloads.Env
 			return e
 		}
 		updates["enabled"] = true
-	}
-	filters := []string{}
-	for _, v := range op.models {
-		if v != "dedup" {
-			filters = append(filters, v)
-		}
 	}
 	if len(filters) > 0 {
 		s.probeMu.Lock()
