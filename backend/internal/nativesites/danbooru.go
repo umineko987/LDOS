@@ -256,13 +256,14 @@ type danbooruPost struct {
 	Artists    string      `json:"tag_string_artist"`
 	Copyrights string      `json:"tag_string_copyright"`
 	Characters string      `json:"tag_string_character"`
+	MetaTags   string      `json:"tag_string_meta"`
 	Source     string      `json:"source"`
 	Preview    string      `json:"preview_file_url"`
 	Sample     string      `json:"large_file_url"`
 	File       string      `json:"file_url"`
 	Extension  string      `json:"file_ext"`
 	Rating     string      `json:"rating"`
-	Score      int         `json:"score"`
+	Score      *int        `json:"score"`
 	Width      int         `json:"image_width"`
 	Height     int         `json:"image_height"`
 	Asset      struct {
@@ -287,9 +288,15 @@ func (p danbooruPost) item(in Input) Item {
 		item.AuthorURL = danbooruRoot + "/artists?" + url.Values{"search[name]": {artists[0]}}.Encode()
 		item.Meta["artists"] = artists
 	}
-	item.Meta["rating"], item.Meta["score"] = p.Rating, p.Score
+	item.Meta["rating"] = p.Rating
+	if p.Score != nil {
+		item.Meta["score"] = *p.Score
+	}
 	item.Meta["width"], item.Meta["height"] = p.Width, p.Height
 	item.Meta["characters"] = strings.Fields(p.Characters)
+	if metaTags := strings.Fields(p.MetaTags); len(metaTags) > 0 {
+		item.Meta["meta_tags"] = metaTags
+	}
 	if source := danbooruSourceURL(p.Source); source != "" {
 		item.Meta["source_url"] = source
 	}

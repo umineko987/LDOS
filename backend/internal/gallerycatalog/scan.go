@@ -3,6 +3,7 @@ package gallerycatalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path"
@@ -115,9 +116,16 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 			return e
 		}
 		pairs := map[string]int{}
+		jsonFiles := map[string]bool{}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink == 0 && !entry.IsDir() && SupportedImage(entry.Name()) {
-				pairs[CaptionRelativePath(entry.Name())]++
+			if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if SupportedImage(name) {
+				pairs[CaptionRelativePath(name)]++
+			} else if strings.HasSuffix(name, ".json") {
+				jsonFiles[name] = true
 			}
 		}
 		for _, entry := range entries {
@@ -186,6 +194,12 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 			a := Row{"relative_path": rel, "name": entry.Name(), "extension": strings.ToLower(path.Ext(rel)), "size_bytes": st.Size, "modified_ns": st.Modified, "format": format, "width": width, "height": height, "read_state": readState, "error_code": code, "txt_relative_path": txtRel, "txt_size_bytes": ts.Size, "txt_modified_ns": ts.Modified, "txt_sha256": "", "txt_state": state, "txt_content": content}
 			if exists {
 				a["txt_sha256"] = digest(bytes)
+			}
+			if jsonFiles[entry.Name()+".json"] {
+				if prov, _, provVersion := root.readNativeProvenanceSnapshot(rel); prov != nil {
+					a["provenance"] = prov
+					a["provenance_version"] = provVersion
+				}
 			}
 			assets = append(assets, a)
 			for d := parentRelative(rel); ; d = parentRelative(d) {
@@ -369,6 +383,26 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			if e = refreshFTSTx(ctx, tx, a, str(a, "txt_content")); e != nil {
 				return e
 			}
+			if prov, ok := a["provenance"].(*NativeProvenance); ok && prov != nil {
+				if e = upsertAssetProvenanceTx(ctx, tx, aid, sid, prov, str(a, "provenance_version"), at); e != nil {
+					return e
+				}
+			} else {
+				if _, e = tx.ExecContext(ctx, "DELETE FROM gallery_asset_provenance WHERE asset_id=?", aid); e != nil {
+					return e
+				}
+			}
+		}
+		if _, e = tx.ExecContext(ctx, `
+			DELETE FROM gallery_asset_provenance
+			WHERE source_id=?
+			  AND NOT EXISTS (
+				SELECT 1 FROM gallery_assets a
+				WHERE a.id=gallery_asset_provenance.asset_id
+				  AND a.source_id=?
+				  AND a.lifecycle_state='active'
+			  )`, sid, sid); e != nil {
+			return e
 		}
 		state := str(current, "dedup_state")
 		if truth(current, "dedup_required") && contentChanged && num(current, "dedup_applied_version") > 0 {
@@ -393,6 +427,68 @@ func upsertDirectoryTx(ctx context.Context, tx *sql.Tx, sid, rel, rootName strin
 	}
 	_, e := tx.ExecContext(ctx, `INSERT INTO gallery_directories(id,source_id,parent_id,relative_path,name,sort_key,indexed_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,sort_key=excluded.sort_key,indexed_version=excluded.indexed_version,lifecycle_state='active',updated_at=excluded.updated_at`, DirectoryID(sid, rel), sid, parent, rel, name, NaturalSortKey(name), indexed, at, at)
 	return e
+}
+
+func jsonStringSlice(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func upsertAssetProvenanceTx(ctx context.Context, tx *sql.Tx, assetID, sourceID string, p *NativeProvenance, sidecarVersion string, at float64) error {
+	pubUnix, pubSource, pubConfidence := CalibratePublishedAt(p)
+	var publishedAt any
+	if pubUnix > 0 {
+		publishedAt = pubUnix
+	}
+	var score any
+	if p.Score != nil {
+		score = *p.Score
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO gallery_asset_provenance(
+			asset_id,source_id,site,work_id,page,
+			source_url,upstream_source_url,author,title,quality,
+			rating,score,published_raw,published_at,published_source,published_confidence,
+			artists_json,characters_json,copyrights_json,tags_json,meta_tags_json,
+			sidecar_version,updated_at
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(asset_id) DO UPDATE SET
+			source_id=excluded.source_id,
+			site=excluded.site,
+			work_id=excluded.work_id,
+			page=excluded.page,
+			source_url=excluded.source_url,
+			upstream_source_url=excluded.upstream_source_url,
+			author=excluded.author,
+			title=excluded.title,
+			quality=excluded.quality,
+			rating=excluded.rating,
+			score=excluded.score,
+			published_raw=excluded.published_raw,
+			published_at=excluded.published_at,
+			published_source=excluded.published_source,
+			published_confidence=excluded.published_confidence,
+			artists_json=excluded.artists_json,
+			characters_json=excluded.characters_json,
+			copyrights_json=excluded.copyrights_json,
+			tags_json=excluded.tags_json,
+			meta_tags_json=excluded.meta_tags_json,
+			sidecar_version=excluded.sidecar_version,
+			updated_at=excluded.updated_at`,
+		assetID, sourceID, p.Site, p.WorkID, p.Page,
+		p.SourceURL, p.UpstreamSourceURL, p.Author, p.Title, p.Quality,
+		p.Rating, score, p.Date, publishedAt, pubSource, pubConfidence,
+		jsonStringSlice(p.Artists), jsonStringSlice(p.Characters), jsonStringSlice(p.Copyrights),
+		jsonStringSlice(p.Tags), jsonStringSlice(p.MetaTags),
+		sidecarVersion, at,
+	)
+	return err
 }
 
 type scanOperation struct {

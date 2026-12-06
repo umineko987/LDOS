@@ -7,7 +7,7 @@ import (
 )
 
 func TestUnknownHistoricalSchemaRejected(t *testing.T) {
-	for _, table := range []string{"tasks", "datasets"} {
+	for _, table := range []string{"tasks", "datasets", "gallery_asset_provenance"} {
 		t.Run(table, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unknown.sqlite")
 			s, err := Open(path)
@@ -16,8 +16,11 @@ func TestUnknownHistoricalSchemaRejected(t *testing.T) {
 			check(t, s.Close())
 			db := rawDatabase(t, path)
 			column := "artifact_bytes"
-			if table == "datasets" {
+			switch table {
+			case "datasets":
 				column = "trigger_word"
+			case "gallery_asset_provenance":
+				column = "published_confidence"
 			}
 			_, err = db.Exec("ALTER TABLE " + table + " DROP COLUMN " + column)
 			check(t, err)

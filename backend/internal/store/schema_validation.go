@@ -57,6 +57,7 @@ var requiredSchemaColumns = []struct{ table, columns string }{
 	{"dataset_stage_runs", "id dataset_id stage status ref_id input_digest stats_json error_code created_at updated_at finished_at"},
 	{"dataset_triage_undo_batches", "id dataset_id stage run_id groups_json created_at"},
 	{"gallery_asset_keeps", "asset_id"},
+	{"gallery_asset_provenance", "asset_id source_id site work_id page source_url upstream_source_url author title quality rating score published_raw published_at published_source published_confidence artists_json characters_json copyrights_json tags_json meta_tags_json sidecar_version updated_at"},
 	{"caption_batches", "id dataset_id source_id kind params_json stats_json created_at undone_at undo_stats_json state"},
 	{"caption_batch_items", "batch_id asset_id before_text before_version after_text after_version tagger_tags_json write_state undo_state before_bom"},
 }

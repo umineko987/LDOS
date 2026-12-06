@@ -316,3 +316,23 @@ CREATE TABLE IF NOT EXISTS danbooru_collect_requests (
  request_key TEXT NOT NULL, tokens_json TEXT NOT NULL, plan_json TEXT NOT NULL,
  result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(dataset_id, request_key)
 );
+
+-- Indexed multi-site provenance projections from native .json sidecars (v22).
+-- Observed source facts only; strictly separate from editable .txt / dataset_captions.
+CREATE TABLE IF NOT EXISTS gallery_asset_provenance (
+ asset_id TEXT PRIMARY KEY REFERENCES gallery_assets(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL REFERENCES gallery_sources(id) ON DELETE CASCADE,
+ site TEXT NOT NULL DEFAULT '', work_id TEXT NOT NULL DEFAULT '', page INTEGER NOT NULL DEFAULT 0,
+ source_url TEXT NOT NULL DEFAULT '', upstream_source_url TEXT NOT NULL DEFAULT '',
+ author TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', quality TEXT NOT NULL DEFAULT '',
+ rating TEXT NOT NULL DEFAULT '', score INTEGER,
+ published_raw TEXT NOT NULL DEFAULT '', published_at INTEGER,
+ published_source TEXT NOT NULL DEFAULT '', published_confidence TEXT NOT NULL DEFAULT '',
+ artists_json TEXT NOT NULL DEFAULT '[]', characters_json TEXT NOT NULL DEFAULT '[]',
+ copyrights_json TEXT NOT NULL DEFAULT '[]', tags_json TEXT NOT NULL DEFAULT '[]',
+ meta_tags_json TEXT NOT NULL DEFAULT '[]',
+ sidecar_version TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_source_site ON gallery_asset_provenance(source_id, site);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_published_at ON gallery_asset_provenance(published_at);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_author ON gallery_asset_provenance(author);

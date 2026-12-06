@@ -9,9 +9,10 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 21
+const CurrentSchemaVersion = 22
 const captionOwnerSchemaVersion = 19
 const redesignV21SchemaVersion = 21
+const provenanceV22SchemaVersion = 22
 
 //go:embed schema.sql
 var schemaSQL string
@@ -100,6 +101,11 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		if version < redesignV21SchemaVersion {
 			if err := migrateRedesignV21(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if version < provenanceV22SchemaVersion {
+			if err := migrateProvenanceV22(ctx, tx); err != nil {
 				return err
 			}
 		}

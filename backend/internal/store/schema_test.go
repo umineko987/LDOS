@@ -17,7 +17,7 @@ func rawDatabase(t *testing.T, path string) *sql.DB {
 }
 
 func TestHistoricalAdditiveUpgrades(t *testing.T) {
-	for _, version := range []int{1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20} {
+	for _, version := range []int{1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "historical.sqlite")
 			s, err := Open(path)
@@ -27,6 +27,10 @@ func TestHistoricalAdditiveUpgrades(t *testing.T) {
 			db := rawDatabase(t, path)
 			_, err = db.Exec("UPDATE meta SET value=? WHERE key='schema_version'", strconv.Itoa(version))
 			check(t, err)
+			if version < provenanceV22SchemaVersion {
+				_, err = db.Exec("DROP TABLE IF EXISTS gallery_asset_provenance")
+				check(t, err)
+			}
 			// Recreate only documented historical omissions in this temporary DB.
 			for _, col := range additiveColumns {
 				remove := false

@@ -487,6 +487,7 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	for _, name := range []string{
 		"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches",
 		"dataset_pinned_assets", "trash_batches", "dataset_stage_state", "dataset_run_findings", "dataset_captions",
+		"gallery_asset_provenance",
 	} {
 		if _, ok := layout[name]; !ok {
 			t.Fatalf("missing native table %s", name)

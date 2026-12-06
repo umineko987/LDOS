@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -96,6 +97,13 @@ func Download(ctx context.Context, c *Client, in Input, root string, onFile func
 				Site: in.Site, WorkID: workID, Page: media.Page,
 				SourceURL: downloadSourceURL(in.Site, workID, item), Quality: media.Quality,
 				Author: item.Author, Title: item.Title, Tags: item.Tags, Date: item.Date,
+				Artists:           metaStrings(item.Meta, "artists"),
+				Characters:        metaStrings(item.Meta, "characters"),
+				Copyrights:        metaStrings(item.Meta, "copyrights"),
+				MetaTags:          metaStrings(item.Meta, "meta_tags"),
+				Rating:            metaString(item.Meta, "rating"),
+				Score:             metaIntPtr(item.Meta, "score"),
+				UpstreamSourceURL: downloadUpstreamSourceURL(metaString(item.Meta, "source_url")),
 			}
 			name, err := downloadPosition(ctx, c, dir, in.Site, work, page, stem, media, declaration, meta, in.MediaIdleTimeout)
 			if err != nil {
@@ -180,6 +188,94 @@ func downloadSourceURL(site, workID string, item Item) string {
 	}
 	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
 	return u.String()
+}
+
+func downloadUpstreamSourceURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return ""
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return ""
+	}
+	for key := range q {
+		lower := strings.ToLower(key)
+		if danbooruSecretParameter(lower) || lower == "token" || lower == "auth_token" || lower == "sig" || lower == "signature" {
+			return ""
+		}
+	}
+	u.Fragment, u.RawFragment = "", ""
+	return u.String()
+}
+
+func metaStrings(meta map[string]any, key string) []string {
+	if meta == nil {
+		return nil
+	}
+	switch raw := meta[key].(type) {
+	case []string:
+		var out []string
+		for _, v := range raw {
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		var out []string
+		for _, v := range raw {
+			if s, ok := v.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func metaString(meta map[string]any, key string) string {
+	if meta == nil {
+		return ""
+	}
+	s, _ := meta[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func metaIntPtr(meta map[string]any, key string) *int {
+	if meta == nil {
+		return nil
+	}
+	raw, ok := meta[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case int:
+		n := v
+		return &n
+	case *int:
+		if v == nil {
+			return nil
+		}
+		n := *v
+		return &n
+	case int64:
+		n := int(v)
+		return &n
+	case float64:
+		n := int(v)
+		return &n
+	case json.Number:
+		if parsed, err := v.Int64(); err == nil {
+			n := int(parsed)
+			return &n
+		}
+	}
+	return nil
 }
 
 func downloadMedia(ctx context.Context, c *Client, site string, m Media, declaration string, idle time.Duration) (*http.Response, *bufio.Reader, string, error) {

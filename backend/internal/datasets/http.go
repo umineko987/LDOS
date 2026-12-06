@@ -67,6 +67,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Funnel(r.Context(), r.PathValue("dataset_id"))
 		return v, 200, e
 	})
+	bind("GET /api/v1/datasets/{dataset_id}/provenance", func(r *http.Request) (any, int, error) {
+		v, e := s.Provenance(r.Context(), r.PathValue("dataset_id"))
+		return v, 200, e
+	})
 	bind("GET /api/v1/datasets/{dataset_id}/roots", func(r *http.Request) (any, int, error) {
 		v, e := s.ListRoots(r.Context(), r.PathValue("dataset_id"))
 		return Record{"items": v}, 200, e
