@@ -65,19 +65,23 @@ func TestResolveCharacterViaKnowledgePackAndCrossSitePixiv(t *testing.T) {
 		t.Fatalf("expected cross-site pixiv_tags on character: %+v", res.ResolvedEntity)
 	}
 	hasDanbooruMain, hasDanbooruClean, hasPixiv := false, false, false
+	danbooruCount := 0
 	for _, src := range res.Sources {
-		if src.Site == "danbooru" && src.Query == "hu_tao_(genshin_impact)" {
-			hasDanbooruMain = true
-		}
-		if src.Site == "danbooru" && strings.Contains(src.Query, "-comic -4koma -monochrome -chibi") {
-			hasDanbooruClean = true
+		if src.Site == "danbooru" {
+			danbooruCount++
+			if src.ID == "danbooru:character:hu_tao_(genshin_impact)" && src.Query == "hu_tao_(genshin_impact)" {
+				hasDanbooruMain = true
+			}
+			if strings.HasPrefix(src.ID, "danbooru:character_clean:") || strings.Contains(src.Query, "-comic") {
+				hasDanbooruClean = true
+			}
 		}
 		if src.Site == "pixiv" && src.Kind == "search" && strings.HasPrefix(src.URL, "https://www.pixiv.net/search.php?") {
 			hasPixiv = true
 		}
 	}
-	if !hasDanbooruMain || !hasDanbooruClean || !hasPixiv {
-		t.Fatalf("expected danbooru main, clean exclude suggestion, and pixiv tag sources, got %+v", res.Sources)
+	if !hasDanbooruMain || hasDanbooruClean || danbooruCount != 1 || !hasPixiv {
+		t.Fatalf("expected single primary danbooru character source (no character_clean duplicate) and pixiv tag sources, got %+v", res.Sources)
 	}
 	if len(searched) == 0 {
 		t.Fatal("expected EH independent search to run for character")
@@ -173,5 +177,86 @@ func TestResolveArtistEnrichesKnowledgeAndWarnsWhenBanned(t *testing.T) {
 	}
 	if !foundWarning {
 		t.Fatalf("expected banned artist warning recommending Pixiv/X, got %+v", res.Warnings)
+	}
+}
+
+func TestResolveConceptAndAutoTagFallback(t *testing.T) {
+	ks := seedKnowledgeService(t)
+	var artistLookups int
+	var siteSearches []string
+	svc := New(Dependencies{
+		RequireDataset: func(context.Context, string) error { return nil },
+		Knowledge:      ks,
+		DanbooruReq:    func(context.Context) (discovery.Request, error) { return discovery.Request{}, nil },
+		CollectArtists: func(context.Context, discovery.Request, string) ([]discovery.ArtistIdentity, error) {
+			artistLookups++
+			return nil, nil
+		},
+		SearchSite: func(_ context.Context, site, keyword string, _ int) (map[string]any, error) {
+			siteSearches = append(siteSearches, site+":"+keyword)
+			return map[string]any{"candidates": []map[string]any{}}, nil
+		},
+	})
+
+	// 1. dataset_kind=concept + entity_kind=auto bypasses artist lookup and builds Danbooru + Pixiv + independent tag sources.
+	resConcept, err := svc.Resolve(t.Context(), "ds-concept", ResolveRequest{
+		Input:       "princess_carry",
+		EntityKind:  "auto",
+		DatasetKind: "concept",
+		Sites:       []string{"danbooru", "pixiv", "exhentai", "pawchive"},
+	})
+	if err != nil {
+		t.Fatalf("concept resolve failed: %v", err)
+	}
+	if artistLookups != 0 {
+		t.Fatalf("expected concept auto resolve to skip artist directory lookup, got %d lookups", artistLookups)
+	}
+	if resConcept.ResolvedEntity == nil || resConcept.ResolvedEntity.Kind != "tag" || resConcept.ResolvedEntity.CanonicalTag != "princess_carry" {
+		t.Fatalf("unexpected concept resolved_entity: %+v", resConcept.ResolvedEntity)
+	}
+	var hasDan, hasPixiv, hasPaw bool
+	for _, src := range resConcept.Sources {
+		switch src.ID {
+		case "danbooru:tag:princess_carry":
+			hasDan = src.AutoEnable && src.Query == "princess_carry"
+		case "pixiv:tag:princess_carry":
+			hasPixiv = src.Query == "princess_carry"
+		case "pawchive:search:princess_carry":
+			hasPaw = true
+		}
+	}
+	if !hasDan || !hasPixiv || !hasPaw {
+		t.Fatalf("expected Danbooru, Pixiv, and Pawchive sources for concept keyword, got %+v", resConcept.Sources)
+	}
+
+	// 2. entity_kind=auto with dataset_kind="" falls back to general Danbooru + Pixiv tag sources when both artist directory and Knowledge Pack return 0 matches.
+	resFallback, err := svc.Resolve(t.Context(), "ds-auto", ResolveRequest{
+		Input:      "sailor_collar",
+		EntityKind: "auto",
+		Sites:      []string{"danbooru", "pixiv", "exhentai"},
+	})
+	if err != nil {
+		t.Fatalf("auto fallback resolve failed: %v", err)
+	}
+	if artistLookups != 1 {
+		t.Fatalf("expected 1 artist directory lookup before fallback, got %d", artistLookups)
+	}
+	if resFallback.ResolvedEntity == nil || resFallback.ResolvedEntity.Kind != "tag" || resFallback.ResolvedEntity.CanonicalTag != "sailor_collar" {
+		t.Fatalf("unexpected fallback resolved_entity: %+v", resFallback.ResolvedEntity)
+	}
+	hasDan, hasPixiv = false, false
+	for _, src := range resFallback.Sources {
+		if src.ID == "danbooru:tag:sailor_collar" && src.AutoEnable {
+			hasDan = true
+		}
+		if src.ID == "pixiv:tag:sailor_collar" {
+			hasPixiv = true
+		}
+	}
+	if !hasDan || !hasPixiv {
+		t.Fatalf("expected Danbooru + Pixiv tag fallback sources for sailor_collar, got %+v", resFallback.Sources)
+	}
+	if len(siteSearches) == 0 {
+		t.Fatal("expected independent EH/Pawchive searches alongside tag fallback")
 	}
 }

@@ -14,8 +14,6 @@ import (
 	"ldos/backend/internal/redaction"
 )
 
-const characterCleanExcludes = "-comic -4koma -monochrome -chibi"
-
 func emptyKeywordResult() ResolveResponse {
 	return ResolveResponse{ResolvedMode: "keyword", Sources: []SourceSpec{}, SiteStatuses: []SiteStatus{}, Warnings: []string{}}
 }
@@ -63,7 +61,7 @@ func (s *Service) resolveKeyword(ctx context.Context, keyword string, sites []st
 		return ResolveResponse{}, problem(422, "invalid_collect_artist", "artist_id 只能用于画师解析")
 	}
 
-	if entityKind == "tag" {
+	if entityKind == "tag" || (entityKind == "auto" && datasetKind == "concept" && artistID == nil) {
 		return s.resolveTagKeyword(ctx, keyword, sites)
 	}
 	if entityKind == "character" || (entityKind == "auto" && datasetKind == "character" && artistID == nil) {
@@ -124,6 +122,12 @@ func (s *Service) resolveKeyword(ctx context.Context, keyword string, sites []st
 		} else if handled {
 			return kRes, nil
 		}
+	}
+
+	// Auto fallback to general Danbooru + Pixiv tag search when neither artist
+	// directory nor Knowledge Pack matched the keyword.
+	if res.Artist == nil && entityKind == "auto" {
+		return s.resolveTagKeyword(ctx, keyword, sites)
 	}
 
 	if res.Artist != nil {
@@ -422,20 +426,6 @@ func (s *Service) buildCharacterResponse(ctx context.Context, keyword string, si
 			DefaultMode: "top_n",
 			DefaultTopN: 50,
 			AutoEnable:  true,
-		})
-		cleanQuery := canonical + " " + characterCleanExcludes
-		res.Sources = append(res.Sources, SourceSpec{
-			ID:          "danbooru:character_clean:" + canonical,
-			Site:        "danbooru",
-			Kind:        "search",
-			Label:       canonical + " (排除漫画/Q版/黑白)",
-			Badge:       "tag",
-			Query:       cleanQuery,
-			URL:         "https://danbooru.donmai.us/posts?tags=" + url.QueryEscape(cleanQuery),
-			UnitKind:    "post",
-			DefaultMode: "top_n",
-			DefaultTopN: 50,
-			AutoEnable:  false,
 		})
 		statusSites = append(statusSites, "danbooru")
 	}

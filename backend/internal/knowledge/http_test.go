@@ -163,7 +163,71 @@ func TestHTTPAPIAllRoutes(t *testing.T) {
 		t.Fatalf("delete override HTTP %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 9. Personal Cards CRUD
+	// Bulk clear overrides via ?all=true
+	for _, ov := range []map[string]any{
+		{"scope": "global", "tag": "glasses", "lora_slot": SlotIdentityPermanent},
+		{"scope": "entity:frieren", "tag": "choker", "lora_slot": SlotIdentityMutable},
+	} {
+		rec = doJSON(t, mux, http.MethodPut, "/api/v1/knowledge/personal/overrides", ov)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seed override HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	rec = doJSON(t, mux, http.MethodDelete, "/api/v1/knowledge/personal/overrides?all=true", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear all overrides HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var clearRes struct {
+		Deleted      bool  `json:"deleted"`
+		DeletedCount int64 `json:"deleted_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &clearRes); err != nil || !clearRes.Deleted || clearRes.DeletedCount != 2 {
+		t.Fatalf("unexpected clear-all overrides response: %s (err=%v)", rec.Body.String(), err)
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/v1/knowledge/personal/overrides", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list overrides after clear HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ovList); err != nil || len(ovList.Items) != 0 {
+		t.Fatalf("expected 0 overrides after clear-all, got %+v", ovList)
+	}
+
+	// 9. Personal Cards CRUD (including concept kind and artist->style normalization)
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/knowledge/personal/cards", map[string]any{
+		"kind":          "concept",
+		"name":          "公主抱动作",
+		"canonical_tag": "princess_carry",
+		"notes":         "Concept LoRA card",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create concept card HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var conceptCard PersonalCard
+	if err := json.Unmarshal(rec.Body.Bytes(), &conceptCard); err != nil || conceptCard.Kind != "concept" {
+		t.Fatalf("unexpected concept card: %+v err=%v", conceptCard, err)
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/knowledge/personal/cards", map[string]any{
+		"kind":          "artist",
+		"name":          "兼容画师卡片",
+		"canonical_tag": "compat_artist",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create artist-normalized card HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var compatCard PersonalCard
+	if err := json.Unmarshal(rec.Body.Bytes(), &compatCard); err != nil || compatCard.Kind != "style" {
+		t.Fatalf("expected artist kind normalized to style, got %+v err=%v", compatCard, err)
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/v1/knowledge/personal/cards?kind=concept", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list concept cards HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var conceptList struct {
+		Items []PersonalCard `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &conceptList); err != nil || len(conceptList.Items) != 1 || conceptList.Items[0].ID != conceptCard.ID {
+		t.Fatalf("unexpected concept card list: %+v err=%v", conceptList, err)
+	}
 	rec = doJSON(t, mux, http.MethodPost, "/api/v1/knowledge/personal/cards", map[string]any{
 		"kind":                   "style",
 		"name":                   "我的赛璐璐画风",

@@ -602,8 +602,26 @@ def _resolution_quality(width: int, height: int) -> float:
         return 0.0
     size_factor = min(1.0, short_side / 768.0)
     aspect_ratio = long_side / short_side
-    aspect_factor = 1.0 if aspect_ratio <= 2.2 else max(0.25, 2.2 / aspect_ratio)
+    if aspect_ratio <= 2.2:
+        aspect_factor = 1.0
+    elif aspect_ratio <= 2.5:
+        aspect_factor = 2.2 / aspect_ratio
+    else:
+        # Softly attenuate extreme comic/4koma strip aspect ratios (> 2.5) so
+        # uncut pre-clean strips do not outrank clean single-panel portraits.
+        aspect_factor = max(0.05, (2.2 / aspect_ratio) * (2.5 / aspect_ratio) ** 2)
     return size_factor * aspect_factor
+
+
+def _aspect_strip_gate(width: int, height: int) -> float:
+    short_side = min(width, height)
+    long_side = max(width, height)
+    if short_side <= 0:
+        return 1.0
+    aspect_ratio = long_side / short_side
+    if aspect_ratio <= 2.5:
+        return 1.0
+    return max(0.35, (2.5 / aspect_ratio) ** 1.5)
 
 
 def analyze_recommend_ccip_anchors(
@@ -675,6 +693,7 @@ def analyze_recommend_ccip_anchors(
         global_centrality = math.exp(-global_med / DEFAULT_CCIP_REJECT_DISTANCE)
         medoid_score = 0.65 * local_centrality + 0.35 * global_centrality
         res_score = _resolution_quality(int(record["width"]), int(record["height"]))
+        aspect_gate = _aspect_strip_gate(int(record["width"]), int(record["height"]))
         solo_score = 0.5 if record.get("solo_score") is None else float(record["solo_score"])
         front_score = 0.5 if record.get("front_score") is None else float(record["front_score"])
 
@@ -684,7 +703,7 @@ def analyze_recommend_ccip_anchors(
             inlier_gate = 1.0
         else:
             inlier_gate = max(0.15, math.exp(-(global_med - DEFAULT_CCIP_REJECT_DISTANCE) / 0.15))
-        final_score = base_score * inlier_gate
+        final_score = base_score * inlier_gate * aspect_gate
         scores[index] = final_score
         components_list.append({
             "medoid": round(medoid_score, 5),
@@ -692,6 +711,7 @@ def analyze_recommend_ccip_anchors(
             "solo": round(solo_score, 5),
             "front": round(front_score, 5),
             "inlier_gate": round(inlier_gate, 5),
+            "aspect_gate": round(aspect_gate, 5),
         })
 
     selected: list[tuple[int, str]] = []

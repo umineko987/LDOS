@@ -69,7 +69,17 @@ func ValidImageActionHint(hint string) bool { return hint == "" || hint == Actio
 
 func ValidEntityKind(kind string) bool { return kind == "character" || kind == "artist" }
 
-func ValidCardKind(kind string) bool { return kind == "character" || kind == "style" }
+func NormalizeCardKind(raw string) string {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "artist" {
+		return "style"
+	}
+	return kind
+}
+
+func ValidCardKind(kind string) bool {
+	return kind == "character" || kind == "style" || kind == "concept"
+}
 
 // ComputeBasePriorTier estimates base model familiarity for strong-Booru models
 // (NoobAI-XL / Illustrious-XL / Animagine-XL) from Danbooru + e621 post counts.
@@ -140,19 +150,21 @@ type PackCounts struct {
 }
 
 type Status struct {
-	Installed         bool       `json:"installed"`
-	PackPath          string     `json:"pack_path"`
-	PackSizeBytes     int64      `json:"pack_size_bytes"`
-	Meta              *PackMeta  `json:"meta"`
-	Counts            PackCounts `json:"counts"`
-	Installing        bool       `json:"installing"`
-	InstallMessage    string     `json:"install_message,omitempty"`
-	CachePath         string     `json:"cache_path"`
-	CacheEntries      int        `json:"cache_entries"`
-	PersonalPath      string     `json:"personal_path"`
-	PersonalOverrides int        `json:"personal_overrides"`
-	PersonalCards     int        `json:"personal_cards"`
-	LastError         string     `json:"last_error,omitempty"`
+	Installed              bool       `json:"installed"`
+	PackPath               string     `json:"pack_path"`
+	PackSizeBytes          int64      `json:"pack_size_bytes"`
+	Meta                   *PackMeta  `json:"meta"`
+	Counts                 PackCounts `json:"counts"`
+	Installing             bool       `json:"installing"`
+	InstallMessage         string     `json:"install_message,omitempty"`
+	OfficialPackConfigured bool       `json:"official_pack_configured"`
+	OfficialPackVersion    string     `json:"official_pack_version,omitempty"`
+	CachePath              string     `json:"cache_path"`
+	CacheEntries           int        `json:"cache_entries"`
+	PersonalPath           string     `json:"personal_path"`
+	PersonalOverrides      int        `json:"personal_overrides"`
+	PersonalCards          int        `json:"personal_cards"`
+	LastError              string     `json:"last_error,omitempty"`
 }
 
 type InstallPackRequest struct {

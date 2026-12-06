@@ -10551,6 +10551,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10601,7 +10609,8 @@
               "enum": [
                 "",
                 "character",
-                "style"
+                "style",
+                "concept"
               ]
             }
           }
@@ -28718,6 +28727,12 @@
           "install_message": {
             "type": "string"
           },
+          "official_pack_configured": {
+            "type": "boolean"
+          },
+          "official_pack_version": {
+            "type": "string"
+          },
           "cache_path": {
             "type": "string"
           },
@@ -28744,6 +28759,7 @@
           "meta",
           "counts",
           "installing",
+          "official_pack_configured",
           "cache_path",
           "cache_entries",
           "personal_path",
@@ -28759,6 +28775,7 @@
           "mode": {
             "type": "string",
             "enum": [
+              "official",
               "remote",
               "local_file",
               "seed_minimal",
@@ -28926,7 +28943,8 @@
             "type": "string",
             "enum": [
               "character",
-              "style"
+              "style",
+              "concept"
             ]
           },
           "name": {
@@ -29391,6 +29409,9 @@
         "properties": {
           "deleted": {
             "type": "boolean"
+          },
+          "deleted_count": {
+            "type": "integer"
           },
           "scope": {
             "type": "string"

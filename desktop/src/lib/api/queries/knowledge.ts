@@ -35,6 +35,7 @@ export type KnowledgePersonalOverrideList = Schemas["KnowledgePersonalOverrideLi
 export type KnowledgePersonalOverrideUpsertRequest = Schemas["KnowledgePersonalOverrideUpsertRequest"];
 export type KnowledgeDeleteOverrideResponse = Schemas["KnowledgeDeleteOverrideResponse"];
 export type KnowledgePersonalCard = Schemas["KnowledgePersonalCard"];
+export type KnowledgePersonalCardKind = KnowledgePersonalCard["kind"];
 export type KnowledgePersonalCardList = Schemas["KnowledgePersonalCardList"];
 export type KnowledgeDeleteCardResponse = Schemas["KnowledgeDeleteCardResponse"];
 
@@ -63,7 +64,7 @@ export const knowledgeKeys = {
     [...knowledgeKeys.all, "tags-resolve", datasetId, signature] as const,
   personal: () => [...knowledgeKeys.all, "personal"] as const,
   overrides: (scope = "") => [...knowledgeKeys.personal(), "overrides", scope] as const,
-  cards: (kind: "" | "character" | "style" = "") => [...knowledgeKeys.personal(), "cards", kind] as const,
+  cards: (kind: "" | KnowledgePersonalCardKind = "") => [...knowledgeKeys.personal(), "cards", kind] as const,
   provenance: (datasetId: string) => ["datasets", "item", datasetId, "provenance"] as const,
   sameFaceAudit: (datasetId: string) => ["datasets", "item", datasetId, "audit", "same-face"] as const,
 };
@@ -182,7 +183,23 @@ export function deleteKnowledgeOverride(
   );
 }
 
-export function knowledgePersonalCardsQuery(api: Api, kind?: "" | "character" | "style") {
+export function clearAllPersonalOverrides(
+  api: Api,
+  scope?: string,
+): Promise<KnowledgeDeleteOverrideResponse> {
+  return data(
+    api.client.DELETE("/api/v1/knowledge/personal/overrides", {
+      params: {
+        query: {
+          all: true,
+          ...(scope ? { scope } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export function knowledgePersonalCardsQuery(api: Api, kind?: "" | KnowledgePersonalCardKind) {
   return queryOptions({
     queryKey: knowledgeKeys.cards(kind ?? ""),
     queryFn: async ({ signal }): Promise<KnowledgePersonalCard[]> =>

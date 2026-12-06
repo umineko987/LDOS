@@ -1,18 +1,20 @@
 package knowledge
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"ldos/backend/internal/config"
-	"ldos/backend/internal/downloads"
 )
 
 func TestInstallPackModesAndDanbooruHook(t *testing.T) {
@@ -109,105 +111,112 @@ func TestInstallPackModesAndDanbooruHook(t *testing.T) {
 	}
 }
 
-func TestBuildPackModePassesSecretsStrictlyViaStdin(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
-	projectRoot := filepath.Clean(filepath.Join("..", "..", ".."))
-	realScript := filepath.Join(projectRoot, "scripts", "build-knowledge-pack.py")
-
-	settingsDir := filepath.Join(tmp, "settings")
-	dlStore := downloads.New(settingsDir)
-	secretProxy := "http://proxyuser:proxypass@127.0.0.1:18999"
-	secretToken := "hf_secret_stdin_only_token_98765"
-	mirror := "https://hf-mirror.example"
-	if _, err := dlStore.Update(downloads.Update{
-		ProxyMode:   downloads.String("custom"),
-		CustomProxy: downloads.String(secretProxy),
-		HFMirror:    downloads.String(mirror),
-		HFToken:     downloads.String(secretToken),
-	}); err != nil {
-		t.Fatalf("configure downloads store: %v", err)
-	}
-
-	capturePath := filepath.Join(tmp, "capture.json")
-	spyScript := filepath.Join(tmp, "spy_builder.py")
-	spyBody := `import json, os, subprocess, sys
-raw_stdin = sys.stdin.read()
-out_path = sys.argv[sys.argv.index("--output") + 1]
-with open(` + mustJSONLiteral(capturePath) + `, "w", encoding="utf-8") as fh:
-    json.dump({"argv": sys.argv, "env": dict(os.environ), "stdin": raw_stdin}, fh)
-subprocess.run([sys.executable, ` + mustJSONLiteral(realScript) + `, "--output", out_path, "--seed-minimal", "--json"], check=True)
-`
-	if err := os.WriteFile(spyScript, []byte(spyBody), 0600); err != nil {
+func gzipBytes(t *testing.T, raw []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(raw); err != nil {
 		t.Fatal(err)
 	}
-
-	svc, err := New(ctx, Dependencies{
-		Settings: config.Settings{
-			ProjectDir:  projectRoot,
-			RuntimeDir:  filepath.Join(tmp, "runtime"),
-			SettingsDir: settingsDir,
-			Dedup:       config.Dedup{ModelDir: filepath.Join(tmp, "models")},
-		},
-		Downloads: dlStore,
-		Options: Options{
-			DisableRateLimit: true,
-			BuildScript:      spyScript,
-		},
-	})
-	if err != nil {
+	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	defer svc.Close()
-
-	status, err := svc.InstallOrUpdate(ctx, InstallPackRequest{Mode: "build"})
-	if err != nil {
-		t.Fatalf("mode=build failed: %v", err)
-	}
-	if !status.Installed {
-		t.Fatalf("expected installed pack, got %+v", status)
-	}
-
-	rawCapture, err := os.ReadFile(capturePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var captured struct {
-		Argv  []string          `json:"argv"`
-		Env   map[string]string `json:"env"`
-		Stdin string            `json:"stdin"`
-	}
-	if err := json.Unmarshal(rawCapture, &captured); err != nil {
-		t.Fatal(err)
-	}
-
-	argvJoined := strings.Join(captured.Argv, " ")
-	if !strings.Contains(argvJoined, "--config-stdin") {
-		t.Fatalf("expected --config-stdin in argv, got %v", captured.Argv)
-	}
-	for _, forbidden := range []string{"--proxy", "proxyuser", "proxypass", secretProxy, secretToken} {
-		if strings.Contains(argvJoined, forbidden) {
-			t.Fatalf("secret or proxy flag %q leaked into argv: %v", forbidden, captured.Argv)
-		}
-	}
-	for k, v := range captured.Env {
-		if k == "HF_TOKEN" || strings.Contains(v, secretToken) || strings.Contains(v, "proxypass") || strings.Contains(v, secretProxy) {
-			t.Fatalf("secret leaked into child env %s=%q", k, v)
-		}
-	}
-
-	var stdinCfg map[string]string
-	if err := json.Unmarshal([]byte(captured.Stdin), &stdinCfg); err != nil {
-		t.Fatalf("invalid stdin JSON: %v (%q)", err, captured.Stdin)
-	}
-	if stdinCfg["hf_token"] != secretToken || stdinCfg["proxy_url"] != secretProxy || stdinCfg["hf_endpoint"] != mirror {
-		t.Fatalf("unexpected stdin config: %+v", stdinCfg)
-	}
+	out := buf.Bytes()
+	sum := sha256.Sum256(out)
+	return out, hex.EncodeToString(sum[:])
 }
 
-func mustJSONLiteral(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
+func TestRetiredBuildModesOfficialModeAndGzipPacks(t *testing.T) {
+	ctx := context.Background()
+	packPath, _ := buildMinimalSeedPack(t, "official-2026.05")
+	rawSQLite, err := os.ReadFile(packPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzBytes, gzSHA := gzipBytes(t, rawSQLite)
+
+	gzLocalPath := filepath.Join(t.TempDir(), "knowledge.sqlite3.gz")
+	if err := os.WriteFile(gzLocalPath, gzBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/knowledge.sqlite3.gz":
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(gzBytes)
+		case "/corrupt.sqlite3.gz":
+			// Valid gzip magic header followed by truncated/corrupt payload.
+			_, _ = w.Write([]byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Unconfigured official pack reports official_pack_configured=false and rejects mode=official with 422.
+	t.Setenv("LDOS_KNOWLEDGE_PACK_URL", "")
+	t.Setenv("LDOS_KNOWLEDGE_PACK_SHA256", "")
+	t.Setenv("LDOS_KNOWLEDGE_PACK_VERSION", "")
+
+	svc, _, _, _ := newTestService(t, Options{})
+	st := svc.Status(ctx)
+	if st.OfficialPackConfigured || st.OfficialPackVersion != "" {
+		t.Fatalf("expected unconfigured official pack status, got %+v", st)
+	}
+	for _, mode := range []string{"build", "fetch_hf", "official"} {
+		_, err := svc.InstallOrUpdate(ctx, InstallPackRequest{Mode: mode})
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("mode=%s expected 422 validation error, got %v", mode, err)
+		}
+	}
+
+	// 2. Local .sqlite3.gz import verifies SHA256 on raw gzip bytes and decompresses before SQLite validation.
+	st, err = svc.InstallOrUpdate(ctx, InstallPackRequest{
+		Mode:           "local_file",
+		LocalPath:      gzLocalPath,
+		ExpectedSHA256: gzSHA,
+	})
+	if err != nil {
+		t.Fatalf("local_file .sqlite3.gz install failed: %v", err)
+	}
+	if !st.Installed || st.Meta == nil || st.Meta.PackVersion != "official-2026.05" {
+		t.Fatalf("unexpected status after local .sqlite3.gz install: %+v", st)
+	}
+
+	// 3. Corrupt gzip stream is rejected cleanly with 422.
+	_, err = svc.InstallOrUpdate(ctx, InstallPackRequest{
+		Mode: "remote",
+		URL:  srv.URL + "/corrupt.sqlite3.gz",
+	})
+	var corruptErr *Error
+	if !errors.As(err, &corruptErr) || corruptErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for corrupt gzip pack, got %v", err)
+	}
+
+	// 4. Configured official pack via env vars exposes Status fields and installs .sqlite3.gz with SHA verification.
+	t.Setenv("LDOS_KNOWLEDGE_PACK_URL", srv.URL+"/knowledge.sqlite3.gz")
+	t.Setenv("LDOS_KNOWLEDGE_PACK_SHA256", gzSHA)
+	t.Setenv("LDOS_KNOWLEDGE_PACK_VERSION", "2026.05")
+
+	st = svc.Status(ctx)
+	if !st.OfficialPackConfigured || st.OfficialPackVersion != "2026.05" {
+		t.Fatalf("expected official pack configured with version 2026.05, got %+v", st)
+	}
+	st, err = svc.InstallOrUpdate(ctx, InstallPackRequest{Mode: "official"})
+	if err != nil {
+		t.Fatalf("mode=official install failed: %v", err)
+	}
+	if !st.Installed || st.Meta == nil || st.Meta.PackVersion != "official-2026.05" {
+		t.Fatalf("unexpected status after mode=official install: %+v", st)
+	}
+
+	// 5. Wrong official SHA-256 fails checksum verification before decompression.
+	t.Setenv("LDOS_KNOWLEDGE_PACK_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
+	if _, err := svc.InstallOrUpdate(ctx, InstallPackRequest{Mode: "official"}); err == nil {
+		t.Fatal("expected checksum mismatch error for bad official pack SHA-256")
+	}
 }
 
 func TestResolveDefaultBuildScriptDevSandboxLayout(t *testing.T) {

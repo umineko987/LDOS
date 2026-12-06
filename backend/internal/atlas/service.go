@@ -286,7 +286,7 @@ func (s *Service) Remove(ctx context.Context, id string, ids []string) (Record, 
 	if s.deps.Datasets.SetAside == nil {
 		return nil, failure(503, "atlas_unavailable", "数据集移除接口未连接")
 	}
-	return s.deps.Datasets.SetAside(ctx, id, "dedup", ids, "atlas")
+	return s.deps.Datasets.SetAside(ctx, id, "tag", ids, "atlas")
 }
 func (s *Service) Restore(ctx context.Context, id string, ids []string) (Record, error) {
 	if _, e := s.require(ctx, id); e != nil {
@@ -295,5 +295,41 @@ func (s *Service) Restore(ctx context.Context, id string, ids []string) (Record,
 	if s.deps.Datasets.PutBack == nil {
 		return nil, failure(503, "atlas_unavailable", "数据集恢复接口未连接")
 	}
-	return s.deps.Datasets.PutBack(ctx, id, "dedup", ids, "atlas")
+	tagRes, e := s.deps.Datasets.PutBack(ctx, id, "tag", ids, "atlas")
+	if e != nil {
+		return nil, e
+	}
+	// Clear any legacy stage="dedup", reason="atlas" exclusions written prior to Decision 1A.
+	legacyRes, e := s.deps.Datasets.PutBack(ctx, id, "dedup", ids, "atlas")
+	if e != nil {
+		return nil, e
+	}
+	legacyUpdated := int64(number(legacyRes["updated"]))
+	if legacyUpdated == 0 {
+		return tagRes, nil
+	}
+	merged := clone(legacyRes)
+	seen := map[string]bool{}
+	mergedIDs := []string{}
+	for _, rawList := range []any{tagRes["updated_asset_ids"], legacyRes["updated_asset_ids"]} {
+		switch list := rawList.(type) {
+		case []string:
+			for _, aid := range list {
+				if aid != "" && !seen[aid] {
+					seen[aid] = true
+					mergedIDs = append(mergedIDs, aid)
+				}
+			}
+		case []any:
+			for _, v := range list {
+				if aid := text(v); aid != "" && !seen[aid] {
+					seen[aid] = true
+					mergedIDs = append(mergedIDs, aid)
+				}
+			}
+		}
+	}
+	merged["updated"] = int64(number(tagRes["updated"])) + legacyUpdated
+	merged["updated_asset_ids"] = mergedIDs
+	return merged, nil
 }

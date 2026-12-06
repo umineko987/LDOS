@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createApi } from "../client.ts";
 import {
   buildKnowledgeLookupFromResolved,
+  clearAllPersonalOverrides,
   createKnowledgePersonalCard,
   datasetProvenanceQuery,
   datasetSameFaceAuditQuery,
@@ -33,6 +34,8 @@ import {
 const STATUS: KnowledgeStatus = {
   installed: true,
   installing: false,
+  official_pack_configured: true,
+  official_pack_version: "2026.5",
   pack_path: "/data/knowledge.sqlite3",
   pack_size_bytes: 1024,
   cache_path: "/tmp/cache.sqlite3",
@@ -84,10 +87,12 @@ describe("knowledge api queries", () => {
     expect(interval({ state: { data: { ...STATUS, installing: true } } })).toBe(KNOWLEDGE_STATUS_POLL_MS);
     expect(interval({ state: { data: STATUS } })).toBe(false);
 
+    await installKnowledgePack(api, { mode: "official" });
     await installKnowledgePack(api, { mode: "seed_minimal" });
     await removeKnowledgePack(api);
     expect(requests.map((r) => [r.method, r.url.pathname, r.body])).toEqual([
       ["GET", "/api/v1/knowledge/status", null],
+      ["POST", "/api/v1/knowledge/pack/install", { mode: "official" }],
       ["POST", "/api/v1/knowledge/pack/install", { mode: "seed_minimal" }],
       ["DELETE", "/api/v1/knowledge/pack", null],
     ]);
@@ -125,8 +130,10 @@ describe("knowledge api queries", () => {
     await client.fetchQuery(knowledgeOverridesQuery(api, "global"));
     await upsertKnowledgeOverride(api, { scope: "global", tag: "glasses", lora_slot: "identity_permanent" });
     await deleteKnowledgeOverride(api, "global", "glasses");
-    await client.fetchQuery(knowledgePersonalCardsQuery(api, "character"));
-    await createKnowledgePersonalCard(api, { kind: "character", name: "My OC", is_oc: true });
+    await clearAllPersonalOverrides(api);
+    await clearAllPersonalOverrides(api, "global");
+    await client.fetchQuery(knowledgePersonalCardsQuery(api, "concept"));
+    await createKnowledgePersonalCard(api, { kind: "concept", name: "Princess Carry", canonical_tag: "princess_carry" });
     await updateKnowledgePersonalCard(api, "c1", { kind: "character", name: "My OC 2", is_oc: true });
     await deleteKnowledgePersonalCard(api, "c1");
 
@@ -134,7 +141,9 @@ describe("knowledge api queries", () => {
       ["GET", "/api/v1/knowledge/personal/overrides?scope=global"],
       ["PUT", "/api/v1/knowledge/personal/overrides"],
       ["DELETE", "/api/v1/knowledge/personal/overrides?scope=global&tag=glasses"],
-      ["GET", "/api/v1/knowledge/personal/cards?kind=character"],
+      ["DELETE", "/api/v1/knowledge/personal/overrides?all=true"],
+      ["DELETE", "/api/v1/knowledge/personal/overrides?all=true&scope=global"],
+      ["GET", "/api/v1/knowledge/personal/cards?kind=concept"],
       ["POST", "/api/v1/knowledge/personal/cards"],
       ["PUT", "/api/v1/knowledge/personal/cards/c1"],
       ["DELETE", "/api/v1/knowledge/personal/cards/c1"],

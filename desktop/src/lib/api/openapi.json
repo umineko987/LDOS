@@ -11758,6 +11758,9 @@
           "deleted": {
             "type": "boolean"
           },
+          "deleted_count": {
+            "type": "integer"
+          },
           "scope": {
             "type": "string"
           },
@@ -12079,6 +12082,7 @@
           },
           "mode": {
             "enum": [
+              "official",
               "remote",
               "local_file",
               "seed_minimal",
@@ -12173,7 +12177,8 @@
           "kind": {
             "enum": [
               "character",
-              "style"
+              "style",
+              "concept"
             ],
             "type": "string"
           },
@@ -12514,6 +12519,12 @@
               }
             ]
           },
+          "official_pack_configured": {
+            "type": "boolean"
+          },
+          "official_pack_version": {
+            "type": "string"
+          },
           "pack_path": {
             "type": "string"
           },
@@ -12537,6 +12548,7 @@
           "meta",
           "counts",
           "installing",
+          "official_pack_configured",
           "cache_path",
           "cache_entries",
           "personal_path",
@@ -27502,7 +27514,8 @@
               "enum": [
                 "",
                 "character",
-                "style"
+                "style",
+                "concept"
               ],
               "type": "string"
             }
@@ -27757,6 +27770,14 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

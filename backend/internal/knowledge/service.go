@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,10 +33,16 @@ type Options struct {
 	// Set DisableRateLimit=true in unit tests to skip 1 req/s sleeping.
 	DanbooruRatePath string
 	DisableRateLimit bool
-	// PythonExecutable resolves the Python binary used by mode="seed_minimal"/"build".
+	// PythonExecutable resolves the Python binary used by mode="seed_minimal".
 	PythonExecutable func() string
-	// BuildScript overrides scripts/build-knowledge-pack.py for local pack compilation.
+	// BuildScript overrides scripts/build-knowledge-pack.py for test seed_minimal builds.
 	BuildScript string
+	// OfficialPackURL, OfficialPackSHA256, and OfficialPackVersion optionally
+	// override LDOS_KNOWLEDGE_PACK_URL, LDOS_KNOWLEDGE_PACK_SHA256, and
+	// LDOS_KNOWLEDGE_PACK_VERSION for mode="official".
+	OfficialPackURL     string
+	OfficialPackSHA256  string
+	OfficialPackVersion string
 	// CacheTTL controls Tier 2 cache freshness (defaults to 7 days).
 	CacheTTL time.Duration
 	// Now allows deterministic time injection in tests.
@@ -193,6 +200,22 @@ func (s *Service) PackInstalled() bool {
 	return installed
 }
 
+func (s *Service) officialPackConfig() (packURL, packSHA, packVersion string) {
+	packURL = strings.TrimSpace(s.opts.OfficialPackURL)
+	if packURL == "" {
+		packURL = strings.TrimSpace(os.Getenv("LDOS_KNOWLEDGE_PACK_URL"))
+	}
+	packSHA = strings.ToLower(strings.TrimSpace(s.opts.OfficialPackSHA256))
+	if packSHA == "" {
+		packSHA = strings.ToLower(strings.TrimSpace(os.Getenv("LDOS_KNOWLEDGE_PACK_SHA256")))
+	}
+	packVersion = strings.TrimSpace(s.opts.OfficialPackVersion)
+	if packVersion == "" {
+		packVersion = strings.TrimSpace(os.Getenv("LDOS_KNOWLEDGE_PACK_VERSION"))
+	}
+	return packURL, packSHA, packVersion
+}
+
 // Status returns the combined health and inventory of Tiers 1, 2, and 3.
 func (s *Service) Status(ctx context.Context) Status {
 	s.packMu.RLock()
@@ -224,20 +247,23 @@ func (s *Service) Status(ctx context.Context) Status {
 	if s.cache != nil {
 		cacheEntries = s.cache.Count(ctx)
 	}
+	officialURL, _, officialVersion := s.officialPackConfig()
 	return Status{
-		Installed:         installed,
-		PackPath:          s.packPath(),
-		PackSizeBytes:     packSize,
-		Meta:              meta,
-		Counts:            counts,
-		Installing:        installing,
-		InstallMessage:    installMsg,
-		CachePath:         filepath.Join(s.runtimeDir, CacheFileName),
-		CacheEntries:      cacheEntries,
-		PersonalPath:      filepath.Join(s.settingsDir, PersonalFileName),
-		PersonalOverrides: overrides,
-		PersonalCards:     cards,
-		LastError:         lastErr,
+		Installed:              installed,
+		PackPath:               s.packPath(),
+		PackSizeBytes:          packSize,
+		Meta:                   meta,
+		Counts:                 counts,
+		Installing:             installing,
+		InstallMessage:         installMsg,
+		OfficialPackConfigured: officialURL != "",
+		OfficialPackVersion:    officialVersion,
+		CachePath:              filepath.Join(s.runtimeDir, CacheFileName),
+		CacheEntries:           cacheEntries,
+		PersonalPath:           filepath.Join(s.settingsDir, PersonalFileName),
+		PersonalOverrides:      overrides,
+		PersonalCards:          cards,
+		LastError:              lastErr,
 	}
 }
 

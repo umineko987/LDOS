@@ -47,6 +47,7 @@
     "dedup/review_filters.py",
     "dedup/review_filter_models.py",
     "dedup/review_safe_paths.py",
+    "dedup/style_audit_worker.py",
     "tagger/adapters.py",
     "tagger/bundle.py",
     "tagger/cache.py",

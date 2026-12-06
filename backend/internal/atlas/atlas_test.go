@@ -137,7 +137,7 @@ func waitRun(t *testing.T, s *Service, id string) {
 	}
 }
 func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
-	s, _ := fixture(t)
+	s, ds := fixture(t)
 	clusters := 2
 	perplexity := 30.0
 	request := RunRequest{Clusters: &clusters, Perplexity: &perplexity}
@@ -178,6 +178,12 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 	if same != nil {
 		t.Fatal("ETag missed")
 	}
+	tagDigestBefore, e := ds.StageInputDigest(context.Background(), "d", "tag")
+	must(t, e)
+	dedupDigestBefore, e := ds.StageInputDigest(context.Background(), "d", "dedup")
+	must(t, e)
+	cleanDigestBefore, e := ds.StageInputDigest(context.Background(), "d", "clean")
+	must(t, e)
 	_, e = s.Remove(context.Background(), "d", []string{"a"})
 	must(t, e)
 	removed, newTag, e := s.Payload(context.Background(), "d", etag)
@@ -187,8 +193,28 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 	}
 	decision, e := s.deps.Store.QueryRow(context.Background(), "SELECT * FROM dataset_decisions WHERE asset_id='a'")
 	must(t, e)
-	if decision["stage"] != "dedup" || decision["reason"] != "atlas" {
+	if decision["stage"] != "tag" || decision["reason"] != "atlas" {
 		t.Fatal(decision)
+	}
+	// Removing in Stage 5 (atlas) updates export members without invalidating clean, dedup, or tag.
+	for _, tc := range []struct {
+		stage  string
+		before string
+	}{
+		{"clean", cleanDigestBefore},
+		{"dedup", dedupDigestBefore},
+		{"tag", tagDigestBefore},
+	} {
+		after, err := ds.StageInputDigest(context.Background(), "d", tc.stage)
+		must(t, err)
+		if after != tc.before {
+			t.Fatalf("atlas removal invalidated %s stage digest: before=%s after=%s", tc.stage, tc.before, after)
+		}
+	}
+	exportMembers, e := ds.StageInput(context.Background(), "d", "export")
+	must(t, e)
+	if len(exportMembers) != 1 || text(exportMembers[0]["asset_id"]) != "b" {
+		t.Fatalf("expected export members to exclude a, got %+v", exportMembers)
 	}
 	_, e = s.Restore(context.Background(), "d", []string{"a"})
 	must(t, e)
@@ -196,6 +222,19 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 	must(t, e)
 	if restored["status"] != "ready" || len(object(restored["delta"])["removed_asset_ids"].([]string)) != 0 {
 		t.Fatal(restored)
+	}
+	// Legacy stage="dedup", reason="atlas" exclusions are also cleared by Restore.
+	_, e = ds.SetAside(context.Background(), "d", "dedup", []string{"b"}, "atlas")
+	must(t, e)
+	legacyRes, e := s.Restore(context.Background(), "d", []string{"b"})
+	must(t, e)
+	if int(number(legacyRes["updated"])) != 1 {
+		t.Fatalf("expected legacy dedup atlas exclusion to be restored, got %+v", legacyRes)
+	}
+	legacyDecision, e := s.deps.Store.QueryRow(context.Background(), "SELECT * FROM dataset_decisions WHERE asset_id='b'")
+	must(t, e)
+	if legacyDecision != nil {
+		t.Fatalf("expected legacy dedup atlas decision deleted, got %+v", legacyDecision)
 	}
 	must(t, s.deps.Store.WriteTransaction(context.Background(), func(tx *sql.Tx) error {
 		_, e := tx.Exec("UPDATE gallery_assets SET content_sha256='changed' WHERE id='a'")

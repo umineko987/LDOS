@@ -106,8 +106,36 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/knowledge/personal/overrides", upsertOverrideHandler)
 
 	mux.HandleFunc("DELETE /api/v1/knowledge/personal/overrides", func(w http.ResponseWriter, r *http.Request) {
-		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+		q := r.URL.Query()
+		scope := strings.TrimSpace(q.Get("scope"))
+		tag := strings.TrimSpace(q.Get("tag"))
+		allParam := strings.ToLower(strings.TrimSpace(q.Get("all")))
+		if allParam != "" {
+			switch allParam {
+			case "true", "1":
+				if tag != "" {
+					respondJSON(w, 0, nil, validationError("all=true 时不能同时指定 tag"))
+					return
+				}
+				deletedCount, err := s.ClearOverrides(r.Context(), scope)
+				if err != nil {
+					respondJSON(w, 0, nil, err)
+					return
+				}
+				respondJSON(w, http.StatusOK, map[string]any{
+					"deleted":       deletedCount > 0,
+					"deleted_count": deletedCount,
+					"scope":         scope,
+					"tag":           "",
+				}, nil)
+				return
+			case "false", "0":
+				// Fall through to single-override delete.
+			default:
+				respondJSON(w, 0, nil, validationError("all 参数必须为 true 或 false"))
+				return
+			}
+		}
 		if scope == "" && tag == "" && r.Body != nil && r.ContentLength != 0 {
 			var body struct {
 				Scope string `json:"scope"`
@@ -125,7 +153,16 @@ func (s *Service) Register(mux *http.ServeMux) {
 			respondJSON(w, 0, nil, err)
 			return
 		}
-		respondJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "scope": scope, "tag": normalizeTag(tag)}, nil)
+		deletedCount := int64(0)
+		if deleted {
+			deletedCount = 1
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"deleted":       deleted,
+			"deleted_count": deletedCount,
+			"scope":         scope,
+			"tag":           normalizeTag(tag),
+		}, nil)
 	})
 
 	// Tier 3: Personal Local Entity Cards CRUD

@@ -236,6 +236,36 @@ func (s *Service) DeleteOverride(ctx context.Context, rawScope, rawTag string) (
 	return affected > 0, nil
 }
 
+func (s *Service) ClearOverrides(ctx context.Context, rawScope string) (int64, error) {
+	scope := strings.TrimSpace(rawScope)
+	if scope != "" {
+		normalized, err := validateOverrideScope(scope)
+		if err != nil {
+			return 0, err
+		}
+		scope = normalized
+	}
+	if s.personal == nil {
+		return 0, nil
+	}
+	s.personal.mu.Lock()
+	defer s.personal.mu.Unlock()
+	var (
+		res sql.Result
+		err error
+	)
+	if scope != "" {
+		res, err = s.personal.db.ExecContext(ctx, `DELETE FROM personal_tag_overrides WHERE scope = ?`, scope)
+	} else {
+		res, err = s.personal.db.ExecContext(ctx, `DELETE FROM personal_tag_overrides`)
+	}
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
 func (p *personalStore) overridesForScopes(ctx context.Context, scopes []string) (map[string]map[string]PersonalOverride, error) {
 	result := make(map[string]map[string]PersonalOverride, len(scopes))
 	if p == nil || p.db == nil || len(scopes) == 0 {
@@ -277,9 +307,9 @@ func (p *personalStore) overridesForScopes(ctx context.Context, scopes []string)
 
 func normalizePersonalCard(in PersonalCard, requireID bool) (PersonalCard, error) {
 	card := in
-	card.Kind = strings.ToLower(strings.TrimSpace(card.Kind))
+	card.Kind = NormalizeCardKind(card.Kind)
 	if !ValidCardKind(card.Kind) {
-		return PersonalCard{}, validationError("kind 必须为 character 或 style")
+		return PersonalCard{}, validationError("kind 必须为 character、style 或 concept")
 	}
 	card.Name = strings.TrimSpace(card.Name)
 	if card.Name == "" || !utf8.ValidString(card.Name) || utf8.RuneCountInString(card.Name) > 200 {
@@ -345,9 +375,9 @@ func scanPersonalCard(scanner interface{ Scan(...any) error }) (PersonalCard, er
 }
 
 func (s *Service) ListCards(ctx context.Context, kindFilter string) ([]PersonalCard, error) {
-	kindFilter = strings.ToLower(strings.TrimSpace(kindFilter))
+	kindFilter = NormalizeCardKind(kindFilter)
 	if kindFilter != "" && !ValidCardKind(kindFilter) {
-		return nil, validationError("kind 必须为 character 或 style")
+		return nil, validationError("kind 必须为 character、style 或 concept")
 	}
 	if s.personal == nil {
 		return []PersonalCard{}, nil
@@ -554,6 +584,8 @@ func (p *personalStore) searchCards(ctx context.Context, query, entityKind strin
 		cardKind = "character"
 	case "artist", "style":
 		cardKind = "style"
+	case "concept":
+		cardKind = "concept"
 	}
 
 	p.mu.Lock()

@@ -6441,6 +6441,7 @@ export interface components {
         /** KnowledgeDeleteOverrideResponse */
         KnowledgeDeleteOverrideResponse: {
             deleted: boolean;
+            deleted_count?: number;
             scope: string;
             tag: string;
         };
@@ -6516,7 +6517,7 @@ export interface components {
             hf_revision?: string;
             local_path?: string;
             /** @enum {string} */
-            mode?: "remote" | "local_file" | "seed_minimal" | "build" | "fetch_hf";
+            mode?: "official" | "remote" | "local_file" | "seed_minimal" | "build" | "fetch_hf";
             url?: string;
         };
         /** KnowledgePackCounts */
@@ -6546,7 +6547,7 @@ export interface components {
             is_oc?: boolean;
             kaloscope_centroid_b64?: string;
             /** @enum {string} */
-            kind: "character" | "style";
+            kind: "character" | "style" | "concept";
             looks?: string[];
             name: string;
             notes?: string;
@@ -6632,6 +6633,8 @@ export interface components {
             installing: boolean;
             last_error?: string;
             meta: components["schemas"]["KnowledgePackMeta"] | null;
+            official_pack_configured: boolean;
+            official_pack_version?: string;
             pack_path: string;
             pack_size_bytes: number;
             personal_cards: number;
@@ -13516,7 +13519,7 @@ export interface operations {
     list_knowledge_personal_cards: {
         parameters: {
             query?: {
-                kind?: "" | "character" | "style";
+                kind?: "" | "character" | "style" | "concept";
             };
             header?: never;
             path?: never;
@@ -13848,6 +13851,7 @@ export interface operations {
             query?: {
                 scope?: string;
                 tag?: string;
+                all?: boolean;
             };
             header?: never;
             path?: never;

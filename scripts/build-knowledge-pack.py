@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import hashlib
 import json
 import os
@@ -2439,6 +2440,49 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _refuse_symlink_path(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink output path: {path}")
+    for parent in path.parents:
+        if parent.is_symlink():
+            raise ValueError(f"refusing symlink parent path: {parent}")
+
+
+def write_gzip_pack(sqlite_path: Path, gzip_path: Path | None = None) -> tuple[Path, int, str]:
+    target = gzip_path if gzip_path is not None else sqlite_path.with_name(sqlite_path.name + ".gz")
+    _refuse_symlink_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".knowledge-pack-gz-", suffix=".part", dir=str(target.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with sqlite_path.open("rb") as src, tmp_path.open("wb") as raw_out:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=9, mtime=0) as gz_out:
+                for chunk in iter(lambda: src.read(1 << 20), b""):
+                    gz_out.write(chunk)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target, target.stat().st_size, _file_sha256(target)
+
+
+def write_sha256_sidecar(artifact_path: Path, digest: str) -> Path:
+    sidecar = artifact_path.with_name(artifact_path.name + ".sha256")
+    _refuse_symlink_path(sidecar)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".knowledge-pack-sha-", suffix=".part", dir=str(sidecar.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_text(f"{digest}  {artifact_path.name}\n", encoding="utf-8")
+        os.replace(tmp_path, sidecar)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return sidecar
+
+
 # ---------------------------------------------------------------------------
 # HuggingFace Upstream Fetcher (--fetch-hf)
 # ---------------------------------------------------------------------------
@@ -2673,6 +2717,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Read JSON object {hf_endpoint, proxy_url, hf_token} from stdin so secrets stay off argv/env",
     )
     parser.add_argument(
+        "--gzip",
+        action="store_true",
+        help="Also emit a deterministic gzip-compressed <output>.gz pack for distribution",
+    )
+    parser.add_argument(
+        "--sha256",
+        action="store_true",
+        help="Write .sha256 checksum sidecar file(s) alongside the compiled pack (and .gz if --gzip)",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print build summary as JSON to stdout",
@@ -2742,6 +2796,17 @@ def main(argv: list[str] | None = None) -> int:
         pack_version=pack_version,
         built_at=built_at,
     )
+    if args.sha256:
+        sha_file = write_sha256_sidecar(args.output, summary["file_sha256"])
+        summary["sha256_file"] = str(sha_file)
+    if args.gzip:
+        gz_path, gz_size, gz_sha = write_gzip_pack(args.output)
+        summary["gzip_output"] = str(gz_path)
+        summary["gzip_size_bytes"] = gz_size
+        summary["gzip_sha256"] = gz_sha
+        if args.sha256:
+            gz_sha_file = write_sha256_sidecar(gz_path, gz_sha)
+            summary["gzip_sha256_file"] = str(gz_sha_file)
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
     else:

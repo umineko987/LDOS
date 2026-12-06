@@ -1,7 +1,7 @@
 package knowledge
 
 import (
-	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -290,6 +290,18 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 		if sourcesSet != 1 {
 			return Status{}, validationError("必须指定且仅指定 url、hf_repo 或 local_path 之一")
 		}
+	case "official":
+		if sourcesSet != 0 {
+			return Status{}, validationError("mode=official 不能同时指定 url、hf_repo 或 local_path")
+		}
+		officialURL, officialSHA, _ := s.officialPackConfig()
+		if officialURL == "" {
+			return Status{}, validationError("未配置官方预编译知识包下载地址（LDOS_KNOWLEDGE_PACK_URL）")
+		}
+		req.URL = officialURL
+		if req.ExpectedSHA256 == "" && officialSHA != "" {
+			req.ExpectedSHA256 = officialSHA
+		}
 	case "remote":
 		if req.LocalPath != "" || (req.URL == "") == (req.HFRepo == "") {
 			return Status{}, validationError("mode=remote 时必须指定且仅指定 url 或 hf_repo 之一")
@@ -298,12 +310,14 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 		if req.LocalPath == "" || req.URL != "" || req.HFRepo != "" {
 			return Status{}, validationError("mode=local_file 时必须仅指定 local_path")
 		}
-	case "seed_minimal", "build", "fetch_hf":
+	case "seed_minimal":
 		if sourcesSet != 0 {
-			return Status{}, validationError("mode=" + req.Mode + " 不能同时指定 url、hf_repo 或 local_path")
+			return Status{}, validationError("mode=seed_minimal 不能同时指定 url、hf_repo 或 local_path")
 		}
+	case "build", "fetch_hf":
+		return Status{}, validationError("客户端在线从 HuggingFace CSV 编译知识包（mode=" + req.Mode + "）已下线，请改用预编译知识包（mode=official、remote 或 local_file）")
 	default:
-		return Status{}, validationError("mode 必须为 remote、local_file、seed_minimal 或 build")
+		return Status{}, validationError("mode 必须为 official、remote、local_file 或 seed_minimal")
 	}
 	if req.ExpectedSHA256 != "" {
 		if len(req.ExpectedSHA256) != 64 {
@@ -362,30 +376,9 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 	var computedSHA string
 	var stageErr error
 
-	if req.Mode == "seed_minimal" || req.Mode == "build" || req.Mode == "fetch_hf" {
-		var env downloads.Environment
-		if req.Mode != "seed_minimal" && s.downloads != nil {
-			var err error
-			env, err = s.downloads.Resolve(ctx, "knowledge-pack-"+rand.Text(), downloads.Overrides{})
-			if err != nil {
-				return failInstall(http.StatusServiceUnavailable, "knowledge_pack_download_env_failed", "解析下载环境失败: "+err.Error())
-			}
-			defer func() {
-				_ = s.downloads.Release(context.WithoutCancel(ctx), env)
-			}()
-			if env.Token != nil && *env.Token != "" {
-				secrets = append(secrets, *env.Token)
-			}
-			if env.Proxy != nil && *env.Proxy != "" {
-				secrets = append(secrets, *env.Proxy)
-			}
-		}
-		if req.Mode == "seed_minimal" {
-			s.setInstallProgress(jobID, "正在构建内置基线知识包", 0, 0)
-		} else {
-			s.setInstallProgress(jobID, "正在从上游数据源构建知识包", 0, 0)
-		}
-		computedSHA, stageErr = s.buildPackToStaging(ctx, stagingPath, req.Mode, env, secrets)
+	if req.Mode == "seed_minimal" {
+		s.setInstallProgress(jobID, "正在构建内置基线知识包", 0, 0)
+		computedSHA, stageErr = s.buildPackToStaging(ctx, stagingPath, secrets)
 		if stageErr != nil {
 			var apiErr *Error
 			if errors.As(stageErr, &apiErr) {
@@ -447,11 +440,27 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 		return failInstall(http.StatusBadGateway, "knowledge_pack_checksum_mismatch", "知识包 SHA-256 校验不匹配")
 	}
 
+	sqliteStagingPath := stagingPath
+	isGzip, gzProbeErr := isGzipFile(stagingPath)
+	if gzProbeErr != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_probe_failed", "读取暂存知识包失败: "+gzProbeErr.Error())
+	}
+	if isGzip {
+		s.setInstallProgress(jobID, "正在解压 Gzip 知识包", 0, 0)
+		decompressedPath := filepath.Join(s.packDir, "."+PackFileName+"."+rand.Text()+".sqlite.part")
+		defer os.Remove(decompressedPath)
+		if err := decompressGzipPack(ctx, stagingPath, decompressedPath); err != nil {
+			return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_invalid_gzip", "解压 Gzip 知识包失败: "+err.Error())
+		}
+		_ = os.Remove(stagingPath)
+		sqliteStagingPath = decompressedPath
+	}
+
 	s.setInstallProgress(jobID, "正在校验知识包 SQLite 与 FTS5 结构", 0, 0)
-	if err := os.Chmod(stagingPath, 0600); err != nil {
+	if err := os.Chmod(sqliteStagingPath, 0600); err != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_chmod_failed", err.Error())
 	}
-	probeHandle, err := openAndValidatePack(ctx, stagingPath)
+	probeHandle, err := openAndValidatePack(ctx, sqliteStagingPath)
 	if err != nil {
 		return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_invalid_schema", "知识包结构校验失败: "+err.Error())
 	}
@@ -461,7 +470,7 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 	if err := rejectSymlinks(targetPath); err != nil {
 		return failInstall(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
 	}
-	if err := os.Rename(stagingPath, targetPath); err != nil {
+	if err := os.Rename(sqliteStagingPath, targetPath); err != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_publish_failed", "发布知识包失败: "+err.Error())
 	}
 	_ = secureSQLiteFiles(targetPath)
@@ -675,6 +684,84 @@ func downloadPackToStaging(
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func isGzipFile(path string) (bool, error) {
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var magic [2]byte
+	n, err := io.ReadFull(f, magic[:])
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return n == 2 && magic[0] == 0x1f && magic[1] == 0x8b, nil
+}
+
+func decompressGzipPack(ctx context.Context, srcPath, dstPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	src, err := openRegularNoFollow(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 256<<10)
+	var written int64
+	var copyErr error
+	for {
+		if copyErr = ctx.Err(); copyErr != nil {
+			break
+		}
+		n, rErr := gz.Read(buf)
+		if n > 0 {
+			if written+int64(n) > maxPackDownloadBytes {
+				copyErr = errors.New("decompressed knowledge pack exceeds maximum allowed size")
+				break
+			}
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				copyErr = wErr
+				break
+			}
+			written += int64(n)
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				copyErr = nil
+			} else {
+				copyErr = rErr
+			}
+			break
+		}
+	}
+	gzCloseErr := gz.Close()
+	if copyErr == nil {
+		copyErr = gzCloseErr
+	}
+	if copyErr == nil {
+		copyErr = dst.Sync()
+	}
+	if cErr := dst.Close(); copyErr == nil {
+		copyErr = cErr
+	}
+	return copyErr
+}
+
 func (s *Service) resolveBuildPython() (string, error) {
 	candidates := []string{}
 	if s.opts.PythonExecutable != nil {
@@ -698,8 +785,7 @@ func (s *Service) resolveBuildPython() (string, error) {
 
 func (s *Service) buildPackToStaging(
 	ctx context.Context,
-	stagingPath, mode string,
-	env downloads.Environment,
+	stagingPath string,
 	secrets []string,
 ) (string, error) {
 	scriptPath := strings.TrimSpace(s.buildScript)
@@ -718,29 +804,7 @@ func (s *Service) buildPackToStaging(
 		return "", err
 	}
 
-	args := []string{scriptPath, "--output", stagingPath, "--json"}
-	var stdinPayload []byte
-	if mode == "seed_minimal" {
-		args = append(args, "--seed-minimal")
-	} else {
-		args = append(args, "--fetch-hf", "--config-stdin")
-		// Pass proxy URL and HF token strictly over stdin JSON, never in argv or env.
-		cfg := map[string]string{}
-		if env.HFEndpoint != nil && strings.TrimSpace(*env.HFEndpoint) != "" {
-			cfg["hf_endpoint"] = strings.TrimSpace(*env.HFEndpoint)
-		}
-		if env.Proxy != nil && strings.TrimSpace(*env.Proxy) != "" {
-			cfg["proxy_url"] = strings.TrimSpace(*env.Proxy)
-		}
-		if env.Token != nil && strings.TrimSpace(*env.Token) != "" {
-			cfg["hf_token"] = strings.TrimSpace(*env.Token)
-		}
-		var mErr error
-		stdinPayload, mErr = json.Marshal(cfg)
-		if mErr != nil {
-			return "", mErr
-		}
-	}
+	args := []string{scriptPath, "--output", stagingPath, "--seed-minimal", "--json"}
 
 	cmdEnv := []string{"PYTHONUTF8=1", "PYTHONUNBUFFERED=1"}
 	for _, key := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -751,9 +815,6 @@ func (s *Service) buildPackToStaging(
 
 	cmd := exec.CommandContext(ctx, pythonExe, args...)
 	cmd.Env = cmdEnv
-	if len(stdinPayload) > 0 {
-		cmd.Stdin = bytes.NewReader(stdinPayload)
-	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
