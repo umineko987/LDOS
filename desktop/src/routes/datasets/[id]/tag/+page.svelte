@@ -12,6 +12,7 @@
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import {
     assetThumbnailPath,
     captionBatchesQuery,
@@ -24,6 +25,15 @@
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
+  import {
+    entityProfileToCharacterPrior,
+    indexResolvedTags,
+    knowledgeEntityPriorQuery,
+    normalizeResolveTags,
+    resolvedTagsToLookup,
+    resolveKnowledgeTagsQuery,
+    tagResolveSignature,
+  } from "#lib/api/queries/knowledge-studio.ts";
   import {
     cancelTagger,
     candidatesQuery,
@@ -38,6 +48,13 @@
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
+  import {
+    atlasClusterMap,
+    buildCandidateScoreRows,
+    effectiveTagThreshold,
+    otherNamesTooltip,
+    primaryOtherName,
+  } from "#lib/components/studio/semantic-helpers.ts";
   import { taggerModelGuide } from "#lib/components/tag/model-guidance.ts";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
@@ -46,9 +63,10 @@
   import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import { categoryIndex, dedupe, type CaptionMode } from "#lib/domain/captions.ts";
-  import { distillTags } from "#lib/domain/distill.ts";
+  import { categoryIndex, dedupe, normalizeTag, type CaptionMode } from "#lib/domain/captions.ts";
+  import { distillSemanticTags } from "#lib/domain/distill.ts";
   import { blacklistOf, candidateCategoryLookup, withBlacklist } from "#lib/domain/studio.ts";
+  import { primaryTargetEntity, readTrainingBrief } from "#lib/domain/training-brief.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -181,16 +199,89 @@
     composed ? planTagging(entries, composed, { mode, triggerWord: dataset.triggerWord, categoryOf }) : null,
   );
   const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
-  const distill = $derived(
+  const brief = $derived(readTrainingBrief(dataset.detail?.config));
+  const primaryEntity = $derived(
+    primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
+  );
+  const entityPrior = createQuery(() => ({
+    ...knowledgeEntityPriorQuery(api, primaryEntity?.kind ?? "character", primaryEntity?.canonicalTag ?? ""),
+    enabled: !brief.unlistedOc && Boolean(primaryEntity?.canonicalTag),
+  }));
+  const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
+  const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
+  const clusterOf = $derived(atlasClusterMap(atlas.data?.atlas));
+  const candidateScores = $derived(buildCandidateScoreRows(candidates.data?.candidates, entries, format));
+  const activeThreshold = $derived(effectiveTagThreshold(candidates.data?.candidates, overrides));
+
+  // 汇总待解析标签并对变化做防抖，拖动打标滑块时不频繁触发 /knowledge/tags/resolve。
+  const rawTagsToResolve = $derived.by(() => {
+    const bag: string[] = [...currentBlacklist, ...(characterPrior?.looks ?? []), ...(characterPrior?.outfit ?? [])];
+    for (const item of entries) {
+      for (const tag of item.tags) bag.push(tag);
+    }
+    for (const row of plan?.frequency ?? []) bag.push(row.tag);
+    return normalizeResolveTags(bag);
+  });
+  const rawTagSignature = $derived(tagResolveSignature(rawTagsToResolve));
+  let debouncedTags = $state.raw<readonly string[]>([]);
+  let debouncedSignature = "";
+  $effect(() => {
+    const nextTags = rawTagsToResolve;
+    const nextSig = rawTagSignature;
+    if (nextSig === debouncedSignature) return;
+    if (!debouncedSignature && nextTags.length > 0) {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+      return;
+    }
+    const timer = setTimeout(() => {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+
+  const resolvedTags = createQuery(() =>
+    resolveKnowledgeTagsQuery(api, debouncedTags, {
+      datasetId: id,
+      entityTag: primaryEntity?.canonicalTag,
+    }),
+  );
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, entityPrior.data));
+  const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
+
+  const semanticDistill = $derived(
     plan && dataset.kind
-      ? distillTags({
+      ? distillSemanticTags({
           kind: dataset.kind,
           total: plan.total,
           entries: plan.frequency,
           triggerWord: dataset.triggerWord,
           blacklist: currentBlacklist,
+          brief,
+          knowledge: knowledgeLookup,
+          characterPrior,
+          clusterOf,
+          candidateScores,
+          activeThreshold,
         })
       : null,
+  );
+  const pendingBlacklistCandidates = $derived(
+    semanticDistill
+      ? [
+          ...semanticDistill.quadrants.absorb,
+          ...semanticDistill.tagHygiene.filter((item) => item.actionKind === "remove_tag"),
+        ].filter((item) => item.autoChecked && !item.blacklisted)
+      : [],
+  );
+  const totalRecommendedForBlacklist = $derived(
+    semanticDistill
+      ? [
+          ...semanticDistill.quadrants.absorb,
+          ...semanticDistill.tagHygiene.filter((item) => item.actionKind === "remove_tag"),
+        ].filter((item) => item.autoChecked).length
+      : 0,
   );
   let blacklistingDistill = $state(false);
   const estimate = $derived(mode === "merge");
@@ -362,10 +453,10 @@
   const formatDelta = (delta: number) => (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "");
 
   async function blacklistRecommended() {
-    if (!distill || !distill.pendingRecommended.length || blacklistingDistill) return;
+    if (!semanticDistill || !pendingBlacklistCandidates.length || blacklistingDistill) return;
     blacklistingDistill = true;
     try {
-      const additions = distill.pendingRecommended.map((item) => item.tag);
+      const additions = pendingBlacklistCandidates.map((item) => item.tag);
       const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
       const baseConfig = latestDetail?.config ?? dataset.detail?.config;
       const merged = dedupe([...blacklistOf(baseConfig), ...additions]);
@@ -652,8 +743,8 @@
             {@render section(m.tag_frequency())}
             <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
-          {#if distill && plan.frequency.length}
-            {@const previewTags = distill.pendingRecommended.slice(0, 6).map((item) => item.tag)}
+          {#if semanticDistill && plan.frequency.length}
+            {@const previewTags = pendingBlacklistCandidates.slice(0, 6).map((item) => item.tag)}
             <div
               class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
               data-testid="tag-distill-summary"
@@ -662,28 +753,38 @@
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
                     <SparklesIcon class="size-3.5 text-warn" />
-                    {m.tag_distill_title({ kind: KIND_LABEL[distill.kind]() })}
+                    {m.tag_distill_title({ kind: KIND_LABEL[semanticDistill.kind]() })}
                   </span>
                   <span class="font-mono text-2xs text-fg3 tabular-nums">
-                    {m.tag_distill_summary({
-                      core: distill.counts.core,
-                      variable: distill.counts.variable,
-                      tail: distill.counts.tail,
+                    {m.tag_distill_quadrant_summary({
+                      absorb: semanticDistill.counts.absorb,
+                      guard: semanticDistill.counts.bias_guard,
+                      hygiene: semanticDistill.counts.hygiene,
                     })}
                   </span>
+                  {#if semanticDistill.counts.bias_guard > 0}
+                    <span class="rounded-sm border border-warn/35 bg-warn-12 px-1.5 py-0.5 font-mono text-2xs text-warn tabular-nums">
+                      {m.tag_distill_bias_protected({ count: semanticDistill.counts.bias_guard })}
+                    </span>
+                  {/if}
+                  {#if semanticDistill.counts.imageExclusions > 0}
+                    <span class="rounded-sm border border-danger/35 bg-danger-12 px-1.5 py-0.5 font-mono text-2xs text-danger tabular-nums">
+                      {m.tag_distill_antipattern_alert({ count: semanticDistill.counts.imageExclusions })}
+                    </span>
+                  {/if}
                 </div>
                 {#if previewTags.length > 0}
                   <p class="truncate text-2xs text-fg2">
                     {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
                   </p>
-                {:else if distill.counts.recommended > 0}
+                {:else if totalRecommendedForBlacklist > 0}
                   <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
                 {:else}
                   <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
                 {/if}
               </div>
               <div class="flex flex-none items-center gap-1.5">
-                {#if distill.counts.pendingRecommended > 0}
+                {#if pendingBlacklistCandidates.length > 0}
                   <Button
                     variant="outline"
                     size="xs"
@@ -692,7 +793,7 @@
                     data-testid="tag-distill-blacklist"
                   >
                     <BanIcon class="size-3" />
-                    {m.tag_distill_add_blacklist({ count: distill.counts.pendingRecommended })}
+                    {m.tag_distill_add_blacklist({ count: pendingBlacklistCandidates.length })}
                   </Button>
                 {/if}
                 <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
@@ -704,18 +805,26 @@
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
+                {@const resolved = resolvedByTag.get(normalizeTag(row.tag))}
+                {@const otherName = primaryOtherName(resolved, row.tag)}
                 <li
                   class="relative grid h-7 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line/80 px-1.5 text-xs"
                   data-tag={row.tag}
                   data-count={row.count}
                   data-delta={row.delta}
+                  title={otherNamesTooltip(row.tag, resolved)}
                 >
                   <span
                     aria-hidden="true"
                     class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-[3px] bg-bg2/85"
                     style:transform="scaleX({Math.min(1, row.count / maxFrequency)})"
                   ></span>
-                  <span class={cn("relative truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
+                  <span class={cn("relative flex min-w-0 items-baseline gap-1.5", TAG_TEXT_CLASS[row.category])}>
+                    <span class="truncate">{row.tag}</span>
+                    {#if otherName}
+                      <span class="max-w-[45%] flex-none truncate text-2xs text-fg3">{otherName}</span>
+                    {/if}
+                  </span>
                   <span class="relative font-mono text-fg2 tabular-nums">{row.count}</span>
                   <span class={cn("relative text-right font-mono text-2xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
                     {formatDelta(row.delta)}
@@ -775,6 +884,13 @@
         {captions}
         {batches}
         categoryOf={studioCategoryOf}
+        {brief}
+        knowledge={knowledgeLookup}
+        {resolvedByTag}
+        {characterPrior}
+        {clusterOf}
+        {candidateScores}
+        {activeThreshold}
       />
     {/key}
   {/if}

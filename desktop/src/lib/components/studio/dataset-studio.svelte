@@ -14,9 +14,24 @@
     type CaptionOpsRequest,
     type CaptionsSnapshot,
   } from "#lib/api/queries/captions.ts";
-  import { datasetKeys, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
+  import {
+    applyFunnel,
+    datasetKeys,
+    decideMembers,
+    updateDataset,
+    type DatasetDetail,
+    type DatasetKind,
+  } from "#lib/api/queries/datasets.ts";
+  import {
+    invalidateKnowledgeStudioTags,
+    savePersonalTagOverride,
+    type KnowledgeResolvedTag,
+  } from "#lib/api/queries/knowledge-studio.ts";
   import { useCaptionFeedback } from "#lib/components/captions/batch-feedback.svelte.ts";
-  import { dedupe, type CaptionOp, type CategoryLookup } from "#lib/domain/captions.ts";
+  import { dedupe, normalizeTag, type CaptionOp, type CategoryLookup } from "#lib/domain/captions.ts";
+  import type { CandidateScoreRow, SubThresholdRepairItem } from "#lib/domain/distill.ts";
+  import type { CharacterPriorProfile, KnowledgeLookup, LoraSlot } from "#lib/domain/knowledge-types.ts";
+  import { estimateClipTokens, PREFLIGHT_CLIP_TOKEN_LIMIT } from "#lib/domain/preflight.ts";
   import {
     blacklistOf,
     EMPTY_DRAFT,
@@ -25,12 +40,15 @@
     withBlacklist,
     type OpDraft,
   } from "#lib/domain/studio.ts";
+  import { readTrainingBrief, type TrainingBrief } from "#lib/domain/training-brief.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import CaptionStudio, { type StudioItem } from "./caption-studio.svelte";
   import { setDistillContext } from "./distill-context.ts";
   import { createGalleryReviewActions } from "./gallery-studio-state.ts";
   import OpDialog from "./op-dialog.svelte";
+  import { primaryOtherName, quoteSearchTag } from "./semantic-helpers.ts";
+  import SubThresholdRepairDialog, { type RepairCandidateAsset } from "./sub-threshold-repair-dialog.svelte";
 
   interface QueryLike<T> {
     readonly data: T | undefined;
@@ -40,6 +58,9 @@
     readonly refetch: () => Promise<unknown>;
   }
 
+  const EMPTY_RESOLVED_MAP: ReadonlyMap<string, KnowledgeResolvedTag> = new Map();
+  const DECISION_BATCH = 500;
+
   const {
     datasetId,
     datasetKind,
@@ -48,6 +69,13 @@
     captions,
     batches,
     categoryOf,
+    brief = null,
+    knowledge = null,
+    resolvedByTag = EMPTY_RESOLVED_MAP,
+    characterPrior = null,
+    clusterOf = null,
+    candidateScores = null,
+    activeThreshold = 0.35,
   }: {
     datasetId: string;
     datasetKind?: DatasetKind;
@@ -56,6 +84,13 @@
     captions: QueryLike<CaptionsSnapshot>;
     batches: QueryLike<readonly CaptionBatchSummary[]>;
     categoryOf: CategoryLookup | undefined;
+    brief?: TrainingBrief | null;
+    knowledge?: KnowledgeLookup | null;
+    resolvedByTag?: ReadonlyMap<string, KnowledgeResolvedTag>;
+    characterPrior?: CharacterPriorProfile | null;
+    clusterOf?: ReadonlyMap<string, number | string> | null;
+    candidateScores?: readonly CandidateScoreRow[] | null;
+    activeThreshold?: number | ((tag: string) => number);
   } = $props();
 
   const api = useApi();
@@ -63,13 +98,18 @@
 
   let saving = $state(false);
   let canUndo = $state(false);
+  let studioSearch = $state("");
   const actions = createGalleryReviewActions((busy) => (saving = busy), (available) => (canUndo = available));
   const feedback = useCaptionFeedback(() => datasetId, { runUndo: actions.run });
 
   const items = $derived(captions.data?.list.items ?? []);
+  const itemById = $derived(new Map(items.map((item) => [item.asset_id, item])));
   const effectiveTrigger = $derived(triggerWord || captions.data?.list.trigger_word || "");
-  const nameMap = $derived(new Map(items.map((item) => [item.asset_id, item.name])));
-  const nameOf = (assetId: string) => nameMap.get(assetId) ?? assetId;
+  const effectiveBrief = $derived(brief ?? readTrainingBrief(datasetConfig));
+  const overTokenBudget = $derived(
+    items.some((item) => estimateClipTokens(item.tags) > PREFLIGHT_CLIP_TOKEN_LIMIT),
+  );
+  const nameOf = (assetId: string) => itemById.get(assetId)?.name ?? assetId;
 
   let pendingBlacklist = $state.raw<readonly string[] | null>(null);
   let blacklistEpoch = 0;
@@ -134,12 +174,205 @@
     distillOpOpen = true;
   }
 
+  function assetIdsCarryingTag(tag: string): string[] {
+    const key = normalizeTag(tag);
+    if (!key) return [];
+    const matched: string[] = [];
+    for (const item of items) {
+      if (item.tags.some((t) => normalizeTag(t) === key)) matched.push(item.asset_id);
+    }
+    return matched;
+  }
+
+  async function replaceDeprecatedAlias(from: string, to: string) {
+    const ids = assetIdsCarryingTag(from);
+    if (saving || !ids.length) return;
+    const versions = expectedVersions(items, ids);
+    try {
+      await actions.run(async () => {
+        const result = await opRequest(ids, { op: "replace", from, to }, versions, false);
+        if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
+        await feedback.written(result, m.studio_hygiene_replace_done({ from, to, count: result.stats.written }));
+      });
+    } catch (error) {
+      toast.error(m.studio_hygiene_op_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  async function mergeNearSynonym(tag: string, target: string) {
+    const ids = assetIdsCarryingTag(tag);
+    if (saving || !ids.length) return;
+    const versions = expectedVersions(items, ids);
+    try {
+      await actions.run(async () => {
+        const result = await opRequest(ids, { op: "merge", tags: [tag], into: target }, versions, false);
+        if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
+        await feedback.written(result, m.studio_hygiene_merge_done({ tag, target, count: result.stats.written }));
+      });
+    } catch (error) {
+      toast.error(m.studio_hygiene_op_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  let repairOpen = $state(false);
+  let activeRepair = $state.raw<SubThresholdRepairItem | null>(null);
+
+  const repairAssets = $derived.by((): RepairCandidateAsset[] => {
+    if (!activeRepair) return [];
+    return activeRepair.missedAssetIds.map((assetId) => {
+      const item = itemById.get(assetId);
+      return {
+        assetId,
+        name: item?.name ?? assetId,
+        score: activeRepair!.scores[assetId] ?? 0,
+        captionPreview: item?.tags.slice(0, 8).join(", ") ?? "",
+      };
+    });
+  });
+
+  const repairOtherName = $derived(
+    activeRepair ? primaryOtherName(resolvedByTag.get(normalizeTag(activeRepair.tag)), activeRepair.tag) : null,
+  );
+
+  function openSubThresholdRepair(repair: SubThresholdRepairItem) {
+    if (saving || !repair.missedAssetIds.length) return;
+    activeRepair = repair;
+    repairOpen = true;
+  }
+
+  async function confirmSubThresholdRepair(tag: string, assetIds: readonly string[]) {
+    if (!assetIds.length) return;
+    const versions = expectedVersions(items, assetIds);
+    const applied = await actions.run(async () => {
+      const result = await opRequest(assetIds, { op: "add", tags: [tag], position: "back" }, versions, false);
+      if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
+      await feedback.written(result, m.studio_repair_done({ count: result.stats.written, tag }));
+      return true;
+    });
+    if (!applied) throw new Error(m.studio_gallery_busy());
+  }
+
+  function filterStudioByTag(tag: string) {
+    studioSearch = quoteSearchTag(tag);
+  }
+
+  async function restoreExcludedImages(assetIds: readonly string[], tag: string) {
+    if (!assetIds.length) return;
+    try {
+      for (let start = 0; start < assetIds.length; start += DECISION_BATCH) {
+        const result = await decideMembers(api, datasetId, {
+          stage: "collect",
+          asset_ids: assetIds.slice(start, start + DECISION_BATCH),
+          decision: "clear",
+          reason: "",
+        });
+        applyFunnel(client, result.funnel);
+      }
+      await Promise.all([
+        invalidateCaptions(client, datasetId),
+        client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
+        client.invalidateQueries({ queryKey: datasetKeys.list() }),
+      ]);
+      toast.success(m.studio_hygiene_exclude_undone({ count: assetIds.length, tag }));
+    } catch (error) {
+      toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  async function excludeAntiPatternImages(tag: string) {
+    const matchedIds = assetIdsCarryingTag(tag);
+    studioSearch = quoteSearchTag(tag);
+    if (saving || !matchedIds.length) return;
+    try {
+      await actions.run(async () => {
+        for (let start = 0; start < matchedIds.length; start += DECISION_BATCH) {
+          const result = await decideMembers(api, datasetId, {
+            stage: "collect",
+            asset_ids: matchedIds.slice(start, start + DECISION_BATCH),
+            decision: "exclude",
+            reason: `anti_pattern:${normalizeTag(tag)}`,
+          });
+          applyFunnel(client, result.funnel);
+        }
+        await Promise.all([
+          invalidateCaptions(client, datasetId),
+          client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
+          client.invalidateQueries({ queryKey: datasetKeys.list() }),
+        ]);
+        toast.success(m.studio_hygiene_exclude_done({ count: matchedIds.length, tag }), {
+          action: {
+            label: m.captions_undo(),
+            onClick: () => void restoreExcludedImages(matchedIds, tag),
+          },
+        });
+      });
+    } catch (error) {
+      toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
+  async function handleOverrideSlot(
+    tag: string,
+    slot: LoraSlot | "",
+    scope: "dataset" | "global",
+    imageActionHint?: "" | "exclude_image",
+  ) {
+    try {
+      await savePersonalTagOverride(api, {
+        scope: scope === "dataset" ? `dataset:${datasetId}` : "global",
+        tag,
+        lora_slot: slot,
+        ...(imageActionHint !== undefined ? { image_action_hint: imageActionHint } : {}),
+      });
+      await invalidateKnowledgeStudioTags(client);
+      toast.success(m.studio_override_saved({ tag }));
+    } catch (error) {
+      toast.error(m.studio_override_failed({ reason: apiErrorMessage(error) }));
+    }
+  }
+
   setDistillContext({
+    get datasetId() {
+      return datasetId;
+    },
     get datasetKind() {
       return datasetKind;
     },
+    get brief() {
+      return effectiveBrief;
+    },
+    get knowledge() {
+      return knowledge;
+    },
+    get resolvedByTag() {
+      return resolvedByTag;
+    },
+    get characterPrior() {
+      return characterPrior;
+    },
+    get clusterOf() {
+      return clusterOf;
+    },
+    get candidateScores() {
+      return candidateScores;
+    },
+    get activeThreshold() {
+      return activeThreshold;
+    },
+    get overTokenBudget() {
+      return overTokenBudget;
+    },
+    get saving() {
+      return saving;
+    },
     onaddBlacklist: addBlacklistTags,
     onbatchRemove: openDistillBatchRemove,
+    onreplaceAlias: (from, to) => void replaceDeprecatedAlias(from, to),
+    onmergeSynonym: (tag, target) => void mergeNearSynonym(tag, target),
+    onopenRepair: openSubThresholdRepair,
+    onfilterTag: filterStudioByTag,
+    onexcludeAntiPattern: (tag) => void excludeAntiPatternImages(tag),
+    onoverrideSlot: handleOverrideSlot,
   });
 
   async function handleEdit(item: StudioItem, text: string) {
@@ -177,6 +410,7 @@
 
 <CaptionStudio
   {items}
+  bind:search={studioSearch}
   ready={captions.isSuccess}
   error={captions.isError ? captions.error : null}
   onretry={() => void captions.refetch()}
@@ -213,4 +447,12 @@
   {nameOf}
   preview={(op) => opRequest(distillOpIds, op, distillOpVersions, true)}
   apply={applyDistillOp}
+/>
+
+<SubThresholdRepairDialog
+  bind:open={repairOpen}
+  repair={activeRepair}
+  otherName={repairOtherName}
+  assets={repairAssets}
+  onconfirm={confirmSubThresholdRepair}
 />

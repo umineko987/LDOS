@@ -114,6 +114,7 @@
     onrefresh,
     onescapeUp,
     review,
+    search = $bindable(""),
   }: {
     items: readonly StudioItem[];
     ready: boolean;
@@ -152,15 +153,15 @@
     onrefresh: () => void;
     onescapeUp?: () => void;
     review?: StudioReviewAdapter;
+    search?: string;
   } = $props();
 
   const api = useApi();
 
-  const LEFT = { min: 220, max: 420 };
+  const LEFT = { min: 220, max: 460 };
   const RIGHT = { min: 260, max: 480 };
-  let leftWidth = $state(236);
+  let leftWidth = $state(260);
   let rightWidth = $state(284);
-  let search = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let addInput = $state<HTMLInputElement | null>(null);
   let triageInput = $state<HTMLInputElement | null>(null);

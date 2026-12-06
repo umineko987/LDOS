@@ -7,6 +7,7 @@
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import { captionsQuery } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
@@ -24,15 +25,43 @@
     type ExportPlan,
     type ExportRename,
   } from "#lib/api/queries/exports.ts";
+  import {
+    datasetProvenanceQuery,
+    datasetSameFaceAuditQuery,
+    entityProfileToArtistPrior,
+    entityProfileToCharacterPrior,
+    indexResolvedTags,
+    invalidateKnowledgeStudioTags,
+    knowledgeEntityPriorQuery,
+    normalizeResolveTags,
+    provenanceToPreflight,
+    resolvedTagsToLookup,
+    resolveKnowledgeTagsQuery,
+    sameFaceToAuditInput,
+    savePersonalEntityCard,
+    tagResolveSignature,
+    type KnowledgePersonalCard,
+  } from "#lib/api/queries/knowledge-studio.ts";
+  import { candidatesQuery, taggerModelsQuery } from "#lib/api/queries/tagger.ts";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
   import PreflightRadar from "#lib/components/export/preflight-radar.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
+  import {
+    atlasClusterMap,
+    atlasClusterSizes,
+    buildCandidateScoreRows,
+    buildDistilledPersonalCard,
+    removeFromTagList,
+  } from "#lib/components/studio/semantic-helpers.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
+  import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
+  import { Textarea } from "#lib/components/ui/textarea/index.ts";
+  import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
   import {
     appendTagList,
     EXPORT_REPEATS_MAX,
@@ -41,13 +70,15 @@
     exportFormIssue,
     exportRequest,
     folderHint,
+    parseTagList,
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
   import { buildPreflightReport } from "#lib/domain/preflight.ts";
-  import { storedBlacklist } from "#lib/domain/studio.ts";
+  import { candidateCategoryLookup, storedBlacklist } from "#lib/domain/studio.ts";
+  import { primaryTargetEntity, readTrainingBrief } from "#lib/domain/training-brief.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
-  import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { usePlatform } from "#lib/platform/context.ts";
 
@@ -72,6 +103,40 @@
   const history = createQuery(() => datasetExportsQuery(api, id));
   const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
   const preflightMembers = createQuery(() => exportPreflightQuery(api, id));
+  const provenance = createQuery(() => datasetProvenanceQuery(api, id));
+  const sameFaceAudit = createQuery(() => ({
+    ...datasetSameFaceAuditQuery(api, id),
+    enabled: dataset.kind === "style" && Boolean(id),
+  }));
+  const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
+  const taggerModels = createQuery(() => ({ ...taggerModelsQuery(api), retry: false }));
+  const installedTaggerKeys = $derived(
+    (taggerModels.data ?? []).filter((model) => model.installed).map((model) => model.key),
+  );
+  const cachedCandidates = createQuery(() => ({
+    ...candidatesQuery(api, id, installedTaggerKeys),
+    enabled: installedTaggerKeys.length > 0 && Boolean(id),
+    retry: false,
+  }));
+
+  const brief = $derived(readTrainingBrief(dataset.detail?.config));
+  const primaryEntity = $derived(
+    primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
+  );
+  const entityPrior = createQuery(() => ({
+    ...knowledgeEntityPriorQuery(api, primaryEntity?.kind ?? "character", primaryEntity?.canonicalTag ?? ""),
+    enabled: !brief.unlistedOc && Boolean(primaryEntity?.canonicalTag),
+  }));
+  const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
+  const artistPrior = $derived(brief.unlistedOc ? null : entityProfileToArtistPrior(entityPrior.data));
+  const clusterMap = $derived(atlasClusterMap(atlas.data?.atlas));
+  const clusterSizes = $derived(atlasClusterSizes(atlas.data?.atlas));
+  const categoryOf = $derived(candidateCategoryLookup(cachedCandidates.data?.candidates.models));
+  const taggerScores = $derived(
+    buildCandidateScoreRows(cachedCandidates.data?.candidates, captions.data?.list.items ?? []),
+  );
+  const preflightProvenance = $derived(provenanceToPreflight(provenance.data));
+  const preflightSameFace = $derived(sameFaceToAuditInput(sameFaceAudit.data));
   let inputRevision = $state(0);
   useExportEvents(() => id, (captionsOnly) => {
     if (!captionsOnly || form.captions) inputRevision += 1;
@@ -144,6 +209,44 @@
     canPreview && !acting && !exporting &&
       (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
   );
+  const rawTagsToResolve = $derived.by(() => {
+    const bag: string[] = [
+      ...parseTagList(form.blacklist),
+      ...(characterPrior?.looks ?? []),
+      ...(characterPrior?.outfit ?? []),
+    ];
+    for (const item of captions.data?.list.items ?? []) {
+      for (const tag of item.tags) bag.push(tag);
+    }
+    return normalizeResolveTags(bag);
+  });
+  const rawTagSignature = $derived(tagResolveSignature(rawTagsToResolve));
+  let debouncedTags = $state.raw<readonly string[]>([]);
+  let debouncedSignature = "";
+  $effect(() => {
+    const nextTags = rawTagsToResolve;
+    const nextSig = rawTagSignature;
+    if (nextSig === debouncedSignature) return;
+    if (!debouncedSignature && nextTags.length > 0) {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+      return;
+    }
+    const timer = setTimeout(() => {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+  const resolvedTags = createQuery(() =>
+    resolveKnowledgeTagsQuery(api, debouncedTags, {
+      datasetId: id,
+      entityTag: primaryEntity?.canonicalTag,
+    }),
+  );
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, entityPrior.data));
+  const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
+
   const preflightReport = $derived(
     preflightMembers.data && dataset.kind
       ? buildPreflightReport({
@@ -156,9 +259,120 @@
           pinTrigger: form.pinTrigger,
           blacklist: form.blacklist,
           currentRepeats: form.repeats,
+          brief,
+          knowledge: knowledgeLookup,
+          characterPrior,
+          categoryOf,
+          provenance: preflightProvenance.length > 0 ? preflightProvenance : null,
+          sameFaceAudit: preflightSameFace,
+          taggerScores: taggerScores.length > 0 ? taggerScores : null,
+          clusterSizes,
         })
       : null,
   );
+
+  const coverageReport = $derived.by(() => {
+    const capItems = captions.data?.list.items;
+    if (!capItems?.length || !dataset.kind) return null;
+    const provByAsset = provenance.data?.by_asset ?? {};
+    const assets: CoverageAsset[] = capItems.map((item) => {
+      const prov = provByAsset[item.asset_id];
+      return {
+        assetId: item.asset_id,
+        tags: item.tags,
+        clusterId: clusterMap?.get(item.asset_id) ?? null,
+        author: prov?.author || null,
+        artists: prov?.artists,
+        characters: prov?.characters,
+      };
+    });
+    return analyzeDatasetCoverage({
+      kind: dataset.kind,
+      assets,
+      brief,
+      knowledge: knowledgeLookup,
+      characterPrior,
+      categoryOf,
+      triggerWord: form.trigger,
+      sameFaceAudit: preflightSameFace,
+    });
+  });
+
+  const hasSucceededExport = $derived(records.some((record) => record.status === "succeeded"));
+
+  // ---- Tier 3 沉淀为本地实体档案 ----
+  let cardDialogOpen = $state(false);
+  let cardSaving = $state(false);
+  let cardError = $state<string | null>(null);
+  let cardKind = $state<"character" | "style">("character");
+  let cardName = $state("");
+  let cardCanonicalTag = $state("");
+  let cardIsOc = $state(false);
+  let cardLooksText = $state("");
+  let cardStyleMediumText = $state("");
+  let cardNotes = $state("");
+  let cardOutfitClusters = $state.raw<readonly unknown[]>([]);
+
+  useOverlay(() => cardDialogOpen, { id: "export-personal-card" });
+
+  function openPersonalCardDialog() {
+    if (!dataset.kind) return;
+    const draft = buildDistilledPersonalCard({
+      datasetId: id,
+      datasetName: dataset.name,
+      datasetKind: dataset.kind,
+      triggerWord: form.trigger || dataset.triggerWord,
+      brief,
+      expectedAbsorbed: preflightReport?.absorption.expectedAbsorbed ?? [],
+      captions: captions.data?.list.items ?? null,
+      knowledge: knowledgeLookup,
+      forms: coverageReport?.forms ?? null,
+      artistPrior,
+    });
+    cardKind = draft.kind;
+    cardName = draft.name;
+    cardCanonicalTag = draft.canonical_tag ?? "";
+    cardIsOc = Boolean(draft.is_oc);
+    cardLooksText = (draft.looks ?? []).join(", ");
+    cardStyleMediumText = (draft.style_medium_tags ?? []).join(", ");
+    cardNotes = draft.notes ?? "";
+    cardOutfitClusters = draft.outfit_clusters ?? [];
+    cardError = null;
+    cardDialogOpen = true;
+  }
+
+  async function confirmSavePersonalCard(event: SubmitEvent) {
+    event.preventDefault();
+    if (cardSaving || !cardName.trim()) return;
+    cardSaving = true;
+    cardError = null;
+    try {
+      const payload: KnowledgePersonalCard = {
+        kind: cardKind,
+        name: cardName.trim(),
+        canonical_tag: cardCanonicalTag.trim() || undefined,
+        is_oc: cardIsOc,
+        looks: parseTagList(cardLooksText),
+        outfit_clusters: [...cardOutfitClusters],
+        style_medium_tags: parseTagList(cardStyleMediumText),
+        source_dataset_id: id,
+        notes: cardNotes.trim() || undefined,
+      };
+      await savePersonalEntityCard(api, payload);
+      await invalidateKnowledgeStudioTags(client);
+      cardDialogOpen = false;
+      toast.success(m.preflight_card_saved({ name: payload.name }));
+    } catch (error) {
+      cardError = apiErrorMessage(error);
+    } finally {
+      cardSaving = false;
+    }
+  }
+
+  const cardKinds = $derived([
+    { value: "character" as const, label: m.dataset_kind_character() },
+    { value: "style" as const, label: m.dataset_kind_style() },
+  ]);
 
   const ISSUES: Record<ExportFormIssue, () => string> = {
     target_required: m.export_issue_target_required,
@@ -414,11 +628,21 @@
       loading={preflightMembers.isPending || dataset.loading}
       captionsUnavailable={captions.isError}
       layout={form.layout}
+      datasetId={id}
+      triggerWord={form.trigger}
+      {resolvedByTag}
+      backfillQueries={coverageReport?.backfillQueries ?? []}
+      {hasSucceededExport}
       onapplyRepeats={(repeats) => (form.repeats = repeats)}
       onaddBlacklist={(tags) => {
         form.blacklist = appendTagList(form.blacklist, tags);
         blacklistEdited = true;
       }}
+      onremoveBlacklist={(tags) => {
+        form.blacklist = removeFromTagList(form.blacklist, tags);
+        blacklistEdited = true;
+      }}
+      onsavePersonalCard={openPersonalCardDialog}
     />
 
     <!-- 这一页开始的导出、进行中的导出，或者可以续传的中断导出（后端重启过）。 -->
@@ -479,3 +703,131 @@
   </div>
 </div>
 {/if}
+
+<Dialog.Root
+  open={cardDialogOpen}
+  onOpenChange={(next) => {
+    if (!next && !cardSaving) cardDialogOpen = false;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[540px]" data-testid="preflight-personal-card-dialog">
+    <Dialog.Header>
+      <Dialog.Title>{m.preflight_card_dialog_title()}</Dialog.Title>
+      <Dialog.Description>{m.preflight_card_dialog_desc()}</Dialog.Description>
+    </Dialog.Header>
+
+    <form class="flex flex-col gap-3" onsubmit={confirmSavePersonalCard}>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          options={cardKinds}
+          value={cardKind}
+          onchange={(next) => (cardKind = next)}
+          label={m.preflight_card_kind()}
+          size="sm"
+          data-testid="preflight-card-kind"
+        />
+        <label class="flex items-center gap-2 text-xs text-fg2">
+          <Checkbox
+            checked={cardIsOc}
+            disabled={cardSaving}
+            onCheckedChange={(next) => (cardIsOc = next === true)}
+            data-testid="preflight-card-is-oc"
+          />
+          {m.preflight_card_is_oc()}
+        </label>
+      </div>
+
+      <div class="grid gap-2.5 sm:grid-cols-2">
+        <label class="flex flex-col gap-1 text-xs text-fg2">
+          {m.preflight_card_name()}
+          <Input
+            bind:value={cardName}
+            disabled={cardSaving}
+            class="h-8 text-xs text-fg"
+            placeholder={m.preflight_card_name_placeholder()}
+            data-testid="preflight-card-name"
+          />
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-fg2">
+          {m.preflight_card_canonical_tag()}
+          <Input
+            bind:value={cardCanonicalTag}
+            disabled={cardSaving}
+            class="h-8 font-mono text-xs text-fg"
+            placeholder={m.preflight_card_canonical_placeholder()}
+            data-testid="preflight-card-canonical"
+          />
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {m.preflight_card_looks()}
+        <Input
+          bind:value={cardLooksText}
+          disabled={cardSaving}
+          class="h-8 font-mono text-xs text-fg"
+          placeholder={m.preflight_card_looks_placeholder()}
+          data-testid="preflight-card-looks"
+        />
+      </label>
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {m.preflight_card_style_medium()}
+        <Input
+          bind:value={cardStyleMediumText}
+          disabled={cardSaving}
+          class="h-8 font-mono text-xs text-fg"
+          placeholder={m.preflight_card_style_medium_placeholder()}
+          data-testid="preflight-card-style-medium"
+        />
+      </label>
+
+      {#if cardOutfitClusters.length > 0}
+        <div class="flex flex-col gap-1 rounded-sm border border-line bg-bg0/45 px-2.5 py-2">
+          <span class="text-2xs font-medium text-fg3">
+            {m.preflight_card_outfit_clusters({ count: cardOutfitClusters.length })}
+          </span>
+          <ul class="flex flex-wrap gap-1">
+            {#each cardOutfitClusters as cluster, idx (idx)}
+              {@const rec = cluster as { label?: string; count?: number }}
+              <li class="rounded-sm border border-line2 bg-bg1 px-1.5 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
+                {rec.label ?? `#${idx + 1}`}{#if typeof rec.count === "number"} ({rec.count}){/if}
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {m.preflight_card_notes()}
+        <Textarea
+          bind:value={cardNotes}
+          disabled={cardSaving}
+          rows={2}
+          class="text-xs text-fg"
+          placeholder={m.preflight_card_notes_placeholder()}
+          data-testid="preflight-card-notes"
+        />
+      </label>
+
+      {#if cardError}
+        <p class="text-xs text-danger" role="alert">{cardError}</p>
+      {/if}
+
+      <Dialog.Footer>
+        <Button type="button" variant="ghost" disabled={cardSaving} onclick={() => (cardDialogOpen = false)}>
+          {m.common_cancel()}
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={cardSaving || !cardName.trim()}
+          data-testid="preflight-card-submit"
+        >
+          {#if cardSaving}<LoaderCircleIcon class="size-3.5 animate-spin" />{/if}
+          {m.preflight_card_submit()}
+        </Button>
+      </Dialog.Footer>
+    </form>
+  </Dialog.Content>
+</Dialog.Root>
