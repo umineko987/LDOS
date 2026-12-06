@@ -335,9 +335,9 @@ test.describe("Canvas2D", () => {
     await expect(result).toContainText("0 张有效图片");
     await expect(result).toContainText("无法读取或解码图片");
     await expect(result).toContainText("文件不存在");
-    const run = page.waitForRequest((request) => request.url().endsWith("/atlas/run"));
+    const run = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith("/atlas/run"));
     await result.getByTestId("atlas-rerun").click();
-    expect((await run).postDataJSON()).toEqual({ force: true });
+    expect((await run).postDataJSON()).toEqual({ force: true, lens: "content" });
   });
 
   test("混选预览说明导出输入边界，但不改选中项或提交子集", async ({ page }) => {
@@ -376,7 +376,7 @@ test.describe("Canvas2D", () => {
 
     await expect(page.getByTestId("atlas-status")).toHaveAttribute("data-state", "none");
     await page.getByTestId("atlas-run").click();
-    expect(runs).toEqual([{ force: false }]);
+    expect(runs).toEqual([{ force: false, lens: "content" }]);
 
     await expect(page.getByTestId("atlas-status")).toHaveAttribute("data-state", "running");
     const progress = page.getByTestId("atlas-progress");

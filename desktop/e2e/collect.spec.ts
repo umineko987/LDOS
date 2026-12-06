@@ -346,12 +346,12 @@ test("画师目录先消歧再加载登记账号，不回退到关键词搜索",
   await input.fill("Alice");
   await resolve.click();
   await expect(choices.getByRole("button")).toHaveCount(2);
-  expect(requests).toEqual([{ input: "Alice", sites: ["pixiv"] }]);
+  expect(requests).toEqual([{ input: "Alice", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" }]);
   expect(browsed).toEqual([]);
   await choices.getByRole("button", { name: /alice_two/ }).focus();
   await page.keyboard.press("Enter");
   await expect(dialog.locator('[data-collect-card="pixiv-1"]')).toBeVisible();
-  expect(requests[1]).toEqual({ input: "Alice", sites: ["pixiv"], artist_id: 42 });
+  expect(requests[1]).toEqual({ input: "Alice", sites: ["pixiv"], artist_id: 42, dataset_kind: "character", entity_kind: "auto" });
   expect(browsed).toEqual([pix.id]);
 
   await input.fill("solo");
@@ -371,8 +371,12 @@ test("画师目录先消歧再加载登记账号，不回退到关键词搜索",
   await expect(dialog.getByText("目录暂不可用", { exact: false })).toBeVisible();
   expect(browsed).toEqual([pix.id]);
   expect(requests).toEqual([
-    { input: "Alice", sites: ["pixiv"] }, { input: "Alice", sites: ["pixiv"], artist_id: 42 }, { input: "solo", sites: ["pixiv"] },
-    { input: "Alice", sites: ["pixiv"] }, { input: "unknown", sites: ["pixiv"] }, { input: "offline", sites: ["pixiv"] },
+    { input: "Alice", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" },
+    { input: "Alice", sites: ["pixiv"], artist_id: 42, dataset_kind: "character", entity_kind: "auto" },
+    { input: "solo", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" },
+    { input: "Alice", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" },
+    { input: "unknown", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" },
+    { input: "offline", sites: ["pixiv"], dataset_kind: "character", entity_kind: "auto" },
   ]);
 });
 
@@ -417,7 +421,9 @@ test("Danbooru 可单选，也可与登记账号一起浏览", async ({ page }) 
   await expect(dialog.locator('[data-collect-card="twitter-1"]')).toBeVisible();
   await expect(dialog.locator('[data-source-id="danbooru:artist:52796"]')).toHaveCount(0);
   expect(requests).toEqual([
-    { input: "菲奇", sites: ["danbooru"] }, { input: "菲奇", sites: ["danbooru", "twitter"] }, { input: "菲奇", sites: ["twitter"] },
+    { input: "菲奇", sites: ["danbooru"], dataset_kind: "style", entity_kind: "auto" },
+    { input: "菲奇", sites: ["danbooru", "twitter"], dataset_kind: "style", entity_kind: "auto" },
+    { input: "菲奇", sites: ["twitter"], dataset_kind: "style", entity_kind: "auto" },
   ]);
 });
 
@@ -465,7 +471,7 @@ test("Pawchive 和 EH 共享画师选择，迟到的 EH 不抢走当前来源", 
   const choices = dialog.getByTestId("collect-artist-choices");
   await expect(choices.getByRole("button")).toHaveCount(2);
   await expect(paw).toHaveCount(0);
-  expect(requests).toEqual([{ input: "Alias", sites: ["danbooru"] }]);
+  expect(requests).toEqual([{ input: "Alias", sites: ["danbooru"], dataset_kind: "style", entity_kind: "auto" }]);
   await choices.getByRole("button", { name: "alias_two" }).click();
   await expect(paw).toHaveAttribute("data-source-active", "true");
   await paw.getByRole("checkbox").click();
@@ -560,7 +566,10 @@ test("只勾 Pawchive 时也先选 Danbooru 候选，不把等待显示为无结
   await expect(group.locator("summary")).toHaveText("别名「anon」的结果（1）");
   await group.locator("summary").click();
   await expect(group.getByText("Anon（betanon）· Patreon")).toBeVisible();
-  expect(requests).toEqual([{ input: "anon", sites: ["pawchive"] }, { input: "anon", sites: ["pawchive"], artist_id: 2 }]);
+  expect(requests).toEqual([
+    { input: "anon", sites: ["pawchive"], dataset_kind: "style", entity_kind: "auto" },
+    { input: "anon", sites: ["pawchive"], artist_id: 2, dataset_kind: "style", entity_kind: "auto" },
+  ]);
 });
 
 test("Pawchive 和 EH 将仅别名命中的结果分别收起，展开不改变选择", async ({ page }) => {

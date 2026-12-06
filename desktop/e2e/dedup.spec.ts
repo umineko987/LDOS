@@ -41,13 +41,17 @@ test("运行去重，键盘比对一组并采用，漏斗减少，撤销后恢�
   const status = page.getByTestId("triage-status");
   await expect(status).toHaveAttribute("data-phase", "idle");
   await expect(status.getByRole("heading")).toHaveText("去重：同一张图只留一张");
-  // 相似模型装好了：会找相似的图。
-  await expect(status).toContainText("会找完全相同、压缩差异和相似的图。");
+  // 三档独立开关：精确去重、压缩同源（SSCD）、视觉相似（DINOv2）。
+  await expect(status).toContainText("精确去重");
+  await expect(status).toContainText("压缩同源自动去重");
+  await expect(status).toContainText("视觉相似分组");
   await page.getByTestId("triage-run").click();
 
   // 卡组：第一组三张，推荐保留的那张预先选上。
   await expect(page.getByTestId("dedup-counter")).toHaveText("第 1 / 2 组");
-  expect(triage.runs).toEqual([{ stage: "dedup", body: { options: { basic_dedup: true, similarity_groups: true } } }]);
+  expect(triage.runs).toEqual([
+    { stage: "dedup", body: { options: { exact_dedup: true, compression_dedup: true, similarity_groups: true } } },
+  ]);
   await expect(page.getByTestId("dedup-progress")).toHaveText("已决定 0 / 2 组");
   await expect(card(page, 0)).toHaveAttribute("data-kept", "true");
   await expect(card(page, 0)).toContainText("推荐");
@@ -155,7 +159,16 @@ for (const [model, warning] of [
     if (model === "dino") await expect(capability).not.toContainText("SSCD 未就绪");
     await page.getByTestId("triage-run").click();
     await expect.poll(() => triage.runs).toEqual([
-      { stage: "dedup", body: { options: { basic_dedup: true, similarity_groups: false } } },
+      {
+        stage: "dedup",
+        body: {
+          options: {
+            exact_dedup: true,
+            compression_dedup: model !== "sscd",
+            similarity_groups: model !== "dino",
+          },
+        },
+      },
     ]);
   });
 }

@@ -228,7 +228,7 @@ test("[ 和 ] 在阶段之间切换，金色圆点跟到当前段", async ({ pag
   const rail = page.getByTestId("stage-rail");
   await expect(rail.locator("a[data-stage]")).toHaveCount(6);
   expect(await rail.locator("a[data-stage]").evaluateAll((links) => links.map((link) => link.getAttribute("data-stage"))))
-    .toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
+    .toEqual(["collect", "clean", "dedup", "tag", "atlas", "export"]);
   await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("aria-current", "page");
   await expect(rail.locator('[data-stage="collect"]')).toHaveAttribute("data-status", "done");
   await expect(rail.locator('[data-stage="clean"]')).toHaveAttribute("data-status", "idle");
@@ -245,12 +245,13 @@ test("[ 和 ] 在阶段之间切换，金色圆点跟到当前段", async ({ pag
     .poll(() => dotOffset(rail.getByTestId("nav-dot"), rail.locator('[data-stage="export"] [data-dot-anchor]')))
     .toBeLessThan(1);
   await page.keyboard.press("[");
-  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
-  await page.keyboard.press("[");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/atlas$`));
   await expect(rail.locator('[data-stage="atlas"]')).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press("]");
+  await page.keyboard.press("[");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
+  await expect(rail.locator('[data-stage="tag"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("]");
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/atlas$`));
   await page.keyboard.press("]");
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/export$`));
   // 导出 → 键盘环绕到采集 → 鼠标回到导出，下一次键盘仍应从导出起步。

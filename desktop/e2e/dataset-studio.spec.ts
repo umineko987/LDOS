@@ -203,8 +203,8 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   const tagger = new FakeTagger();
   const captions = new FakeCaptions(datasets);
   for (let index = 0; index < 4; index += 1) {
-    tagger.score(assetId(index), { "1girl": 0.95, smile: index < 2 ? 0.8 : 0.1 });
-    captions.set(assetId(index), index < 2 ? "sks, 1girl, smile, watermark" : "sks, 1girl, watermark");
+    tagger.score(assetId(index), { "1girl": 0.95, blue_eyes: 0.94, smile: index < 2 ? 0.8 : 0.1 });
+    captions.set(assetId(index), index < 2 ? "sks, 1girl, blue eyes, smile, watermark" : "sks, 1girl, blue eyes, watermark");
   }
   await tagger.install(page, datasets);
   await captions.install(page, tagger);
@@ -217,11 +217,13 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   const pane = page.getByTestId("studio-distill-pane");
   await expect(pane).toBeVisible();
   await expect(pane.locator('[data-distill-tag="sks"] [role="checkbox"]')).toBeDisabled();
-  await expect(pane.locator('[data-distill-tag="1girl"]')).toHaveAttribute("data-recommended", "true");
+  // 1girl 属于主体人数构图保护项，不自动建议剔除；固有特征 blue eyes 与干扰项 watermark 会被建议清理。
+  await expect(pane.locator('[data-distill-tag="1girl"]')).toHaveAttribute("data-bias-guard", "true");
+  await expect(pane.locator('[data-distill-tag="blue eyes"]')).toHaveAttribute("data-recommended", "true");
   await expect(pane.locator('[data-distill-tag="watermark"]')).toHaveAttribute("data-recommended", "true");
 
-  // 取消勾选 1girl，只保留 watermark 批量从标注移除。
-  await pane.locator('[data-distill-tag="1girl"] [role="checkbox"]').click();
+  // 取消勾选 blue eyes，只保留 watermark 批量从标注移除。
+  await pane.locator('[data-distill-tag="blue eyes"] [role="checkbox"]').click();
   await page.getByTestId("studio-distill-remove").click();
   const opDialog = page.getByTestId("studio-op-dialog");
   await expect(opDialog).toBeVisible();
@@ -234,5 +236,5 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   // 仅选建议后，一键将剩余建议标签加入黑名单。
   await page.getByTestId("studio-distill-reset").click();
   await page.getByTestId("studio-distill-blacklist").click();
-  await expect(page.getByTestId("studio-blacklist")).toContainText("1girl");
+  await expect(page.getByTestId("studio-blacklist")).toContainText("blue eyes");
 });
