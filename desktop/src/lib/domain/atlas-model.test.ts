@@ -131,6 +131,54 @@ describe("buildAtlasModel", () => {
     expect(buildAtlasModel(response({ items: [{ ...response().items![0]!, sprite: [0.5, 1] as never }] })).sprites[0]).toBe(-1);
     expect(buildAtlasModel(response({ items: [{ ...response().items![0]!, sprite: [0] as never }] })).sprites[0]).toBe(-1);
   });
+
+  it("画风透镜保留 lens/溯源/风格距离字段并为雪碧图补齐 ?lens=style", () => {
+    const styled = buildAtlasModel(
+      response({
+        lens: "style",
+        items: [
+          {
+            asset_id: "a0",
+            x: 0.1,
+            y: -0.2,
+            cluster: 0,
+            outlier: 0.1,
+            published_at: 1704067200,
+            site: "Pixiv",
+            author: "artist_a",
+            style_centroid_distance: 0.14,
+            sprite: [0, 0],
+          },
+          {
+            asset_id: "a1",
+            x: 0.4,
+            y: 0.3,
+            cluster: 1,
+            outlier: 0.2,
+            published_at: null,
+            site: null,
+            style_centroid_distance: null,
+            sprite: [0, 1],
+          },
+        ],
+        style_summary: { median_centroid_distance: 0.18, p90_centroid_distance: 0.34, max_centroid_distance: 0.5 },
+        top_artists: [{ artist: "artist_a", mean_score: 0.72, max_score: 0.9, top1_share: 0.6 }],
+      }),
+    );
+    expect(styled.lens).toBe("style");
+    expect(styled.hasPublishedAt).toBe(true);
+    expect(styled.hasSites).toBe(true);
+    expect(styled.hasStyleDistance).toBe(true);
+    expect(styled.publishedAt[0]).toBe(1704067200);
+    expect(Number.isNaN(styled.publishedAt[1])).toBe(true);
+    expect(styled.sites).toEqual(["pixiv", null]);
+    expect(styled.authors).toEqual(["artist_a", null]);
+    expect(styled.styleDistance[0]).toBeCloseTo(0.14, 5);
+    expect(Number.isNaN(styled.styleDistance[1])).toBe(true);
+    expect(styled.sheets?.urls).toEqual(["/s/0?lens=style", "/s/1?lens=style"]);
+    expect(styled.styleSummary?.median_centroid_distance).toBe(0.18);
+    expect(styled.topArtists).toHaveLength(1);
+  });
 });
 
 describe("flags and selection", () => {

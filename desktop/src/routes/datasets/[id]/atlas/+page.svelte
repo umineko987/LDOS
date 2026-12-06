@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
@@ -17,11 +18,25 @@
     restoreToAtlas,
     runAtlas,
     undoCaptionBatch,
+    type AtlasLens,
   } from "#lib/api/queries/atlas.ts";
+  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import {
+    buildKnowledgeLookupFromResolved,
+    datasetProvenanceQuery,
+    datasetSameFaceAuditQuery,
+    knowledgeKeys,
+    knowledgeStatusQuery,
+    resolveKnowledgeTags,
+    runDatasetSameFaceAudit,
+  } from "#lib/api/queries/knowledge.ts";
   import AtlasPanel from "#lib/components/atlas/atlas-panel.svelte";
   import AtlasStage from "#lib/components/atlas/atlas-stage.svelte";
   import AtlasStatus from "#lib/components/atlas/atlas-status.svelte";
   import AtlasTagDialog from "#lib/components/atlas/atlas-tag-dialog.svelte";
+  import EraDriftStrip from "#lib/components/atlas/era-drift-strip.svelte";
+  import { useDataset } from "#lib/components/dataset/context.ts";
+  import Segmented from "#lib/components/segmented.svelte";
   import {
     applySelection,
     buildAtlasModel,
@@ -31,6 +46,7 @@
     isRemoved,
     liveCount,
     partitionSelection,
+    type AtlasColorMode,
     type AtlasModel,
     type SelectMode,
   } from "#lib/domain/atlas-model.ts";
@@ -41,47 +57,123 @@
     keepDiverse,
     keepTarget,
     type AtlasTool,
+    type AtlasViewState,
     type KeepPlan,
   } from "#lib/domain/atlas-ops.ts";
   import { KEY_ZOOM_STEP } from "#lib/domain/atlas-view.ts";
+  import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
+  import { analyzeEraDrift, type EraDriftAsset } from "#lib/domain/era-drift.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import type { Job } from "#lib/events/bus.ts";
   import { useEvent } from "#lib/events/context.svelte.ts";
+  import { buildColorOverlay } from "#lib/gfx/atlas/scene.ts";
   import { useBindings, useEscape } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
-  // 语义地图：DINOv2 嵌入降维后的散点图。圈选一片相似的图，移除（记为去重阶段的排除，reason=atlas）、
-  // 只保留其中最多样的 N 张，或批量加标签。标题和阶段导航在 ../+layout.svelte。
-  //
-  // 选择和“正在移除 / 恢复”的图按 asset id 记：换一份地图数据后下标会变，id 不会。
+  // 双透镜语义地图：
+  // - 内容透镜 (DINOv2) ↔ 画风透镜 (Kaloscope 2.0)，切换透镜保留 selectedIds 支持双空间联动最远点采样；
+  // - 四种着色模式（簇 / 时间轴 / 来源站点 / 风格核心距离）同步传入 Canvas2D / WebGL2；
+  // - 时代漂移时间轴（Era Drift）、形态/服装矩阵、四维覆盖雷达与 Reverse-CCIP 同脸审计 + 定向补采。
 
   const api = useApi();
   const client = useQueryClient();
+  const dataset = useDataset();
 
-  const id = $derived(page.params.id ?? "");
-  const query = createQuery(() => atlasQuery(api, id));
-  const atlas = $derived(query.data?.atlas.dataset_id === id ? query.data.atlas : undefined);
-  const model = $derived(atlas?.items?.length ? buildAtlasModel(atlas) : null);
-  const hasMap = $derived(model !== null && model.count > 0);
+  const id = $derived(page.params.id ?? dataset.id);
+  const datasetKind = $derived(dataset.kind ?? "character");
+  const brief = $derived(readTrainingBrief(dataset.detail?.config));
 
+  let lens = $state<AtlasLens>("content");
+  let colorMode = $state<AtlasColorMode>("cluster");
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
+  let carriedSelection = $state(false);
   let pendingDecision = $state.raw<{ datasetId: string; ids: ReadonlySet<string>; restoring: boolean } | null>(null);
   let plan = $state.raw<(KeepPlan & { readonly model: AtlasModel }) | null>(null);
   let showRemoved = $state(false);
   let tool = $state<AtlasTool>("pan");
   let keepN = $state(1);
   let busy = $state(false);
+  let sameFaceBusy = $state(false);
   let runError = $state.raw<unknown>(null);
   let job = $state.raw<Job | null>(null);
   let tagOpen = $state(false);
   let stage = $state<ReturnType<typeof AtlasStage>>();
 
+  const query = createQuery(() => atlasQuery(api, id, lens));
+  const atlas = $derived(query.data?.atlas.dataset_id === id ? query.data.atlas : undefined);
+  const model = $derived(atlas?.items?.length ? buildAtlasModel(atlas) : null);
+  const hasMap = $derived(model !== null && model.count > 0);
+
+  const provenanceQ = createQuery(() => ({
+    ...datasetProvenanceQuery(api, id),
+    enabled: hasMap,
+  }));
+  const captionsQ = createQuery(() => ({
+    ...captionsQuery(api, id),
+    enabled: hasMap,
+  }));
+  const sameFaceQ = createQuery(() => ({
+    ...datasetSameFaceAuditQuery(api, id),
+    enabled: hasMap && datasetKind === "style",
+  }));
+  const knowledgeStatusQ = createQuery(() => ({
+    ...knowledgeStatusQuery(api),
+    enabled: hasMap,
+  }));
+
+  // 收集当前数据集高频标签（最多 300 个），在离线知识包已安装时批量解析成完整 8 槽位词表。
+  const topDatasetTags = $derived.by(() => {
+    const items = captionsQ.data?.list.items;
+    if (!items?.length) return [];
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const tag of item.tags ?? []) {
+        const clean = tag.trim();
+        if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 300)
+      .map(([tag]) => tag);
+  });
+
+  const resolvedTagsQ = createQuery(() => {
+    const tags = topDatasetTags;
+    const installed = Boolean(knowledgeStatusQ.data?.installed);
+    const sig = `${tags.length}:${tags.slice(0, 6).join(",")}`;
+    return {
+      queryKey: knowledgeKeys.tagsResolve(id, sig),
+      enabled: hasMap && installed && tags.length > 0,
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        resolveKnowledgeTags(api, { dataset_id: id, tags }, signal),
+    };
+  });
+
+  const knowledgeLookup = $derived(buildKnowledgeLookupFromResolved(resolvedTagsQ.data));
+
   $effect(() => {
     void id;
     clearSelection();
+    lens = "content";
+    colorMode = "cluster";
     tagOpen = false;
     job = null;
     runError = null;
   });
+
+  function switchLens(next: AtlasLens) {
+    if (next === lens) return;
+    const hadSelection = selectedIds.size > 0;
+    lens = next;
+    plan = null;
+    job = null;
+    runError = null;
+    carriedSelection = hadSelection;
+    if (next === "content" && colorMode === "style_distance") {
+      colorMode = "cluster";
+    }
+  }
 
   function indicesOf(ids: ReadonlySet<string>, target: AtlasModel | null): Set<number> {
     const out = new Set<number>();
@@ -99,7 +191,6 @@
     return { pendingRemoved: decision?.restoring ? new Set<number>() : indices, pendingRestored: decision?.restoring ? indices : new Set<number>() };
   });
   const activePlan = $derived(plan && plan.model === model ? plan : null);
-  // 关掉“显示已移除”后，已移除的图虽然还记在选择里，但看不见，不算选中。
   const selected = $derived.by(() => {
     const indices = indicesOf(selectedIds, model);
     if (showRemoved || !model) return indices;
@@ -107,6 +198,15 @@
     return new Set([...indices].filter((index) => !isRemoved(current, pending, index)));
   });
   const selection = $derived(model ? partitionSelection(model, pending, selected) : { live: [], removed: [] });
+
+  // 切透镜后如果保留了跨透镜选中集合，自动更新 keepN 落入合法范围。
+  $effect(() => {
+    const live = selection.live.length;
+    if (live >= 2 && (keepN < 1 || keepN > live)) {
+      keepN = Math.max(1, Math.min(live, Math.round(live / 2)));
+    }
+  });
+
   const captionExcluded = $derived.by(() => {
     if (!model || !atlas?.items) return [];
     const current = model;
@@ -121,30 +221,133 @@
   );
   const liveTotal = $derived(model ? liveCount(model, pending) : 0);
 
-  const viewState = $derived(atlasViewState(atlas, query.error, runError));
+  const isKaloscopeGate = $derived(
+    lens === "style" &&
+      ((atlas?.availability.kaloscope_installed === false && !hasMap) ||
+        (isApiError(runError) && runError.code === "model_unavailable") ||
+        (atlas?.status === "failed" && atlas.error?.code === "model_unavailable")),
+  );
+
+  const viewState = $derived<AtlasViewState>(
+    isKaloscopeGate ? "gate" : atlasViewState(atlas, query.error, runError),
+  );
   const progress = $derived(atlasProgress(atlas, job));
 
-  // 有代表标签的簇用标签当名字，没有的按编号。
+  // ---- 着色叠层、时代漂移与覆盖/审计计算 ----
+
+  const provenanceByAsset = $derived(provenanceQ.data?.by_asset ?? {});
+
+  const colorOverlay = $derived(
+    model
+      ? buildColorOverlay(model, colorMode, {
+          provenanceByAsset,
+          labels: {
+            undated: m.atlas_color_undated(),
+            otherSite: m.atlas_color_site_other(),
+            styleCore: m.atlas_color_style_core(),
+            styleFar: m.atlas_color_style_far(),
+          },
+        })
+      : null,
+  );
+
+  const captionsByAsset = $derived.by(() => {
+    const map = new Map<string, readonly string[]>();
+    for (const item of captionsQ.data?.list.items ?? []) {
+      map.set(item.asset_id, item.tags ?? []);
+    }
+    return map;
+  });
+
+  const eraAssets = $derived.by<EraDriftAsset[]>(() => {
+    if (!model) return [];
+    const out: EraDriftAsset[] = [];
+    for (let i = 0; i < model.count; i += 1) {
+      if (isRemoved(model, pending, i)) continue;
+      const assetId = model.ids[i]!;
+      const modelTs = model.publishedAt[i]!;
+      const publishedAt = Number.isFinite(modelTs) ? modelTs : (provenanceByAsset[assetId]?.published_at ?? null);
+      out.push({
+        assetId,
+        publishedAt,
+        tags: captionsByAsset.get(assetId) ?? provenanceByAsset[assetId]?.tags ?? [],
+        vectorRow: model.vectorRow[i]!,
+      });
+    }
+    return out;
+  });
+
+  const eraReport = $derived.by(() => {
+    if (!model || !eraAssets.length) return null;
+    const report = analyzeEraDrift(eraAssets, {
+      vectors: model.vectors,
+      knowledge: knowledgeLookup,
+      backendEraDrift: model.eraDrift ?? undefined,
+    });
+    return report.datedAssets >= 2 && report.buckets.length >= 2 ? report : null;
+  });
+
+  const coverageReport = $derived.by(() => {
+    if (!model) return null;
+    const assets: CoverageAsset[] = [];
+    for (let i = 0; i < model.count; i += 1) {
+      if (isRemoved(model, pending, i)) continue;
+      const assetId = model.ids[i]!;
+      const prov = provenanceByAsset[assetId];
+      const tags = captionsByAsset.get(assetId) ?? prov?.tags ?? [];
+      assets.push({
+        assetId,
+        tags,
+        clusterId: model.clusters[i]!,
+        author: model.authors[i] ?? prov?.author ?? null,
+        artists: prov?.artists,
+        characters: prov?.characters,
+      });
+    }
+    if (!assets.length) return null;
+    return analyzeDatasetCoverage({
+      kind: datasetKind,
+      assets,
+      brief,
+      knowledge: knowledgeLookup,
+      triggerWord: dataset.triggerWord,
+      sameFaceAudit: sameFaceQ.data && sameFaceQ.data.status !== "none" ? sameFaceQ.data : null,
+    });
+  });
+
+  const lensOptions = $derived<{ value: AtlasLens; label: string }[]>([
+    { value: "content", label: m.atlas_lens_content() },
+    { value: "style", label: m.atlas_lens_style() },
+  ]);
+
+  const colorOptions = $derived<{ value: AtlasColorMode; label: string; disabled?: boolean }[]>([
+    { value: "cluster", label: m.atlas_color_cluster() },
+    { value: "era", label: m.atlas_color_era() },
+    { value: "site", label: m.atlas_color_site() },
+    { value: "style_distance", label: m.atlas_color_style_distance(), disabled: !model?.hasStyleDistance },
+  ]);
+
   const clusterLabel = (cluster: number) =>
     model?.clusterTags.get(cluster)?.join(" · ") ?? m.atlas_cluster_label({ n: cluster + 1 });
   const thumbnailUrl = (index: number) => api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? ""));
+  const thumbnailByAssetId = (assetId: string) => api.resourceUrl(atlasThumbnailPath(assetId, 128));
 
-  const refresh = (datasetId = id) => invalidateAtlas(client, datasetId);
+  const refresh = (datasetId = id, targetLens?: AtlasLens) => invalidateAtlas(client, datasetId, targetLens);
 
   useEvent("atlas.updated", (event) => {
-    if (event.dataset_id === id) void refresh();
+    if (event.dataset_id === id) void refresh(id);
   });
   useEvent("dataset.updated", (event) => {
-    if (event.dataset_id === id) void refresh();
+    if (event.dataset_id === id) void refresh(id);
   });
   useEvent("job.updated", ({ job: next }) => {
-    if (next.id !== atlasJobId(id)) return;
+    if (next.id !== atlasJobId(id, lens)) return;
     job = next;
-    if (next.status !== "running" && next.status !== "queued") void refresh();
+    if (next.status !== "running" && next.status !== "queued") void refresh(id, lens);
   });
   useEvent("resync", () => {
     job = null;
-    void refresh();
+    void refresh(id);
   });
 
   const undoQueue: (() => void)[] = [];
@@ -159,9 +362,20 @@
     const next = applySelection(selected, indices, mode);
     const current = model;
     selectedIds = new Set([...next].map((index) => current.ids[index]!));
+    carriedSelection = false;
     plan = null;
     const live = partitionSelection(current, pending, next).live.length;
     keepN = Math.max(1, Math.min(live, keep ?? Math.round(live / 2)));
+  }
+
+  function selectByAssetIds(assetIds: readonly string[], additive = false) {
+    if (!model) return;
+    const indices: number[] = [];
+    for (const assetId of assetIds) {
+      const idx = model.indexOf.get(assetId);
+      if (idx !== undefined && !isRemoved(model, pending, idx)) indices.push(idx);
+    }
+    select(indices, additive ? "add" : "replace");
   }
 
   function selectCluster(cluster: number, additive: boolean) {
@@ -180,6 +394,7 @@
 
   function clearSelection() {
     selectedIds = new Set();
+    carriedSelection = false;
     plan = null;
   }
 
@@ -204,14 +419,15 @@
     if (busy) return;
     busy = true;
     const datasetId = id;
+    const targetLens = lens;
     runError = null;
     try {
-      await runAtlas(api, datasetId, { force });
-      if (id === datasetId) job = null;
-      await refresh(datasetId);
+      await runAtlas(api, datasetId, { force, lens: targetLens });
+      if (id === datasetId && lens === targetLens) job = null;
+      await refresh(datasetId, targetLens);
     } catch (error) {
-      if (id === datasetId) runError = error;
-      if (!(isApiError(error) && error.code === ATLAS_MODEL_UNAVAILABLE)) {
+      if (id === datasetId && lens === targetLens) runError = error;
+      if (!(isApiError(error) && (error.code === ATLAS_MODEL_UNAVAILABLE || error.code === "model_unavailable"))) {
         toast.error(m.atlas_run_failed({ reason: apiErrorMessage(error) }));
       }
     } finally {
@@ -223,14 +439,36 @@
     if (busy) return;
     busy = true;
     const datasetId = id;
+    const targetLens = lens;
     try {
-      await cancelAtlas(api, datasetId);
-      await refresh(datasetId);
+      await cancelAtlas(api, datasetId, targetLens);
+      await refresh(datasetId, targetLens);
     } catch (error) {
       toast.error(m.atlas_cancel_failed({ reason: apiErrorMessage(error) }));
     } finally {
       finishBusy();
     }
+  }
+
+  async function runSameFaceAudit(force: boolean) {
+    if (sameFaceBusy) return;
+    sameFaceBusy = true;
+    const datasetId = id;
+    try {
+      const res = await runDatasetSameFaceAudit(api, datasetId, { force });
+      client.setQueryData(knowledgeKeys.sameFaceAudit(datasetId), res);
+      client.setQueryData(["knowledge-studio", "same-face", datasetId], res);
+    } catch (error) {
+      toast.error(m.atlas_same_face_failed({ reason: apiErrorMessage(error) }));
+    } finally {
+      sameFaceBusy = false;
+    }
+  }
+
+  function openBackfill(queryText: string, site: "danbooru" | "pixiv") {
+    const entityKind = datasetKind === "style" ? "artist" : "character";
+    const params = new URLSearchParams({ q: queryText, kind: entityKind, site });
+    void goto(`#/datasets/${encodeURIComponent(id)}/collect/online?${params.toString()}`);
   }
 
   function undoDecision(datasetId: string, ids: readonly string[], restoring: boolean) {
@@ -286,6 +524,11 @@
 
   function applyKeep() {
     if (activePlan) void decide(id, idsOf(activePlan.drop), false, true);
+  }
+
+  function excludeOutsideEra(excludedAssetIds: readonly string[]) {
+    if (!excludedAssetIds.length) return;
+    void decide(id, excludedAssetIds, false, true);
   }
 
   async function undoTags(batchId: string) {
@@ -369,9 +612,42 @@
   });
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="atlas-page" data-state={viewState}>
+<div class="flex min-h-0 flex-1 flex-col" data-testid="atlas-page" data-state={viewState} data-lens={lens}>
+  <!-- 双透镜切换与着色叠加顶栏 -->
+  <div
+    class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg1/55 px-5 py-1.5"
+    data-testid="atlas-topbar"
+  >
+    <div class="flex items-center gap-2">
+      <span class="text-2xs text-fg3">{m.atlas_lens_label()}</span>
+      <Segmented
+        size="sm"
+        label={m.atlas_lens_label()}
+        value={lens}
+        options={lensOptions}
+        onchange={switchLens}
+        data-testid="atlas-lens-switcher"
+      />
+    </div>
+
+    {#if hasMap}
+      <div class="flex items-center gap-2">
+        <span class="text-2xs text-fg3">{m.atlas_color_label()}</span>
+        <Segmented
+          size="sm"
+          label={m.atlas_color_label()}
+          value={colorMode}
+          options={colorOptions}
+          onchange={(next) => (colorMode = next)}
+          data-testid="atlas-color-mode"
+        />
+      </div>
+    {/if}
+  </div>
+
   <AtlasStatus
     state={viewState}
+    {lens}
     {atlas}
     {progress}
     error={query.error}
@@ -381,12 +657,24 @@
     oncancel={() => void cancel()}
     onretry={() => void query.refetch()}
   />
+
+  {#if hasMap && eraReport}
+    <EraDriftStrip
+      report={eraReport}
+      assets={eraAssets}
+      {busy}
+      onselectwindow={(ids) => selectByAssetIds(ids)}
+      onexcludeoutside={excludeOutsideEra}
+    />
+  {/if}
+
   {#if hasMap && model && flags}
-    <div class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_300px]">
+    <div class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_328px]">
       <AtlasStage
         bind:this={stage}
         {model}
         {flags}
+        {colorOverlay}
         {tool}
         ontool={(next) => (tool = next)}
         onselect={select}
@@ -398,12 +686,19 @@
         {model}
         {liveTotal}
         method={atlas?.run?.method ?? null}
+        {datasetKind}
+        {lens}
+        {carriedSelection}
         {selection}
         {keepN}
         plan={activePlan}
         {showRemoved}
         {busy}
+        coverage={coverageReport}
+        sameFaceAudit={sameFaceQ.data ?? null}
+        {sameFaceBusy}
         {thumbnailUrl}
+        {thumbnailByAssetId}
         {clusterLabel}
         onkeepn={setKeepN}
         onpreview={previewKeep}
@@ -414,8 +709,11 @@
         onremove={removeSelected}
         onrestore={restoreSelected}
         onselectcluster={selectCluster}
+        onselectassets={selectByAssetIds}
         onfocus={focusAsset}
         onshowremoved={(show) => (showRemoved = show)}
+        onrunsameface={(force) => void runSameFaceAudit(force)}
+        onbackfill={openBackfill}
       />
     </div>
   {/if}

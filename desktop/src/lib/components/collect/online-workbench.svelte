@@ -16,6 +16,7 @@
   import { isAbortError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
+    applyCleanQueryFilter,
     browseCollect,
     collectMediaUrl,
     collectPreviewCapacity,
@@ -23,15 +24,23 @@
     createCollectSubmitTracker,
     resolveCollect,
     submitCollect,
+    type CollectDatasetKind,
+    type CollectEntityCandidate,
+    type CollectEntityKind,
+    type CollectResolvedEntity,
     type CollectResolveResponse,
     type CollectSiteStatus,
   } from "#lib/api/queries/collect.ts";
   import { createDanbooruRequestScope } from "#lib/api/queries/danbooru.ts";
   import { datasetKeys, invalidateForDatasetEvent } from "#lib/api/queries/datasets.ts";
   import { accounts, accountsQuery, networkKeys } from "#lib/api/queries/network.ts";
+  import Segmented from "#lib/components/segmented.svelte";
+  import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
+  import type { BasePriorTier } from "#lib/domain/knowledge-types.ts";
   import {
     clickCollectItem,
     compileSubmitSources,
@@ -75,11 +84,19 @@
 
   let {
     datasetId,
+    datasetKind,
+    initialQuery,
+    initialEntityKind,
+    initialSite,
     onback,
     onjobs,
     onnetworksettings,
   }: {
     datasetId: string;
+    datasetKind?: CollectDatasetKind;
+    initialQuery?: string;
+    initialEntityKind?: CollectEntityKind;
+    initialSite?: CollectSite;
     onback: () => void;
     onjobs: (batchId: string) => void;
     onnetworksettings?: () => void;
@@ -105,13 +122,43 @@
 
   let omniboxEl = $state<HTMLTextAreaElement | null>(null);
   let input = $state("");
+  let entityKind = $state<CollectEntityKind>("auto");
+  let cleanFilter = $state(false);
+  let backfillBanner = $state(false);
+  let appliedPrefillKey = $state<string | null>(null);
   let lookups = $state.raw<CollectDraftLookup[]>([]);
   let chosenArtistId = $state<number | undefined>(undefined);
   const artistChoiceGroup = $derived(lookups.find((group) => group.response?.artist_candidates?.length));
+  const resolvedEntity = $derived<CollectResolvedEntity | null>(
+    lookups.find((group) => group.response?.resolved_entity)?.response?.resolved_entity ?? null,
+  );
+  const entityCandidates = $derived<readonly CollectEntityCandidate[]>(
+    lookups.find((group) => group.response?.entity_candidates?.length)?.response?.entity_candidates ?? [],
+  );
   const resolving = $derived(lookups.some((group) => !group.response && group.error === undefined));
   let submitError = $state<string | null>(null);
   let submitting = $state(false);
   let pendingAuthSite = $state<string | null>(null);
+
+  const entityKindOptions = $derived<{ value: "auto" | "character" | "artist"; label: string }[]>([
+    { value: "auto", label: m.collect_entity_kind_auto() },
+    { value: "character", label: m.collect_entity_kind_character() },
+    { value: "artist", label: m.collect_entity_kind_artist() },
+  ]);
+
+  const PRIOR_LABELS: Record<BasePriorTier, () => string> = {
+    strong: m.knowledge_prior_strong,
+    moderate: m.knowledge_prior_moderate,
+    sparse: m.knowledge_prior_sparse,
+    unlisted: m.knowledge_prior_unlisted,
+  };
+
+  const PRIOR_TONE: Record<BasePriorTier, string> = {
+    strong: "border-ok/35 bg-ok-12 text-ok",
+    moderate: "border-info/35 bg-info-12 text-info",
+    sparse: "border-warn/35 bg-warn-12 text-warn",
+    unlisted: "border-line2 bg-bg2 text-fg2",
+  };
 
   let sources = $state.raw<CollectSourceSpec[]>([]);
   let selections = $state.raw<Record<string, SourceSelectionState>>({});
@@ -176,6 +223,27 @@
   $effect(() => {
     if (hydratedDatasetId !== datasetId) return;
     writeCollectMemoryPages(datasetId, pagesBySource);
+  });
+
+  // Gap-to-Collect 定向补采预填：收到 `?q=...&kind=...&site=...` 时自动填入搜索框并触发解析。
+  $effect(() => {
+    const q = initialQuery?.trim() ?? "";
+    const kind = initialEntityKind;
+    const site = initialSite;
+    if (hydratedDatasetId !== datasetId || !q) return;
+    const key = `${datasetId}|${q}|${kind ?? ""}|${site ?? ""}`;
+    if (appliedPrefillKey === key) return;
+    untrack(() => {
+      appliedPrefillKey = key;
+      input = q;
+      backfillBanner = true;
+      if (kind) entityKind = kind;
+      if (site && !prefs.collectSites.includes(site)) {
+        prefs.setCollectSites([...prefs.collectSites, site]);
+      }
+      lookups = [];
+      void handleResolve(q);
+    });
   });
 
   const previousSourcesStart = $derived.by(() => {
@@ -298,17 +366,22 @@
 
   function updateInput(next: string) {
     input = next;
+    backfillBanner = false;
     resolveController.abort();
     lookups = [];
   }
 
   function applyResolved(direct: boolean, keepActive: boolean) {
-    const incoming = incomingSources;
+    const incoming = incomingSources.map((source) =>
+      cleanFilter && source.site === "danbooru" && source.kind === "search" && source.query
+        ? { ...source, query: applyCleanQueryFilter(source.query, true) }
+        : source,
+    );
     const existing = new Map(sources.map((source) => [source.id, source]));
     const byId = new Map<string, CollectSourceSpec>();
     for (const source of incoming) {
       const previous = existing.get(source.id);
-      byId.set(source.id, previous ? { ...previous, alias_keyword: source.alias_keyword } : source);
+      byId.set(source.id, previous ? { ...previous, query: source.query, alias_keyword: source.alias_keyword } : source);
     }
     for (const source of sources) {
       if (!byId.has(source.id) && (direct || selections[source.id]?.enabled)) byId.set(source.id, source);
@@ -331,12 +404,21 @@
     return site === "exhentai" || site === "pawchive";
   }
 
+  function resolveMeta(): { entity_kind?: CollectEntityKind; dataset_kind?: CollectDatasetKind } {
+    return {
+      ...(entityKind !== "auto" ? { entity_kind: entityKind } : { entity_kind: "auto" }),
+      ...(datasetKind ? { dataset_kind: datasetKind } : {}),
+    };
+  }
+
   async function resolveGroup(query: string, group: CollectDraftLookup, signal: AbortSignal, artistId?: number): Promise<CollectResolveResponse | undefined> {
     const direct = group.sites.length === 0;
     let result: CollectDraftLookup;
     try {
       const response = await resolveCollect(api, datasetId,
-        direct ? { input: query } : { input: query, sites: [...group.sites], artist_id: artistId }, signal);
+        direct
+          ? { input: query, ...resolveMeta() }
+          : { input: query, sites: [...group.sites], artist_id: artistId, ...resolveMeta() }, signal);
       result = { sites: [...group.sites], response };
     } catch (error) {
       result = { sites: [...group.sites], error: apiErrorMessage(error) };
@@ -371,7 +453,7 @@
     // disambiguation is local, but a failed directory lookup must stop all groups.
     let identity: CollectResolveResponse;
     try {
-      identity = await resolveCollect(api, datasetId, { input: query, sites: ["danbooru"] }, signal);
+      identity = await resolveCollect(api, datasetId, { input: query, sites: ["danbooru"], ...resolveMeta() }, signal);
     } catch (error) {
       if (!signal.aborted) {
         lookups = [{ sites: ["danbooru"], error: apiErrorMessage(error) }];
@@ -385,6 +467,46 @@
     applyResolved(false, false);
     for (const group of lookups) {
       if (!group.response) void resolveGroup(query, group, signal, identity.artist?.id);
+    }
+  }
+
+  function pickEntity(tag: string, kind: CollectEntityKind) {
+    entityKind = kind;
+    input = tag;
+    backfillBanner = false;
+    lookups = [];
+    void handleResolve(tag);
+  }
+
+  function enablePixivAndTwitter() {
+    const next = new Set<CollectSite>(prefs.collectSites);
+    next.add("pixiv");
+    next.add("twitter");
+    prefs.setCollectSites([...next]);
+    const q = input.trim();
+    if (q) {
+      lookups = [];
+      void handleResolve(q);
+    }
+  }
+
+  function toggleCleanFilter(enabled: boolean) {
+    cleanFilter = enabled;
+    const changedIds = new Set<string>();
+    sources = sources.map((source) => {
+      if (source.site !== "danbooru" || source.kind !== "search" || !source.query) return source;
+      const nextQuery = applyCleanQueryFilter(source.query, enabled);
+      if (nextQuery === source.query) return source;
+      changedIds.add(source.id);
+      return { ...source, query: nextQuery, total: null };
+    });
+    if (changedIds.size > 0) {
+      pagesBySource = Object.fromEntries(
+        Object.entries(pagesBySource).filter(([id]) => !changedIds.has(id)),
+      );
+      if (activeSourceId && changedIds.has(activeSourceId)) {
+        void loadSourcePage(activeSourceId, false);
+      }
     }
   }
 
@@ -740,16 +862,157 @@
       </div>
 
       {#if !isUrlInput}
-        <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
-          <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
-          {#each COLLECT_SITES as site (site)}
-            {@const checked = prefs.collectSites.includes(site)}
-            <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
-              class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
-              disabled={resolving || (checked && prefs.collectSites.length === 1)}
-              onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
-              {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
-              {siteLabels[site]}
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs text-fg3">{m.collect_entity_kind_label()}</span>
+            <Segmented
+              size="sm"
+              label={m.collect_entity_kind_label()}
+              value={entityKind === "tag" ? "auto" : entityKind}
+              options={entityKindOptions}
+              onchange={(next) => {
+                entityKind = next;
+                if (input.trim() && !resolving) {
+                  lookups = [];
+                  void handleResolve(input.trim());
+                }
+              }}
+              data-testid="collect-entity-kind"
+            />
+          </div>
+
+          <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
+            {#each COLLECT_SITES as site (site)}
+              {@const checked = prefs.collectSites.includes(site)}
+              <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
+                class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
+                disabled={resolving || (checked && prefs.collectSites.length === 1)}
+                onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
+                {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
+                {siteLabels[site]}
+              </Button>
+            {/each}
+          </div>
+
+          <label class="ml-auto flex items-center gap-1.5 text-2xs text-fg2" data-testid="collect-clean-filter">
+            <Checkbox
+              checked={cleanFilter}
+              onCheckedChange={(value) => toggleCleanFilter(value === true)}
+            />
+            {m.collect_clean_filter_toggle()}
+          </label>
+        </div>
+      {/if}
+
+      {#if backfillBanner}
+        <p class="text-2xs text-info" role="status" data-testid="collect-backfill-banner">
+          {m.collect_backfill_banner()}
+        </p>
+      {/if}
+
+      {#if resolvedEntity}
+        {@const tier = (resolvedEntity.base_prior_tier || "unlisted") as BasePriorTier}
+        <section
+          class="flex flex-col gap-2 rounded-md border border-line2 bg-bg2/75 px-3.5 py-2.5"
+          data-testid="collect-entity-card"
+          data-entity-kind={resolvedEntity.kind}
+        >
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="outline" class="text-2xs">
+              {resolvedEntity.kind === "character"
+                ? m.collect_entity_card_character()
+                : resolvedEntity.kind === "artist"
+                  ? m.collect_entity_card_artist()
+                  : m.collect_entity_card_tag()}
+            </Badge>
+            <span class="font-mono font-medium text-fg">{resolvedEntity.canonical_tag}</span>
+            <span class="rounded-sm border px-1.5 py-0 text-2xs {PRIOR_TONE[tier] ?? PRIOR_TONE.unlisted}">
+              {PRIOR_LABELS[tier]?.() ?? tier}
+            </span>
+            <span class="font-mono text-2xs text-fg2 tabular-nums">
+              {m.collect_entity_posts({ count: resolvedEntity.danbooru_count.toLocaleString() })}
+            </span>
+            {#if resolvedEntity.kind === "character" && typeof resolvedEntity.solo_count === "number" && resolvedEntity.solo_count > 0}
+              <span class="font-mono text-2xs text-fg3 tabular-nums">
+                · {m.collect_entity_solo({ count: resolvedEntity.solo_count.toLocaleString() })}
+              </span>
+            {/if}
+            {#if resolvedEntity.copyright}
+              <span class="text-2xs text-fg3">· {resolvedEntity.copyright}</span>
+            {/if}
+          </div>
+
+          {#if resolvedEntity.other_names.length > 0}
+            <div class="flex flex-wrap items-center gap-1">
+              {#each resolvedEntity.other_names.slice(0, 6) as alias (alias)}
+                <span class="rounded-sm border border-line bg-bg1 px-1.5 py-0 text-2xs text-fg2">{alias}</span>
+              {/each}
+              {#if resolvedEntity.other_names.length > 6}
+                <span class="text-2xs text-fg3">+{resolvedEntity.other_names.length - 6}</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if resolvedEntity.is_banned}
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 rounded border border-warn/35 bg-warn-12/50 px-2.5 py-1.5 text-2xs text-warn"
+              role="status"
+              data-testid="collect-entity-banned"
+            >
+              <span class="flex items-center gap-1.5">
+                <TriangleAlertIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                {m.collect_entity_banned_warn()}
+              </span>
+              {#if !prefs.collectSites.includes("pixiv") || !prefs.collectSites.includes("twitter")}
+                <Button type="button" size="xs" variant="outline" onclick={enablePixivAndTwitter}>
+                  {m.collect_entity_enable_pixiv_x()}
+                </Button>
+              {/if}
+            </div>
+          {/if}
+
+          {#if resolvedEntity.variants?.length || resolvedEntity.base_character}
+            <div class="flex flex-wrap items-center gap-1.5 text-2xs" data-testid="collect-entity-variants">
+              <span class="text-fg3">{m.collect_entity_variants_label()}</span>
+              {#if resolvedEntity.base_character && resolvedEntity.base_character !== resolvedEntity.canonical_tag}
+                <button
+                  type="button"
+                  class="rounded-full border border-line2 bg-bg1 px-2 py-0.5 font-mono text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
+                  onclick={() => pickEntity(resolvedEntity.base_character!, "character")}
+                >
+                  {resolvedEntity.base_character}
+                </button>
+              {/if}
+              {#each (resolvedEntity.variants ?? []).slice(0, 8) as variant (variant.canonical_tag)}
+                <button
+                  type="button"
+                  class="rounded-full border border-line2 bg-bg1 px-2 py-0.5 font-mono text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
+                  onclick={() => pickEntity(variant.canonical_tag, "character")}
+                >
+                  {variant.canonical_tag}
+                  {#if variant.danbooru_count > 0}
+                    <span class="ml-1 text-fg3 tabular-nums">{variant.danbooru_count.toLocaleString()}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      {#if entityCandidates.length > 0}
+        <div class="flex flex-wrap items-center gap-1.5 text-2xs" data-testid="collect-entity-candidates">
+          <span class="text-fg3">{m.collect_entity_candidates_label()}</span>
+          {#each entityCandidates.slice(0, 6) as cand (`${cand.kind}:${cand.canonical_tag}`)}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onclick={() => pickEntity(cand.canonical_tag, cand.kind)}
+            >
+              <span class="font-mono">{cand.canonical_tag}</span>
+              {#if cand.other_names[0]}<span class="text-fg3">({cand.other_names[0]})</span>{/if}
             </Button>
           {/each}
         </div>
@@ -829,6 +1092,7 @@
       {selections}
       {activeSourceId}
       siteStatuses={effectiveSiteStatuses}
+      {resolvedEntity}
       authorizingSite={pendingAuthSite}
       onselectsource={selectSource}
       ontoggleenabled={(sourceId) =>

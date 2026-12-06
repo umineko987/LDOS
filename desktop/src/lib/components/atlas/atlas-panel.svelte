@@ -1,25 +1,44 @@
 <script lang="ts">
+  import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
+  import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
+  import ShieldAlertIcon from "@lucide/svelte/icons/shield-alert";
+
+  import type { DatasetKind } from "#lib/api/queries/datasets.ts";
+  import type { SameFaceAuditResponse } from "#lib/api/queries/knowledge.ts";
+  import { ModelGate } from "#lib/components/model-install/index.ts";
+  import Segmented from "#lib/components/segmented.svelte";
+  import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
-  import type { AtlasModel } from "#lib/domain/atlas-model.ts";
+  import type { AtlasLens, AtlasModel } from "#lib/domain/atlas-model.ts";
   import type { KeepPlan } from "#lib/domain/atlas-ops.ts";
+  import type { DatasetCoverageReport, FormClusterStatus, SubjectBucketKey } from "#lib/domain/coverage.ts";
   import { CLUSTER_PALETTE, clusterColorIndex, rgbCss } from "#lib/gfx/atlas/scene.ts";
   import { m } from "#lib/paraglide/messages.js";
 
-  // 地图右侧的面板：摘要、选择操作、提示（占比过高的簇、离群图）、簇列表。
+  // 地图右侧面板：
+  // 1) 总览与簇：摘要、选择与跨透镜最远点采样、过占比提示、离群图、簇列表；
+  // 2) 覆盖与审计：角色形态矩阵 + 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
 
   interface Props {
     model: AtlasModel;
     liveTotal: number;
     method: string | null;
+    datasetKind?: DatasetKind;
+    lens?: AtlasLens;
+    carriedSelection?: boolean;
     selection: { readonly live: readonly number[]; readonly removed: readonly number[] };
     keepN: number;
     plan: KeepPlan | null;
     showRemoved: boolean;
     busy: boolean;
+    coverage?: DatasetCoverageReport | null;
+    sameFaceAudit?: SameFaceAuditResponse | null;
+    sameFaceBusy?: boolean;
     thumbnailUrl: (index: number) => string;
+    thumbnailByAssetId?: (assetId: string) => string;
     clusterLabel: (cluster: number) => string;
     onkeepn: (n: number) => void;
     onpreview: () => void;
@@ -30,20 +49,30 @@
     onremove: () => void;
     onrestore: () => void;
     onselectcluster: (cluster: number, additive: boolean) => void;
+    onselectassets?: (assetIds: readonly string[], additive?: boolean) => void;
     onfocus: (index: number) => void;
     onshowremoved: (show: boolean) => void;
+    onrunsameface?: (force: boolean) => void;
+    onbackfill?: (query: string, site: "danbooru" | "pixiv") => void;
   }
 
   let {
     model,
     liveTotal,
     method,
+    datasetKind = "character",
+    lens = "content",
+    carriedSelection = false,
     selection,
     keepN,
     plan,
     showRemoved,
     busy,
+    coverage = null,
+    sameFaceAudit = null,
+    sameFaceBusy = false,
     thumbnailUrl,
+    thumbnailByAssetId,
     clusterLabel,
     onkeepn,
     onpreview,
@@ -54,11 +83,22 @@
     onremove,
     onrestore,
     onselectcluster,
+    onselectassets,
     onfocus,
     onshowremoved,
+    onrunsameface,
+    onbackfill,
   }: Props = $props();
 
   const MAX_OUTLIERS = 24;
+  type PanelTab = "overview" | "audit";
+  let tab = $state<PanelTab>("overview");
+  let ccipReady = $state(false);
+
+  const tabOptions = $derived<{ value: PanelTab; label: string }[]>([
+    { value: "overview", label: m.atlas_tab_overview() },
+    { value: "audit", label: m.atlas_tab_audit() },
+  ]);
 
   const selectedCount = $derived(selection.live.length + selection.removed.length);
   const clusters = $derived(model.clusterList.filter((cluster) => cluster.liveSize > 0));
@@ -68,152 +108,541 @@
   const outliers = $derived(model.outliers.slice(0, MAX_OUTLIERS));
   const percent = (share: number) => Math.round(share * 100);
   const swatch = (cluster: number) => rgbCss(CLUSTER_PALETTE[clusterColorIndex(cluster, CLUSTER_PALETTE.length)]!);
+
+  const FORM_STATUS_LABELS: Record<FormClusterStatus, () => string> = {
+    tail: m.atlas_form_status_tail,
+    dominant: m.atlas_form_status_dominant,
+    balanced: m.atlas_form_status_balanced,
+  };
+  const FORM_STATUS_TONE: Record<FormClusterStatus, string> = {
+    tail: "border-warn/35 bg-warn-12 text-warn",
+    dominant: "border-warn/35 bg-warn-12 text-warn",
+    balanced: "border-ok/30 bg-ok-12 text-ok",
+  };
+
+  const SUBJECT_LABELS: Record<SubjectBucketKey, () => string> = {
+    solo_female: m.atlas_subject_solo_female,
+    solo_male: m.atlas_subject_solo_male,
+    multi_subject: m.atlas_subject_multi,
+    scenery_no_humans: m.atlas_subject_scenery,
+    other: m.atlas_subject_other,
+  };
+
+  // 四维覆盖雷达的 4 个归一化得分（0.1..1.0），用于暗房 SVG 菱形图。
+  const radarScores = $derived.by(() => {
+    const r = coverage?.radar;
+    if (!r || r.totalAssets === 0) return null;
+    const shareOf = <K extends string>(list: readonly { key: K; share: number }[], key: K) =>
+      list.find((item) => item.key === key)?.share ?? 0;
+
+    const sideBack = shareOf(r.viewpoint, "profile") + shareOf(r.viewpoint, "from_behind") + shareOf(r.viewpoint, "from_above_below");
+    const viewpointScore = Math.min(1, 0.2 + sideBack * 2.2);
+
+    const framingBalanced =
+      (shareOf(r.framing, "full_body") >= 0.15 ? 0.45 : shareOf(r.framing, "full_body") * 3) +
+      (shareOf(r.framing, "close_up") >= 0.1 ? 0.3 : shareOf(r.framing, "close_up") * 3) +
+      (shareOf(r.framing, "upper_body") + shareOf(r.framing, "cowboy_shot") > 0 ? 0.25 : 0);
+    const framingScore = Math.min(1, Math.max(0.15, framingBalanced));
+
+    const complexBg = shareOf(r.background, "complex");
+    const simpleBg = shareOf(r.background, "simple");
+    const bgScore = Math.min(1, Math.max(0.15, complexBg > 0 ? 0.35 + complexBg * 0.85 : 1 - simpleBg * 0.8));
+
+    const authorScore =
+      r.authorDiversity.knownAuthorCount === 0
+        ? 0.35
+        : Math.min(1, Math.max(0.15, 1 - Math.max(0, r.authorDiversity.dominantShare - 0.25)));
+
+    return { viewpointScore, framingScore, bgScore, authorScore };
+  });
+
+  const radarPolygon = $derived.by(() => {
+    if (!radarScores) return "";
+    const cx = 60;
+    const cy = 60;
+    const maxR = 42;
+    const pts: [number, number][] = [
+      [cx, cy - radarScores.viewpointScore * maxR],
+      [cx + radarScores.framingScore * maxR, cy],
+      [cx, cy + radarScores.bgScore * maxR],
+      [cx - radarScores.authorScore * maxR, cy],
+    ];
+    return pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  });
+
+  function selectAssetsAndOverview(assetIds: readonly string[], additive = false) {
+    onselectassets?.(assetIds, additive);
+    tab = "overview";
+  }
+
+  function riskTone(risk: "low" | "moderate" | "high"): string {
+    if (risk === "high") return "border-danger/40 bg-danger-12 text-danger";
+    if (risk === "moderate") return "border-warn/40 bg-warn-12 text-warn";
+    return "border-ok/35 bg-ok-12 text-ok";
+  }
+
+  function riskLabel(risk: "low" | "moderate" | "high"): string {
+    if (risk === "high") return m.atlas_same_face_risk_high();
+    if (risk === "moderate") return m.atlas_same_face_risk_moderate();
+    return m.atlas_same_face_risk_low();
+  }
 </script>
 
-<aside class="flex min-h-0 flex-col gap-4 overflow-y-auto border-l border-line bg-bg1 p-4" data-testid="atlas-panel">
-  <div class="flex flex-col gap-0.5">
-    <h2 class="text-sm font-semibold text-fg">{m.atlas_title()}</h2>
-    <span class="text-xs text-fg3" data-testid="atlas-summary">
-      {#if method}{method} · {/if}{m.atlas_summary({ count: liveTotal, clusters: clusters.length })}
-    </span>
+<aside class="flex min-h-0 flex-col gap-3.5 overflow-y-auto border-l border-line bg-bg1 p-4" data-testid="atlas-panel">
+  <div class="flex flex-col gap-2">
+    <div class="flex flex-col gap-0.5">
+      <h2 class="text-sm font-semibold text-fg">{m.atlas_title()}</h2>
+      <span class="text-xs text-fg3" data-testid="atlas-summary">
+        {#if method}{method} · {/if}{m.atlas_summary({ count: liveTotal, clusters: clusters.length })}
+      </span>
+    </div>
+
+    <Segmented
+      size="sm"
+      label={m.atlas_title()}
+      value={tab}
+      options={tabOptions}
+      onchange={(next) => (tab = next)}
+      class="w-full"
+      data-testid="atlas-panel-tabs"
+    />
   </div>
 
-  {#if selectedCount}
-    <section class="flex flex-col gap-2.5 rounded-lg border border-line2 bg-bg2 p-3" data-testid="atlas-selection" data-count={selectedCount}>
-      <div class="flex items-center gap-2">
-        <h3 class="text-sm font-medium text-fg">{m.atlas_selected({ count: selectedCount })}</h3>
-        <span class="grow"></span>
-        <Button variant="ghost" size="xs" onclick={onclear}>{m.atlas_clear()} <Kbd>Esc</Kbd></Button>
-      </div>
+  {#if tab === "overview"}
+    {#if selectedCount}
+      <section class="flex flex-col gap-2.5 rounded-lg border border-line2 bg-bg2 p-3" data-testid="atlas-selection" data-count={selectedCount}>
+        <div class="flex items-center gap-2">
+          <h3 class="text-sm font-medium text-fg">{m.atlas_selected({ count: selectedCount })}</h3>
+          <span class="grow"></span>
+          <Button variant="ghost" size="xs" onclick={onclear}>{m.atlas_clear()} <Kbd>Esc</Kbd></Button>
+        </div>
 
-      {#if selection.live.length >= 2}
-        {#if model.vectors}
-          <div class="flex items-center gap-1.5 text-xs text-fg2">
-            <span>{m.atlas_keep_prefix()}</span>
-            <Input
-              type="number"
-              class="h-6 w-16 px-1.5 text-xs tabular-nums"
-              min={1}
-              max={selection.live.length}
-              value={keepN}
-              aria-label={m.atlas_keep_label()}
-              oninput={(event) => onkeepn(Number((event.currentTarget as HTMLInputElement).value))}
-              data-testid="atlas-keep-n"
-            />
-            <span>{m.atlas_keep_suffix()}</span>
-            <span class="grow"></span>
-            <Button variant="outline" size="sm" onclick={onpreview} data-testid="atlas-keep-preview">{m.atlas_keep_preview()}</Button>
-          </div>
-          {#if plan}
-            <p class="text-xs leading-5 text-fg2" data-testid="atlas-keep-hint">
-              {m.atlas_keep_hint({ keep: plan.keep.length, drop: plan.drop.length })}
-            </p>
-            <div class="flex items-center gap-1.5">
-              <Button
-                variant="destructive"
-                size="sm"
-                onclick={onapply}
-                disabled={busy || !plan.drop.length}
-                data-testid="atlas-keep-apply"
-              >
-                {m.atlas_keep_apply({ count: plan.drop.length })}
-              </Button>
-              <Button variant="ghost" size="sm" onclick={oncancelplan}>{m.atlas_keep_cancel()}</Button>
+        {#if carriedSelection}
+          <p class="rounded-sm border border-info/30 bg-info-12 px-2 py-1 text-2xs leading-4 text-info" data-testid="atlas-dual-space-hint">
+            {m.atlas_dual_space_hint({ count: selection.live.length })}
+          </p>
+        {/if}
+
+        {#if selection.live.length >= 2}
+          {#if model.vectors}
+            <div class="flex items-center gap-1.5 text-xs text-fg2">
+              <span>{lens === "content" && carriedSelection ? m.atlas_keep_content_label() : m.atlas_keep_prefix()}</span>
+              <Input
+                type="number"
+                class="h-6 w-16 px-1.5 text-xs tabular-nums"
+                min={1}
+                max={selection.live.length}
+                value={keepN}
+                aria-label={m.atlas_keep_label()}
+                oninput={(event) => onkeepn(Number((event.currentTarget as HTMLInputElement).value))}
+                data-testid="atlas-keep-n"
+              />
+              <span>{m.atlas_keep_suffix()}</span>
+              <span class="grow"></span>
+              <Button variant="outline" size="sm" onclick={onpreview} data-testid="atlas-keep-preview">{m.atlas_keep_preview()}</Button>
             </div>
+            {#if plan}
+              <p class="text-xs leading-5 text-fg2" data-testid="atlas-keep-hint">
+                {m.atlas_keep_hint({ keep: plan.keep.length, drop: plan.drop.length })}
+              </p>
+              <div class="flex items-center gap-1.5">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onclick={onapply}
+                  disabled={busy || !plan.drop.length}
+                  data-testid="atlas-keep-apply"
+                >
+                  {m.atlas_keep_apply({ count: plan.drop.length })}
+                </Button>
+                <Button variant="ghost" size="sm" onclick={oncancelplan}>{m.atlas_keep_cancel()}</Button>
+              </div>
+            {/if}
+          {:else}
+            <p class="text-xs text-fg3">{m.atlas_keep_unavailable()}</p>
           {/if}
-        {:else}
-          <p class="text-xs text-fg3">{m.atlas_keep_unavailable()}</p>
+        {/if}
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          {#if selection.live.length}
+            <Button variant="outline" size="sm" onclick={ontag} disabled={busy} data-testid="atlas-tag">
+              {m.atlas_tag()} <Kbd>T</Kbd>
+            </Button>
+            <Button variant="destructive" size="sm" onclick={onremove} disabled={busy} data-testid="atlas-remove">
+              {m.atlas_remove({ count: selection.live.length })} <Kbd>X</Kbd>
+            </Button>
+          {/if}
+          {#if selection.removed.length}
+            <Button variant="outline" size="sm" onclick={onrestore} disabled={busy} data-testid="atlas-restore">
+              {m.atlas_restore({ count: selection.removed.length })}
+            </Button>
+          {/if}
+        </div>
+      </section>
+    {/if}
+
+    {#each over as cluster (cluster.id)}
+      <section
+        class="flex flex-col items-start gap-2 rounded-lg border border-warn/35 bg-warn-12/45 p-3 text-xs leading-5 text-fg2"
+        data-testid="atlas-hint-cluster"
+        data-cluster={cluster.id}
+      >
+        <p class="text-fg">{m.atlas_hint_over({ cluster: clusterLabel(cluster.id), share: percent(cluster.liveShare) })}</p>
+        <Button variant="outline" size="sm" onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}>
+          {m.atlas_hint_select()}
+        </Button>
+      </section>
+    {/each}
+
+    {#if outliers.length}
+      <section class="flex flex-col gap-2" data-testid="atlas-outliers" data-count={model.outliers.length}>
+        <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_outliers({ count: model.outliers.length })}</h3>
+        <div class="flex flex-wrap gap-1.5">
+          {#each outliers as index (index)}
+            <button
+              type="button"
+              class="size-[46px] overflow-hidden rounded-sm border border-line bg-bg3 transition-colors duration-(--t-color) hover:border-line3 focus-visible:border-fg"
+              title={m.atlas_outlier_score({ score: model.outlier[index]!.toFixed(2) })}
+              onclick={() => onfocus(index)}
+              data-asset={model.ids[index]}
+            >
+              <img crossorigin="anonymous" src={thumbnailUrl(index)} alt="" loading="lazy" class="size-full object-cover" />
+            </button>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if clusters.length}
+      <section class="flex flex-col gap-0.5" data-testid="atlas-clusters">
+        <div class="flex items-baseline gap-2 pb-1">
+          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_clusters()}</h3>
+          <span class="grow"></span>
+          <span class="text-2xs text-fg3">{m.atlas_share_threshold({ share: percent(model.shareThreshold) })}</span>
+        </div>
+        {#each clusters as cluster (cluster.id)}
+          <button
+            type="button"
+            class="relative grid h-7 grid-cols-[10px_minmax(0,1fr)_auto_36px] items-center gap-2 overflow-hidden rounded-sm px-2 text-left text-xs text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
+            onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}
+            data-testid="atlas-cluster"
+            data-cluster={cluster.id}
+            data-over={cluster.overRepresented || undefined}
+          >
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-sm {cluster.overRepresented ? 'bg-warn-12/60' : 'bg-bg2/80'}"
+              style:transform="scaleX({Math.min(1, cluster.liveShare)})"
+            ></span>
+            <span class="relative size-2.5 rounded-full" style:background={swatch(cluster.id)}></span>
+            <span class="relative truncate">{clusterLabel(cluster.id)}</span>
+            <span class="relative font-mono text-2xs text-fg3 tabular-nums">{cluster.liveSize}</span>
+            <span class="relative text-right font-mono text-2xs tabular-nums {cluster.overRepresented ? 'font-medium text-warn' : 'text-fg3'}">
+              {percent(cluster.liveShare)}%
+            </span>
+          </button>
+        {/each}
+      </section>
+    {/if}
+
+    {#if model.removedCount}
+      <label class="flex items-center gap-2 text-xs text-fg2">
+        <Checkbox checked={showRemoved} onCheckedChange={(value) => onshowremoved(value === true)} data-testid="atlas-show-removed" />
+        {m.atlas_show_removed({ count: model.removedCount })}
+      </label>
+    {/if}
+
+    <p class="mt-auto text-2xs leading-4 text-fg3">{m.atlas_key_hints()}</p>
+  {:else}
+    <!-- 覆盖与审计页签 -->
+    <div class="flex flex-col gap-4" data-testid="atlas-audit-tab">
+      {#if datasetKind === "style"}
+        <!-- Style 数据集：Reverse-CCIP 同脸 / OC 污染审计 -->
+        <section class="flex flex-col gap-2.5 rounded-lg border border-line bg-bg2/55 p-3" data-testid="atlas-same-face-card">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <ShieldAlertIcon class="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+              <h3 class="text-xs font-semibold text-fg">{m.atlas_same_face_title()}</h3>
+            </div>
+            {#if sameFaceAudit && sameFaceAudit.status !== "none"}
+              <span class="shrink-0 rounded-sm border px-1.5 py-0 text-2xs font-medium {riskTone(sameFaceAudit.concentration_risk)}">
+                {riskLabel(sameFaceAudit.concentration_risk)}
+              </span>
+            {/if}
+          </div>
+          <p class="text-2xs leading-4 text-fg3">{m.atlas_same_face_desc()}</p>
+
+          <ModelGate keys={["ccip"]} block={false} bind:ready={ccipReady} title={m.atlas_same_face_gate_title()} />
+
+          {#if onrunsameface}
+            <Button
+              type="button"
+              size="xs"
+              variant={sameFaceAudit?.status === "ready" ? "outline" : "primary"}
+              disabled={sameFaceBusy || !ccipReady}
+              onclick={() => onrunsameface(sameFaceAudit?.status === "ready")}
+              data-testid="atlas-same-face-run"
+            >
+              {#if sameFaceBusy}
+                <LoaderCircleIcon class="size-3.5 animate-spin" data-icon="inline-start" />
+                {m.atlas_same_face_running()}
+              {:else if sameFaceAudit && sameFaceAudit.status !== "none"}
+                {m.atlas_same_face_rerun()}
+              {:else}
+                {m.atlas_same_face_run()}
+              {/if}
+            </Button>
+          {/if}
+
+          {#if sameFaceAudit && sameFaceAudit.status !== "none"}
+            <p class="font-mono text-2xs text-fg2 tabular-nums">
+              {m.atlas_same_face_summary({
+                share: percent(sameFaceAudit.max_cluster_share),
+                sampled: sameFaceAudit.sampled_count,
+                total: sameFaceAudit.total_count,
+              })}
+            </p>
+            {#if sameFaceAudit.clusters.length === 0}
+              <p class="text-2xs text-ok">{m.atlas_same_face_clean()}</p>
+            {:else}
+              <ul class="flex flex-col gap-1.5">
+                {#each sameFaceAudit.clusters as cluster (cluster.cluster_id)}
+                  <li class="flex flex-col gap-1.5 rounded-md border border-line bg-bg1 p-2" data-testid="atlas-same-face-cluster">
+                    <div class="flex items-center gap-2">
+                      {#if thumbnailByAssetId && cluster.representative_asset_id}
+                        <img
+                          crossorigin="anonymous"
+                          src={thumbnailByAssetId(cluster.representative_asset_id)}
+                          alt=""
+                          loading="lazy"
+                          class="size-9 shrink-0 rounded-sm bg-bg3 object-cover"
+                        />
+                      {/if}
+                      <div class="flex min-w-0 flex-1 flex-col">
+                        <span class="text-xs font-medium text-fg tabular-nums">
+                          {m.atlas_same_face_cluster({
+                            id: cluster.cluster_id + 1,
+                            count: cluster.size,
+                            share: percent(cluster.share),
+                          })}
+                        </span>
+                        <span class="font-mono text-[10px] text-fg3 tabular-nums">
+                          d̄ = {cluster.mean_internal_distance.toFixed(3)}
+                        </span>
+                      </div>
+                    </div>
+                    {#if onselectassets}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onclick={() => selectAssetsAndOverview(cluster.asset_ids)}
+                        data-testid="atlas-same-face-select"
+                      >
+                        {m.atlas_same_face_select()}
+                      </Button>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          {/if}
+        </section>
+
+        <!-- Kaloscope 画风凝聚度摘要 -->
+        {#if model.styleSummary || model.topArtists.length > 0}
+          <section class="flex flex-col gap-2 rounded-lg border border-line bg-bg2/45 p-3">
+            <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_style_summary_title()}</h3>
+            {#if model.styleSummary}
+              <p class="font-mono text-xs text-fg2 tabular-nums">
+                {m.atlas_style_summary_metrics({
+                  median: model.styleSummary.median_centroid_distance.toFixed(3),
+                  p90: model.styleSummary.p90_centroid_distance.toFixed(3),
+                })}
+              </p>
+            {/if}
+            {#if model.topArtists.length > 0}
+              <div class="flex flex-wrap gap-1">
+                {#each model.topArtists.slice(0, 6) as item (item.artist)}
+                  <Badge variant="outline" class="font-mono text-2xs tabular-nums">
+                    {item.artist} {Math.round(item.mean_score * 100)}%
+                  </Badge>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        {/if}
+
+        <!-- 主体多样性摘要 -->
+        {#if coverage}
+          <section class="flex flex-col gap-2" data-testid="atlas-style-diversity">
+            <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_style_diversity_title()}</h3>
+            <div class="flex flex-col gap-1.5">
+              {#each coverage.styleDiversity.subjects as bucket (bucket.key)}
+                <div class="flex flex-col gap-0.5 text-2xs">
+                  <div class="flex items-center justify-between text-fg2">
+                    <span>{SUBJECT_LABELS[bucket.key]()}</span>
+                    <span class="font-mono text-fg3 tabular-nums">{bucket.count} ({percent(bucket.share)}%)</span>
+                  </div>
+                  <div class="h-1.5 overflow-hidden rounded-full bg-bg2">
+                    <div
+                      class="h-full rounded-full bg-info/65"
+                      style:width={`${Math.max(bucket.count > 0 ? 3 : 0, Math.round(bucket.share * 100))}%`}
+                    ></div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/if}
+      {:else}
+        <!-- Character / Concept 数据集：形态/服装矩阵 -->
+        {#if coverage}
+          <section class="flex flex-col gap-2" data-testid="atlas-form-matrix">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_forms_title()}</h3>
+              {#if coverage.forms.clusters.length > 0}
+                <span class="font-mono text-2xs text-fg3 tabular-nums">
+                  {m.atlas_forms_effective({ count: coverage.forms.effectiveFormCount.toFixed(1) })}
+                </span>
+              {/if}
+            </div>
+
+            {#if coverage.forms.clusters.length === 0}
+              <p class="text-2xs text-fg3">{m.atlas_forms_empty()}</p>
+            {:else}
+              <div class="flex flex-col gap-1.5">
+                {#each coverage.forms.clusters as form (form.clusterId)}
+                  <button
+                    type="button"
+                    class="flex flex-col gap-1 rounded-md border border-line bg-bg2/45 p-2 text-left transition-colors hover:border-line2 hover:bg-bg2"
+                    onclick={() => selectAssetsAndOverview(form.assetIds)}
+                    data-testid="atlas-form-cluster"
+                  >
+                    <div class="flex items-center justify-between gap-1.5 text-xs">
+                      <span class="truncate font-medium text-fg">{form.label}</span>
+                      <span class="shrink-0 rounded-sm border px-1 py-0 text-[10px] leading-4 {FORM_STATUS_TONE[form.status]}">
+                        {FORM_STATUS_LABELS[form.status]()}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-2 text-2xs text-fg3 tabular-nums">
+                      <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-bg0">
+                        <div
+                          class="h-full rounded-full {form.status === 'balanced' ? 'bg-ok/65' : 'bg-warn/70'}"
+                          style:width={`${Math.max(4, Math.round(form.share * 100))}%`}
+                        ></div>
+                      </div>
+                      <span class="font-mono">{form.count} ({percent(form.share)}%)</span>
+                    </div>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <!-- 四维覆盖雷达（视角 / 景别 / 背景 / 画师分散度） -->
+          <section class="flex flex-col gap-2.5 rounded-lg border border-line bg-bg2/45 p-3" data-testid="atlas-coverage-radar">
+            <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_radar_title()}</h3>
+
+            {#if radarPolygon}
+              <div class="flex items-center justify-center">
+                <svg viewBox="0 0 120 120" class="size-[116px]" aria-hidden="true">
+                  <polygon points="60,18 102,60 60,102 18,60" fill="none" stroke="var(--line2)" stroke-width="1" />
+                  <polygon points="60,39 81,60 60,81 39,60" fill="none" stroke="var(--line)" stroke-width="1" />
+                  <line x1="60" y1="18" x2="60" y2="102" stroke="var(--line)" stroke-width="1" />
+                  <line x1="18" y1="60" x2="102" y2="60" stroke="var(--line)" stroke-width="1" />
+                  <polygon points={radarPolygon} fill="var(--info-12)" stroke="var(--info)" stroke-width="1.5" />
+                  <text x="60" y="11" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_viewpoint()}</text>
+                  <text x="112" y="63" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_framing()}</text>
+                  <text x="60" y="116" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_background()}</text>
+                  <text x="8" y="63" text-anchor="middle" fill="var(--fg3)" font-size="8">{m.atlas_radar_authors().slice(0, 2)}</text>
+                </svg>
+              </div>
+            {/if}
+
+            <div class="flex flex-col gap-2 text-2xs">
+              <div class="flex flex-col gap-0.5">
+                <span class="font-medium text-fg2">{m.atlas_radar_viewpoint()}</span>
+                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                  <span>{m.atlas_radar_front()} {percent(coverage.radar.viewpoint.find((b) => b.key === "front")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_profile()} {percent(coverage.radar.viewpoint.find((b) => b.key === "profile")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_behind()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_behind")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_angles()} {percent(coverage.radar.viewpoint.find((b) => b.key === "from_above_below")?.share ?? 0)}%</span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-0.5">
+                <span class="font-medium text-fg2">{m.atlas_radar_framing()}</span>
+                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                  <span>{m.atlas_radar_close_up()} {percent(coverage.radar.framing.find((b) => b.key === "close_up")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_upper()} {percent(coverage.radar.framing.find((b) => b.key === "upper_body")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_cowboy()} {percent(coverage.radar.framing.find((b) => b.key === "cowboy_shot")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_full()} {percent(coverage.radar.framing.find((b) => b.key === "full_body")?.share ?? 0)}%</span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-0.5">
+                <span class="font-medium text-fg2">{m.atlas_radar_background()}</span>
+                <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-fg3 tabular-nums">
+                  <span>{m.atlas_radar_bg_simple()} {percent(coverage.radar.background.find((b) => b.key === "simple")?.share ?? 0)}%</span>
+                  <span>{m.atlas_radar_bg_complex()} {percent(coverage.radar.background.find((b) => b.key === "complex")?.share ?? 0)}%</span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-0.5">
+                <span class="font-medium text-fg2">{m.atlas_radar_authors()}</span>
+                <span class="font-mono text-fg3 tabular-nums">
+                  {#if coverage.radar.authorDiversity.knownAuthorCount > 0}
+                    {m.atlas_radar_authors_summary({
+                      unique: coverage.radar.authorDiversity.uniqueAuthors,
+                      share: percent(coverage.radar.authorDiversity.dominantShare),
+                    })}
+                  {:else}
+                    {m.atlas_radar_authors_unknown()}
+                  {/if}
+                </span>
+              </div>
+            </div>
+          </section>
         {/if}
       {/if}
 
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#if selection.live.length}
-          <Button variant="outline" size="sm" onclick={ontag} disabled={busy} data-testid="atlas-tag">
-            {m.atlas_tag()} <Kbd>T</Kbd>
-          </Button>
-          <Button variant="destructive" size="sm" onclick={onremove} disabled={busy} data-testid="atlas-remove">
-            {m.atlas_remove({ count: selection.live.length })} <Kbd>X</Kbd>
-          </Button>
-        {/if}
-        {#if selection.removed.length}
-          <Button variant="outline" size="sm" onclick={onrestore} disabled={busy} data-testid="atlas-restore">
-            {m.atlas_restore({ count: selection.removed.length })}
-          </Button>
-        {/if}
-      </div>
-    </section>
+      <!-- 缺口定向补采（角色 & 画风共用） -->
+      {#if coverage}
+        <section class="flex flex-col gap-2" data-testid="atlas-backfill-section">
+          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_backfill_title()}</h3>
+          {#if coverage.backfillQueries.length === 0}
+            <p class="text-2xs text-fg3">{m.atlas_backfill_none()}</p>
+          {:else}
+            <div class="flex flex-col gap-2">
+              {#each coverage.backfillQueries as item (`${item.gap}:${item.query}`)}
+                <div
+                  class="flex flex-col gap-1.5 rounded-md border p-2.5 text-2xs {item.severity === 'high'
+                    ? 'border-warn/35 bg-warn-12/35'
+                    : 'border-line bg-bg2/45'}"
+                  data-testid="atlas-backfill-item"
+                >
+                  <p class="leading-4 text-fg">{item.reason}</p>
+                  <code class="truncate rounded-sm bg-bg0/80 px-1.5 py-0.5 font-mono text-[10px] text-fg2">{item.query}</code>
+                  {#if onbackfill}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      class="self-start"
+                      onclick={() => onbackfill(item.query, item.site)}
+                      data-testid="atlas-backfill-btn"
+                    >
+                      {m.atlas_backfill_action()}
+                      <ArrowUpRightIcon class="size-3" data-icon="inline-end" />
+                    </Button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
+    </div>
   {/if}
-
-  {#each over as cluster (cluster.id)}
-    <section
-      class="flex flex-col items-start gap-2 rounded-lg border border-warn/35 bg-warn-12/45 p-3 text-xs leading-5 text-fg2"
-      data-testid="atlas-hint-cluster"
-      data-cluster={cluster.id}
-    >
-      <p class="text-fg">{m.atlas_hint_over({ cluster: clusterLabel(cluster.id), share: percent(cluster.liveShare) })}</p>
-      <Button variant="outline" size="sm" onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}>
-        {m.atlas_hint_select()}
-      </Button>
-    </section>
-  {/each}
-
-  {#if outliers.length}
-    <section class="flex flex-col gap-2" data-testid="atlas-outliers" data-count={model.outliers.length}>
-      <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_outliers({ count: model.outliers.length })}</h3>
-      <div class="flex flex-wrap gap-1.5">
-        {#each outliers as index (index)}
-          <button
-            type="button"
-            class="size-[46px] overflow-hidden rounded-sm border border-line bg-bg3 transition-colors duration-(--t-color) hover:border-line3 focus-visible:border-fg"
-            title={m.atlas_outlier_score({ score: model.outlier[index]!.toFixed(2) })}
-            onclick={() => onfocus(index)}
-            data-asset={model.ids[index]}
-          >
-            <img crossorigin="anonymous" src={thumbnailUrl(index)} alt="" loading="lazy" class="size-full object-cover" />
-          </button>
-        {/each}
-      </div>
-    </section>
-  {/if}
-
-  {#if clusters.length}
-    <section class="flex flex-col gap-0.5" data-testid="atlas-clusters">
-      <div class="flex items-baseline gap-2 pb-1">
-        <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_clusters()}</h3>
-        <span class="grow"></span>
-        <span class="text-2xs text-fg3">{m.atlas_share_threshold({ share: percent(model.shareThreshold) })}</span>
-      </div>
-      {#each clusters as cluster (cluster.id)}
-        <button
-          type="button"
-          class="relative grid h-7 grid-cols-[10px_minmax(0,1fr)_auto_36px] items-center gap-2 overflow-hidden rounded-sm px-2 text-left text-xs text-fg2 transition-colors duration-(--t-color) hover:bg-bg2 hover:text-fg"
-          onclick={(event) => onselectcluster(cluster.id, event.shiftKey)}
-          data-testid="atlas-cluster"
-          data-cluster={cluster.id}
-          data-over={cluster.overRepresented || undefined}
-        >
-          <span
-            aria-hidden="true"
-            class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-sm {cluster.overRepresented ? 'bg-warn-12/60' : 'bg-bg2/80'}"
-            style:transform="scaleX({Math.min(1, cluster.liveShare)})"
-          ></span>
-          <span class="relative size-2.5 rounded-full" style:background={swatch(cluster.id)}></span>
-          <span class="relative truncate">{clusterLabel(cluster.id)}</span>
-          <span class="relative font-mono text-2xs text-fg3 tabular-nums">{cluster.liveSize}</span>
-          <span class="relative text-right font-mono text-2xs tabular-nums {cluster.overRepresented ? 'font-medium text-warn' : 'text-fg3'}">
-            {percent(cluster.liveShare)}%
-          </span>
-        </button>
-      {/each}
-    </section>
-  {/if}
-
-  {#if model.removedCount}
-    <label class="flex items-center gap-2 text-xs text-fg2">
-      <Checkbox checked={showRemoved} onCheckedChange={(value) => onshowremoved(value === true)} data-testid="atlas-show-removed" />
-      {m.atlas_show_removed({ count: model.removedCount })}
-    </label>
-  {/if}
-
-  <p class="mt-auto text-2xs leading-4 text-fg3">{m.atlas_key_hints()}</p>
 </aside>

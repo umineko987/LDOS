@@ -6,7 +6,7 @@
   import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import type { CollectSiteStatus } from "#lib/api/queries/collect.ts";
+  import type { CollectResolvedEntity, CollectSiteStatus } from "#lib/api/queries/collect.ts";
   import {
     describeSourceSelection,
     type CollectSourceSpec,
@@ -21,6 +21,7 @@
     selections,
     activeSourceId,
     siteStatuses,
+    resolvedEntity = null,
     authorizingSite = null,
     onselectsource,
     ontoggleenabled,
@@ -32,6 +33,7 @@
     selections: Readonly<Record<string, SourceSelectionState>>;
     activeSourceId: string | null;
     siteStatuses: readonly CollectSiteStatus[];
+    resolvedEntity?: CollectResolvedEntity | null;
     authorizingSite?: string | null;
     onselectsource: (sourceId: string) => void;
     ontoggleenabled: (sourceId: string) => void;
@@ -110,6 +112,24 @@
       </Button>
     {/if}
   </div>
+
+  {#if resolvedEntity}
+    <div class="flex flex-wrap items-center gap-1.5 border-b border-line bg-bg2/55 px-3 py-1.5 text-2xs" data-testid="collect-rail-entity">
+      <Badge variant="outline" class="px-1.5 py-0 text-2xs">
+        {resolvedEntity.kind === "character"
+          ? m.collect_entity_kind_character()
+          : resolvedEntity.kind === "artist"
+            ? m.collect_entity_kind_artist()
+            : m.collect_entity_card_tag()}
+      </Badge>
+      <span class="min-w-0 flex-1 truncate font-mono text-fg">{resolvedEntity.canonical_tag}</span>
+      {#if resolvedEntity.is_banned}
+        <span class="text-warn" title={m.collect_entity_banned_warn()}>
+          <AlertTriangleIcon class="size-3.5" aria-hidden="true" />
+        </span>
+      {/if}
+    </div>
+  {/if}
 
   {#if unauthorizedSites.length > 0}
     <div class="flex flex-col gap-1.5 border-b border-line bg-bg2 px-3 py-2">

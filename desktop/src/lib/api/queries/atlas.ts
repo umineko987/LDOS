@@ -14,6 +14,7 @@ type Schemas = components["schemas"];
 export type AtlasResponse = Schemas["AtlasResponse"];
 export type AtlasStateResponse = Schemas["AtlasStateResponse"];
 export type AtlasRunRequest = Schemas["AtlasRunRequest"];
+export type AtlasLens = "content" | "style";
 
 export interface AtlasDecisionResult {
   readonly updated: number;
@@ -31,7 +32,9 @@ export interface AtlasSnapshot {
 
 export const atlasKeys = {
   all: ["atlas"] as const,
-  detail: (datasetId: string) => [...atlasKeys.all, datasetId] as const,
+  dataset: (datasetId: string) => [...atlasKeys.all, datasetId] as const,
+  detail: (datasetId: string, lens: AtlasLens = "content") =>
+    lens === "style" ? ([...atlasKeys.all, datasetId, "style"] as const) : ([...atlasKeys.all, datasetId] as const),
 };
 
 /** 后端单次移除 / 恢复的上限（AtlasAssetsRequest.asset_ids.maxItems）。 */
@@ -39,8 +42,8 @@ export const ATLAS_ASSET_BATCH = 5000;
 /** 运行中没有 SSE 推送时的兜底轮询间隔；有 ETag，回 304 时几乎没有开销。 */
 export const ATLAS_POLL_MS = 2000;
 
-export function atlasJobId(datasetId: string): string {
-  return `atlas:${datasetId}`;
+export function atlasJobId(datasetId: string, lens: AtlasLens = "content"): string {
+  return lens === "style" ? `atlas:${datasetId}:style` : `atlas:${datasetId}`;
 }
 
 /** 悬停提示里的缩略图（图库缩略图接口，按 asset id 取）。 */
@@ -48,15 +51,40 @@ export function atlasThumbnailPath(assetId: string, size = 256): string {
   return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${size}`;
 }
 
-export function atlasQuery(api: Api, datasetId: string) {
+/** 构造雪碧图路径，支持 `?run=` 与 `?lens=`（画风透镜需显式传 `lens=style`）。 */
+export function atlasSpritePath(
+  datasetId: string,
+  index: number,
+  options: { readonly run?: string | null; readonly lens?: AtlasLens } = {},
+): string {
+  const params = new URLSearchParams();
+  if (options.run) params.set("run", options.run);
+  if (options.lens) params.set("lens", options.lens);
+  const query = params.toString();
+  return `/api/v1/datasets/${encodeURIComponent(datasetId)}/atlas/sprites/${index}${query ? `?${query}` : ""}`;
+}
+
+/** 为相对雪碧图 URL 补全 `lens` 查询参数（已有 `lens` 参数时不重复追加）。 */
+export function withAtlasSpriteLens(path: string, lens: AtlasLens = "content"): string {
+  if (lens === "content" || /[?&]lens=/.test(path)) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}lens=${encodeURIComponent(lens)}`;
+}
+
+export function atlasQuery(api: Api, datasetId: string, lens: AtlasLens = "content") {
+  const queryKey = atlasKeys.detail(datasetId, lens);
   return queryOptions({
-    queryKey: atlasKeys.detail(datasetId),
+    queryKey,
     queryFn: async ({ signal, client }): Promise<AtlasSnapshot> => {
-      const previous = client.getQueryData<AtlasSnapshot>(atlasKeys.detail(datasetId));
+      const previous = client.getQueryData<AtlasSnapshot>(queryKey);
       const headers = previous?.etag ? { "If-None-Match": previous.etag } : undefined;
       try {
         const result = await api.client.GET("/api/v1/datasets/{dataset_id}/atlas", {
-          params: { path: { dataset_id: datasetId }, header: headers },
+          params: {
+            path: { dataset_id: datasetId },
+            query: lens === "style" ? { lens } : undefined,
+            header: headers,
+          },
           signal,
         });
         const atlas = await data(Promise.resolve(result));
@@ -75,16 +103,27 @@ export async function runAtlas(
   datasetId: string,
   body: Partial<AtlasRunRequest> = {},
 ): Promise<AtlasStateResponse> {
+  const lens = body.lens ?? undefined;
   return data(
     api.client.POST("/api/v1/datasets/{dataset_id}/atlas/run", {
-      params: { path: { dataset_id: datasetId } },
+      params: {
+        path: { dataset_id: datasetId },
+        query: lens ? { lens } : undefined,
+      },
       body: { force: false, ...body },
     }),
   );
 }
 
-export async function cancelAtlas(api: Api, datasetId: string): Promise<AtlasStateResponse> {
-  return data(api.client.POST("/api/v1/datasets/{dataset_id}/atlas/cancel", { params: { path: { dataset_id: datasetId } } }));
+export async function cancelAtlas(api: Api, datasetId: string, lens?: AtlasLens): Promise<AtlasStateResponse> {
+  return data(
+    api.client.POST("/api/v1/datasets/{dataset_id}/atlas/cancel", {
+      params: {
+        path: { dataset_id: datasetId },
+        query: lens ? { lens } : undefined,
+      },
+    }),
+  );
 }
 
 export function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -162,7 +201,10 @@ export async function undoCaptionBatch(api: Api, batchId: string): Promise<Capti
   return data(api.client.POST("/api/v1/caption-batches/{batch_id}/undo", { params: { path: { batch_id: batchId } } }));
 }
 
-/** 移除、恢复、运行之后让地图重新拉取（ETag 会因为输入摘要变化而不同）。 */
-export function invalidateAtlas(client: QueryClient, datasetId: string): Promise<void> {
-  return client.invalidateQueries({ queryKey: atlasKeys.detail(datasetId) });
+/** 移除、恢复、运行之后让地图重新拉取（ETag 会因为输入摘要变化而不同）。不传 lens 时同时失效内容和画风透镜。 */
+export function invalidateAtlas(client: QueryClient, datasetId: string, lens?: AtlasLens): Promise<void> {
+  if (lens) {
+    return client.invalidateQueries({ queryKey: atlasKeys.detail(datasetId, lens), exact: true });
+  }
+  return client.invalidateQueries({ queryKey: atlasKeys.dataset(datasetId) });
 }

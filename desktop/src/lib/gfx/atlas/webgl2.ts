@@ -261,6 +261,7 @@ export function createWebGL2Atlas(gl: WebGL2RenderingContext, canvas: HTMLCanvas
   let height = 1;
   let dpr = 1;
   let modelFor: AtlasModel | null = null;
+  let colorIndicesFor: Uint16Array | null = null;
   let flagsFor: Uint8Array | null = null;
   let paletteFor: readonly Rgb[] | null = null;
   let spritesFor: Int32Array | null = null;
@@ -271,8 +272,9 @@ export function createWebGL2Atlas(gl: WebGL2RenderingContext, canvas: HTMLCanvas
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, model.positions, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, clusterBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, model.clusters, gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, model.clusters, gl.DYNAMIC_DRAW);
     modelFor = model;
+    colorIndicesFor = model.clusters;
     flagsFor = null;
     spritesFor = null;
   }
@@ -283,6 +285,12 @@ export function createWebGL2Atlas(gl: WebGL2RenderingContext, canvas: HTMLCanvas
 
   function drawPoints(scene: AtlasScene) {
     const { model, flags, palette } = scene;
+    const activeColors = scene.colorIndices ?? model.clusters;
+    if (colorIndicesFor !== activeColors) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, clusterBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, activeColors, gl.DYNAMIC_DRAW);
+      colorIndicesFor = activeColors;
+    }
     if (flagsFor !== flags) {
       gl.bindBuffer(gl.ARRAY_BUFFER, flagBuffer);
       gl.bufferData(gl.ARRAY_BUFFER, flags, gl.DYNAMIC_DRAW);

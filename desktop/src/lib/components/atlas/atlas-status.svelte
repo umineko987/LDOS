@@ -3,7 +3,7 @@
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import type { AtlasResponse } from "#lib/domain/atlas-model.ts";
+  import type { AtlasLens, AtlasResponse } from "#lib/domain/atlas-model.ts";
   import type { AtlasPhase, AtlasProgressView, AtlasViewState } from "#lib/domain/atlas-ops.ts";
   import { m } from "#lib/paraglide/messages.js";
 
@@ -11,6 +11,7 @@
 
   interface Props {
     state: AtlasViewState;
+    lens?: AtlasLens;
     atlas: AtlasResponse | undefined;
     progress: AtlasProgressView | null;
     /** 读取地图失败时的错误。 */
@@ -23,7 +24,7 @@
     onretry: () => void;
   }
 
-  let { state, atlas, progress, error, hasMap, busy, onrun, oncancel, onretry }: Props = $props();
+  let { state, lens = "content", atlas, progress, error, hasMap, busy, onrun, oncancel, onretry }: Props = $props();
 
   const PHASES: Record<AtlasPhase, () => string> = {
     queued: m.atlas_phase_queued,
@@ -72,8 +73,12 @@
 </script>
 
 {#snippet gate()}
-  <!-- 缺 DINOv2 时就地安装（含许可确认和进度）；装好后显示重新生成。 -->
-  <ModelGate keys={["dino"]} title={m.atlas_gate_title()} class="w-full">
+  <!-- 缺 DINOv2 / Kaloscope 时就地安装（含许可确认和进度）；装好后显示重新生成。 -->
+  <ModelGate
+    keys={lens === "style" ? ["kaloscope-style"] : ["dino"]}
+    title={lens === "style" ? m.atlas_gate_style_title() : m.atlas_gate_title()}
+    class="w-full"
+  >
     <div class="flex items-center gap-3">
       <span class="text-xs text-fg2">{m.atlas_gate_ready()}</span>
       <Button variant="outline" size="sm" onclick={() => onrun(true)} disabled={busy} data-testid="atlas-gate-retry">{m.atlas_retry()}</Button>

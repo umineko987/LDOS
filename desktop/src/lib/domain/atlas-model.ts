@@ -7,11 +7,14 @@
 // - 文件名（已移除的点后端给 null）和簇的代表标签（最多 3 个）只做类型和长度检查。
 
 import type { components } from "#lib/api/schema.d.ts";
+import { withAtlasSpriteLens, type AtlasLens } from "#lib/api/queries/atlas.ts";
 
 import { decodeVectors, type PcaVectors } from "./farthest.ts";
 
 export type AtlasResponse = components["schemas"]["AtlasResponse"];
 export type AtlasStatus = AtlasResponse["status"];
+export type AtlasColorMode = "cluster" | "era" | "site" | "style_distance";
+export type { AtlasLens };
 
 export interface SpriteSheets {
   readonly urls: readonly string[];
@@ -35,6 +38,7 @@ export interface AtlasClusterInfo {
 }
 
 export interface AtlasModel {
+  readonly lens: AtlasLens;
   readonly runId: string | null;
   readonly count: number;
   readonly ids: readonly string[];
@@ -45,6 +49,17 @@ export interface AtlasModel {
   readonly positions: Float32Array;
   readonly clusters: Uint16Array;
   readonly outlier: Float32Array;
+  /** 每个点的发布时间（Unix 秒）；缺失时为 NaN。 */
+  readonly publishedAt: Float64Array;
+  /** 每个点的来源站点（小写，如 danbooru/pixiv）；缺失时为 null。 */
+  readonly sites: readonly (string | null)[];
+  /** 每个点的作者/画师名；缺失时为 null。 */
+  readonly authors: readonly (string | null)[];
+  /** 画风透镜中到画风核心质心的余弦距离；缺失时为 NaN。 */
+  readonly styleDistance: Float32Array;
+  readonly hasPublishedAt: boolean;
+  readonly hasSites: boolean;
+  readonly hasStyleDistance: boolean;
   /** (sheet0, cell0, …)；没有缩略图时两项都是 -1。 */
   readonly sprites: Int32Array;
   readonly removed: Uint8Array;
@@ -59,6 +74,9 @@ export interface AtlasModel {
   readonly outliers: readonly number[];
   readonly outlierThreshold: number;
   readonly shareThreshold: number;
+  readonly styleSummary: AtlasResponse["style_summary"];
+  readonly topArtists: readonly NonNullable<AtlasResponse["top_artists"]>[number][];
+  readonly eraDrift: AtlasResponse["era_drift"];
 }
 
 /** 每个点的绘制状态位（渲染器读，Uint8Array）。 */
@@ -88,7 +106,7 @@ function positiveInt(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
 
-function sanitizeSheets(sprites: AtlasResponse["sprites"]): SpriteSheets | null {
+function sanitizeSheets(sprites: AtlasResponse["sprites"], lens: AtlasLens = "content"): SpriteSheets | null {
   if (!sprites || !Array.isArray(sprites.urls) || !sprites.urls.length) return null;
   const sheetSize = positiveInt(sprites.sheet_size);
   const cellSize = positiveInt(sprites.cell_size);
@@ -96,7 +114,8 @@ function sanitizeSheets(sprites: AtlasResponse["sprites"]): SpriteSheets | null 
   const perSheet = positiveInt(sprites.per_sheet);
   if (!sheetSize || !cellSize || !columns || !perSheet || columns * cellSize > sheetSize) return null;
   if (!sprites.urls.every((url) => typeof url === "string" && url.startsWith("/") && !url.startsWith("//"))) return null;
-  return { urls: [...sprites.urls], sheetSize, cellSize, columns, perSheet };
+  const urls = lens === "style" ? sprites.urls.map((url) => withAtlasSpriteLens(url, "style")) : [...sprites.urls];
+  return { urls, sheetSize, cellSize, columns, perSheet };
 }
 
 function spriteCell(value: unknown, sheets: SpriteSheets | null): [number, number] {
@@ -113,12 +132,15 @@ function spriteCell(value: unknown, sheets: SpriteSheets | null): [number, numbe
 }
 
 export function buildAtlasModel(response: AtlasResponse): AtlasModel {
+  const lens: AtlasLens = response.lens === "style" ? "style" : "content";
   const items = Array.isArray(response.items) ? response.items : [];
-  const sheets = sanitizeSheets(response.sprites);
+  const sheets = sanitizeSheets(response.sprites, lens);
   const removedIds = new Set(response.delta?.removed_asset_ids ?? []);
 
   const ids: string[] = [];
   const names: (string | null)[] = [];
+  const sites: (string | null)[] = [];
+  const authors: (string | null)[] = [];
   const indexOf = new Map<string, number>();
   const rows: number[] = [];
   items.forEach((item, row) => {
@@ -127,6 +149,8 @@ export function buildAtlasModel(response: AtlasResponse): AtlasModel {
     indexOf.set(item.asset_id, ids.length);
     ids.push(item.asset_id);
     names.push(nameOf(item.name));
+    sites.push(nameOf(item.site)?.toLowerCase() ?? null);
+    authors.push(nameOf(item.author));
     rows.push(row);
   });
 
@@ -134,16 +158,34 @@ export function buildAtlasModel(response: AtlasResponse): AtlasModel {
   const positions = new Float32Array(count * 2);
   const clusters = new Uint16Array(count);
   const outlier = new Float32Array(count);
+  const publishedAt = new Float64Array(count);
+  const styleDistance = new Float32Array(count);
   const sprites = new Int32Array(count * 2);
   const removed = new Uint8Array(count);
   const vectorRow = Int32Array.from(rows);
   let removedCount = 0;
+  let hasPublishedAt = false;
+  let hasSites = false;
+  let hasStyleDistance = false;
   rows.forEach((row, index) => {
     const item = items[row]!;
     positions[index * 2] = item.x;
     positions[index * 2 + 1] = item.y;
     clusters[index] = Number.isInteger(item.cluster) ? Math.min(MAX_CLUSTER, Math.max(0, item.cluster)) : 0;
     outlier[index] = Number.isFinite(item.outlier) ? Math.min(1, Math.max(0, item.outlier)) : 0;
+    if (typeof item.published_at === "number" && Number.isFinite(item.published_at) && item.published_at > 0) {
+      publishedAt[index] = item.published_at > 1e11 ? Math.floor(item.published_at / 1000) : Math.floor(item.published_at);
+      hasPublishedAt = true;
+    } else {
+      publishedAt[index] = Number.NaN;
+    }
+    if (sites[index]) hasSites = true;
+    if (typeof item.style_centroid_distance === "number" && Number.isFinite(item.style_centroid_distance)) {
+      styleDistance[index] = Math.max(0, item.style_centroid_distance);
+      hasStyleDistance = true;
+    } else {
+      styleDistance[index] = Number.NaN;
+    }
     const [sheet, cell] = spriteCell(item.sprite, sheets);
     sprites[index * 2] = sheet;
     sprites[index * 2 + 1] = cell;
@@ -175,6 +217,7 @@ export function buildAtlasModel(response: AtlasResponse): AtlasModel {
     .filter((index): index is number => index !== undefined && !removed[index]);
 
   return {
+    lens,
     runId: response.run?.run_id ?? null,
     count,
     ids,
@@ -183,6 +226,13 @@ export function buildAtlasModel(response: AtlasResponse): AtlasModel {
     positions,
     clusters,
     outlier,
+    publishedAt,
+    sites,
+    authors,
+    styleDistance,
+    hasPublishedAt,
+    hasSites,
+    hasStyleDistance,
     sprites,
     removed,
     removedCount,
@@ -194,6 +244,9 @@ export function buildAtlasModel(response: AtlasResponse): AtlasModel {
     outliers,
     outlierThreshold: hints?.outlier_threshold ?? 1,
     shareThreshold: hints?.share_threshold ?? 0.08,
+    styleSummary: response.style_summary ?? null,
+    topArtists: response.top_artists ?? [],
+    eraDrift: response.era_drift ?? null,
   };
 }
 

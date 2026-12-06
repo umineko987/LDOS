@@ -6,6 +6,11 @@ import type { components } from "../schema";
 type Schemas = components["schemas"];
 export type CollectResolveRequest = Schemas["CollectResolveRequest"];
 export type CollectResolveResponse = Schemas["CollectResolveResponse"];
+export type CollectEntityKind = NonNullable<CollectResolveRequest["entity_kind"]>;
+export type CollectDatasetKind = NonNullable<CollectResolveRequest["dataset_kind"]>;
+export type CollectResolvedEntity = Schemas["CollectResolvedEntity"];
+export type CollectEntityCandidate = Schemas["KnowledgeEntitySearchResult"];
+export type CollectEntityVariant = Schemas["KnowledgeEntityVariant"];
 export type CollectBrowseRequest = Schemas["CollectBrowseRequest"];
 export type CollectBrowseResponse = Schemas["CollectBrowseResponse"];
 export type CollectCountRequest = Schemas["CollectCountRequest"];
@@ -13,6 +18,50 @@ export type CollectCountResponse = Schemas["CollectCountResponse"];
 export type CollectSubmitRequest = Schemas["CollectSubmitRequest"];
 export type CollectSubmitResponse = Schemas["CollectSubmitResponse"];
 export type CollectSiteStatus = Schemas["CollectSiteStatus"];
+
+export const COLLECT_CLEAN_QUERY_EXCLUDES = ["-comic", "-4koma", "-monochrome", "-chibi"] as const;
+
+/** 在 Danbooru 查询字符串上幂等地附加或移除反模式排除词（`-comic -4koma -monochrome -chibi`）。 */
+export function applyCleanQueryFilter(query: string, enabled: boolean): string {
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  const excludeSet = new Set<string>(COLLECT_CLEAN_QUERY_EXCLUDES);
+  if (!enabled) {
+    return tokens.filter((tok) => !excludeSet.has(tok.toLowerCase())).join(" ");
+  }
+  const existing = new Set(tokens.map((tok) => tok.toLowerCase()));
+  const next = [...tokens];
+  for (const tag of COLLECT_CLEAN_QUERY_EXCLUDES) {
+    if (!existing.has(tag)) next.push(tag);
+  }
+  return next.join(" ");
+}
+
+/** 解析来自 URL search 或 hash (`#/datasets/.../collect/online?q=...&kind=...&site=...`) 的补采预填参数。 */
+export function parseCollectBackfillParams(
+  search: string,
+  hash = "",
+): { readonly q: string; readonly kind: CollectEntityKind | null; readonly site: CollectSite | null } {
+  const read = (raw: string) => new URLSearchParams(raw.startsWith("?") ? raw.slice(1) : raw);
+  const hashQueryIndex = hash.indexOf("?");
+  const hashParams = hashQueryIndex >= 0 ? read(hash.slice(hashQueryIndex + 1)) : new URLSearchParams();
+  const searchParams = read(search);
+  const get = (key: string) => (searchParams.get(key) ?? hashParams.get(key) ?? "").trim();
+
+  const q = get("q");
+  const rawKind = get("kind").toLowerCase();
+  const kind: CollectEntityKind | null =
+    rawKind === "auto" || rawKind === "character" || rawKind === "artist" || rawKind === "tag" ? rawKind : null;
+  const rawSite = get("site").toLowerCase();
+  const site: CollectSite | null =
+    rawSite === "danbooru" ||
+    rawSite === "pixiv" ||
+    rawSite === "twitter" ||
+    rawSite === "exhentai" ||
+    rawSite === "pawchive"
+      ? rawSite
+      : null;
+  return { q, kind, site };
+}
 
 export function resolveCollect(
   api: Api,
