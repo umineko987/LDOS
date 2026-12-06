@@ -7,7 +7,13 @@
 import { normalizeTag, tagCategory, type CategoryLookup } from "./captions.ts";
 import type { PcaVectors } from "./farthest.ts";
 import { classifyTagSlot, resolveTagKnowledge, type KnowledgeLookup } from "./knowledge-types.ts";
-import type { EraWindow } from "./training-brief.ts";
+
+export interface EraWindow {
+  readonly fromYear?: number;
+  readonly toYear?: number;
+  readonly fromTs?: number;
+  readonly toTs?: number;
+}
 
 export const ERA_GRANULARITIES = ["half_year", "year", "quarter"] as const;
 export type EraGranularity = (typeof ERA_GRANULARITIES)[number];
@@ -614,7 +620,8 @@ export interface EraFilterResult {
 
 /**
  * 按选定的 [fromTs, toTs] 时代窗口过滤资产 ID；
- * `window` 为 null 或无任何起止边界时保留全部资产；缺失发布时间的资产默认不排除或可由 `includeUndated` 控制。
+ * `window` 为 null 或无任何起止边界时保留全部资产；缺失发布时间的资产默认保留（`includeUndated: true`），
+ * 仅在显式传入 `{ includeUndated: false }` 时才将其排除。
  */
 export function filterAssetIdsByEraWindow(
   assets: readonly Pick<EraDriftAsset, "assetId" | "publishedAt">[],
@@ -622,7 +629,7 @@ export function filterAssetIdsByEraWindow(
   options: { readonly includeUndated?: boolean } = {},
 ): EraFilterResult {
   const bounds = resolveEraWindowBounds(window);
-  const includeUndated = options.includeUndated ?? false;
+  const includeUndated = options.includeUndated ?? true;
   const hasFilter = bounds.fromTs !== null || bounds.toTs !== null;
 
   const includedAssetIds: string[] = [];
@@ -646,7 +653,7 @@ export function filterAssetIdsByEraWindow(
   return { includedAssetIds, excludedAssetIds, undatedAssetIds, bounds };
 }
 
-/** 从选中的起止时代桶构造可存回 TrainingBrief.eraWindow 的窗口对象。 */
+/** 从选中的起止时代桶构造时代筛选窗口对象。 */
 export function eraWindowFromBuckets(
   fromBucket: Pick<EraBucket, "startTs" | "endTs" | "year">,
   toBucket: Pick<EraBucket, "startTs" | "endTs" | "year"> = fromBucket,

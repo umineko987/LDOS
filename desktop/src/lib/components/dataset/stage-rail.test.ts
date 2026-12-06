@@ -5,7 +5,7 @@ import { railStages } from "#lib/domain/funnel.ts";
 import StageRail from "./stage-rail.svelte";
 
 describe("stage-rail", () => {
-  it("renders collect -> clean -> dedup -> atlas -> tag -> export with atlas distinct from funnel drop bars", async () => {
+  it("renders collect -> clean -> dedup -> tag -> atlas -> export with atlas distinct from funnel drop bars", async () => {
     const stages = railStages([
       {
         stage: "collect",
@@ -36,7 +36,7 @@ describe("stage-rail", () => {
     });
 
     const order = [...body.matchAll(/data-stage="([a-z]+)"/g)].map((match) => match[1]);
-    expect(order).toEqual(["collect", "clean", "dedup", "atlas", "tag", "export"]);
+    expect(order).toEqual(["collect", "clean", "dedup", "tag", "atlas", "export"]);
     const atlasMatch = body.match(/<a[^>]*data-stage="atlas"[\s\S]*?<\/a>/);
     expect(atlasMatch).not.toBeNull();
     expect(atlasMatch![0]).toContain('aria-current="page"');

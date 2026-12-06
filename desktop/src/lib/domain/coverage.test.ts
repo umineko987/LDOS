@@ -237,15 +237,30 @@ describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
     expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.query).toBe(
       "char_tag solo full_body -simple_background -white_background -chibi -comic",
     );
+    expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.reasonCode).toBe(
+      "low_full_body_and_simple_bg",
+    );
     expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")?.query).toBe(
       "char_tag solo -same_artist -chibi -comic",
     );
+    expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")).toMatchObject({
+      reasonCode: "single_artist_dominance",
+      reasonParams: { author: "same_artist" },
+    });
     expect(charReport.backfillQueries.find((q) => q.gap === "tail_outfit")?.query).toBe(
       "char_tag solo kimono -chibi -comic",
     );
+    expect(charReport.backfillQueries.find((q) => q.gap === "tail_outfit")).toMatchObject({
+      reasonCode: "tail_outfit",
+      reasonParams: { label: "kimono", count: 1, maxImages: 6 },
+    });
     expect(charReport.backfillQueries.find((q) => q.gap === "dominant_outfit")?.query).toBe(
       "char_tag solo -school_uniform -chibi -comic",
     );
+    expect(charReport.backfillQueries.find((q) => q.gap === "dominant_outfit")).toMatchObject({
+      reasonCode: "dominant_outfit",
+      reasonParams: { label: "school_uniform" },
+    });
 
     // OC 模式默认走 pixiv，使用 displayName 而非伪造 Danbooru canonicalTag
     const ocQueries = buildBackfillQueries({
@@ -305,5 +320,55 @@ describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
       },
     });
     expect(conceptQueries.map((q) => q.gap)).toEqual(["simple_background_bias", "low_full_body"]);
+    expect(conceptQueries.map((q) => q.reasonCode)).toEqual(["simple_background_bias", "low_full_body"]);
+
+    // Concept brief 锚定 conceptCoreTags，且 composition 模式不误报景别/角度缺口
+    const compConcept = analyzeDatasetCoverage({
+      kind: "concept",
+      brief: createTrainingBrief({
+        conceptMode: "composition",
+        conceptCoreTags: ["dutch_angle", "close-up"],
+      }),
+      assets: Array.from({ length: 8 }, (_, i) => ({
+        assetId: `cc_${i}`,
+        tags: ["1girl", "dutch_angle", "close-up", "detailed_background"],
+      })),
+    });
+    expect(compConcept.radar.gaps).not.toContain("low_full_body");
+    expect(compConcept.radar.gaps).not.toContain("missing_side_back_views");
+    expect(compConcept.captionStyle).toBe("booru_tags");
+    expect(compConcept.naturalLanguageMode).toBe(false);
+  });
+
+  it("自然语言标注模式下关闭 Booru 标签缺口与补采查询，同时保留画师垄断与视觉同脸诊断", () => {
+    const nlAssets: CoverageAsset[] = Array.from({ length: 6 }, (_, i) => ({
+      assetId: `nl_${i}`,
+      author: i < 5 ? "dominant_artist" : "other_artist",
+      tags: [
+        `A young anime girl with long blue hair stands in a sunlit room number ${i}. She is smiling softly at the viewer.`,
+      ],
+    }));
+
+    const charReport = analyzeDatasetCoverage({
+      kind: "character",
+      assets: nlAssets,
+    });
+    expect(charReport.captionStyle).toBe("natural_language");
+    expect(charReport.naturalLanguageMode).toBe(true);
+    expect(charReport.radar.gaps).toEqual(["single_artist_dominance"]);
+    expect(charReport.backfillQueries).toEqual([]);
+
+    const styleReport = analyzeDatasetCoverage({
+      kind: "style",
+      assets: nlAssets,
+      sameFaceAudit: {
+        clusters: [{ cluster_id: 0, asset_ids: ["nl_0", "nl_1", "nl_2"], share: 0.5 }],
+        max_cluster_share: 0.5,
+        concentration_risk: "high",
+      },
+    });
+    expect(styleReport.naturalLanguageMode).toBe(true);
+    expect(styleReport.styleDiversity.gaps).toEqual(["same_face_contamination"]);
+    expect(styleReport.backfillQueries).toEqual([]);
   });
 });

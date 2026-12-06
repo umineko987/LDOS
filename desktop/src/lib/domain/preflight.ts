@@ -9,7 +9,12 @@ import {
   SINGLE_ARTIST_DOMINANCE_THRESHOLD,
   type SameFaceAuditInput,
 } from "./coverage.ts";
-import { isNoisyPlatformTag, type CandidateScoreRow } from "./distill.ts";
+import {
+  detectCaptionStyle,
+  isNoisyPlatformTag,
+  type CandidateScoreRow,
+  type CaptionStyle,
+} from "./distill.ts";
 import { EXPORT_REPEATS_DEFAULT, parseTagList } from "./export-plan.ts";
 import {
   classifyTagSlot,
@@ -90,6 +95,8 @@ export interface PreflightCaption {
   readonly name: string;
   readonly state: string;
   readonly tags: readonly string[];
+  /** 可选原始标注文本，用于更精确检测自然语言模式。 */
+  readonly text?: string;
 }
 
 export interface CaptionIssueItem {
@@ -195,6 +202,8 @@ export type PreflightStatus = "ready" | "attention" | "warning";
 
 export interface PreflightReport {
   readonly status: PreflightStatus;
+  readonly captionStyle: CaptionStyle;
+  readonly naturalLanguageMode: boolean;
   readonly resolution: ResolutionAudit;
   readonly captions: CaptionHealthAudit | null;
   readonly repeats: RepeatsRecommendation;
@@ -323,6 +332,7 @@ export interface CaptionAuditOptions {
   readonly triggerWord?: string;
   readonly pinTrigger?: boolean;
   readonly blacklist?: readonly string[] | string;
+  readonly naturalLanguageMode?: boolean;
 }
 
 export function auditCaptions(
@@ -334,6 +344,9 @@ export function auditCaptions(
   const shouldPinTrigger = options.pinTrigger ?? true;
   const rawBlacklist = typeof options.blacklist === "string" ? parseTagList(options.blacklist) : (options.blacklist ?? []);
   const banned = new Set(rawBlacklist.map((tag) => normalizeTag(tag)).filter(Boolean));
+  const naturalLanguageMode =
+    options.naturalLanguageMode ??
+    detectCaptionStyle(captions.map((item) => item.text ?? item.tags.join(", "))) === "natural_language";
 
   const empty: CaptionIssueItem[] = [];
   const short: CaptionIssueItem[] = [];
@@ -350,25 +363,37 @@ export function auditCaptions(
 
     if (rawTags.length === 0) {
       empty.push({ asset_id: item.asset_id, name: item.name });
-    } else if (filtered.length > 0 && filtered.length < PREFLIGHT_MIN_CAPTION_TAGS) {
-      short.push({ asset_id: item.asset_id, name: item.name });
     } else if (filtered.length === 0) {
       empty.push({ asset_id: item.asset_id, name: item.name });
+    } else if (naturalLanguageMode) {
+      const wordCount = filtered
+        .join(" ")
+        .split(/\s+/)
+        .filter(Boolean).length;
+      if (wordCount < PREFLIGHT_MIN_CAPTION_TAGS) {
+        short.push({ asset_id: item.asset_id, name: item.name });
+      }
+    } else if (filtered.length < PREFLIGHT_MIN_CAPTION_TAGS) {
+      short.push({ asset_id: item.asset_id, name: item.name });
     }
 
     if (trigger && !shouldPinTrigger) {
-      const hasTrigger = rawTags.some((tag) => tag === trigger || normalizeTag(tag) === normalizedTrigger);
+      const hasTrigger = naturalLanguageMode
+        ? (item.text ?? rawTags.join(", ")).toLowerCase().includes(trigger.toLowerCase())
+        : rawTags.some((tag) => tag === trigger || normalizeTag(tag) === normalizedTrigger);
       if (!hasTrigger) missingTrigger.push({ asset_id: item.asset_id, name: item.name });
     }
 
-    const seenDirtyInItem = new Set<string>();
-    for (const tag of rawTags) {
-      const normalized = normalizeTag(tag);
-      if (!normalized || banned.has(normalized) || !isNoisyPlatformTag(tag) || seenDirtyInItem.has(normalized)) continue;
-      seenDirtyInItem.add(normalized);
-      const current = dirtyCounts.get(normalized);
-      if (current) current.count += 1;
-      else dirtyCounts.set(normalized, { display: tag, count: 1 });
+    if (!naturalLanguageMode) {
+      const seenDirtyInItem = new Set<string>();
+      for (const tag of rawTags) {
+        const normalized = normalizeTag(tag);
+        if (!normalized || banned.has(normalized) || !isNoisyPlatformTag(tag) || seenDirtyInItem.has(normalized)) continue;
+        seenDirtyInItem.add(normalized);
+        const current = dirtyCounts.get(normalized);
+        if (current) current.count += 1;
+        else dirtyCounts.set(normalized, { display: tag, count: 1 });
+      }
     }
 
     const effective = shouldPinTrigger && trigger ? pinTrigger(filtered, trigger) : filtered;
@@ -468,9 +493,17 @@ export function computeBasePriorGuidance(options: {
   const { kind, brief = null, characterPrior = null, clusterSizes = null } = options;
   const imageCount = Math.max(0, Math.round(options.imageCount));
   const basePrior: BasePrior = brief?.basePrior ?? "illustrious_noob";
+  const entityFilterKind =
+    kind === "style"
+      ? "artist"
+      : kind === "character"
+        ? "character"
+        : brief?.targetEntities.some((entity) => entity.kind === "concept")
+          ? "concept"
+          : undefined;
   const priorTier: BasePriorTier = brief?.unlistedOc
     ? "unlisted"
-    : (characterPrior?.basePriorTier ?? (brief ? effectivePriorTier(brief, kind === "style" ? "artist" : kind === "character" ? "character" : undefined) : "unlisted"));
+    : (characterPrior?.basePriorTier ?? (brief ? effectivePriorTier(brief, entityFilterKind) : "unlisted"));
 
   const validClusters = (clusterSizes ?? []).filter((n) => Number.isFinite(n) && n > 0);
   let effectiveClusterCount: number | null = null;
@@ -543,6 +576,7 @@ export interface AbsorptionLedgerOptions {
   readonly sameFaceAudit?: SameFaceAuditInput | null;
   readonly taggerScores?: readonly CandidateScoreRow[] | null;
   readonly clusterSizes?: readonly number[] | null;
+  readonly naturalLanguageMode?: boolean;
 }
 
 function isReadonlyMap<K, V>(value: ReadonlyMap<K, V> | Readonly<Record<string, V>>): value is ReadonlyMap<K, V> {
@@ -575,6 +609,10 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
     taggerScores = null,
     clusterSizes = null,
   } = options;
+
+  const naturalLanguageMode =
+    options.naturalLanguageMode ??
+    (captions ? detectCaptionStyle(captions.map((item) => item.text ?? item.tags.join(", "))) === "natural_language" : false);
 
   const rawBlacklist =
     typeof options.blacklist === "string" ? parseTagList(options.blacklist) : (options.blacklist ?? []);
@@ -626,151 +664,196 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
       .map((e) => normalizeTag(e.canonicalTag))
       .filter(Boolean),
   );
+  const conceptCoreKeys = new Set<string>([
+    ...(brief?.conceptCoreTags ?? []).map((t) => normalizeTag(t)).filter(Boolean),
+    ...(brief?.targetEntities ?? [])
+      .filter((e) => e.kind === "concept")
+      .map((e) => normalizeTag(e.canonicalTag))
+      .filter(Boolean),
+  ]);
 
   const expectedAbsorbed: ExpectedAbsorbedTag[] = [];
   const accidentalRisks: AccidentalAbsorptionRisk[] = [];
   const blacklistedBiasTags: string[] = [];
   const blacklistedStyleCharTags: string[] = [];
 
-  for (const [key, display] of bannedDisplay) {
-    const category = categoryOf ? tagCategory(display, categoryOf) : "general";
-    const slot = classifyTagSlot(display, category, knowledge);
-    const stat = rawTagCounts.get(key);
-    const count = stat?.count ?? 0;
-    const ratio = captionTotal > 0 ? count / captionTotal : 0;
+  if (!naturalLanguageMode) {
+    for (const [key, display] of bannedDisplay) {
+      const category = categoryOf ? tagCategory(display, categoryOf) : "general";
+      const slot = classifyTagSlot(display, category, knowledge);
+      const stat = rawTagCounts.get(key);
+      const count = stat?.count ?? 0;
+      const ratio = captionTotal > 0 ? count / captionTotal : 0;
 
-    if (isExcludeImageTag(display, knowledge)) continue;
+      if (isExcludeImageTag(display, knowledge)) continue;
 
-    if (slot && BIAS_RISK_SLOTS.has(slot)) {
-      blacklistedBiasTags.push(display);
-      continue;
-    }
+      const isExplicitConcept = kind === "concept" && conceptCoreKeys.has(key);
 
-    if (kind === "style" && (category === "character" || slot === "identity_permanent")) {
-      blacklistedStyleCharTags.push(display);
-      continue;
-    }
-
-    const matchesIntent =
-      (kind === "character" &&
-        (slot === "identity_permanent" ||
-          category === "character" ||
-          priorLooks.has(key) ||
-          targetCharKeys.has(key) ||
-          (brief?.characterMode === "lock_signature_outfit" &&
-            (slot === "identity_mutable" || slot === "ambiguous_accessory")))) ||
-      (kind === "style" &&
-        (category === "artist" ||
-          targetArtistKeys.has(key) ||
-          (brief?.styleMode !== "keep_medium" && slot === "style_medium"))) ||
-      (kind === "concept" && slot !== "quality_noise_meta" && !isNoisyPlatformTag(display));
-
-    if (matchesIntent) {
-      expectedAbsorbed.push({ tag: display, slot, count, ratio, source: "blacklisted" });
-    }
-  }
-
-  // 检查 characterPrior.looks 中已被完整剥离（不在任何有效 caption 中）的固有外貌特征
-  if (kind === "character" && characterPrior?.looks.length && captionTotal > 0) {
-    for (const rawLook of characterPrior.looks) {
-      const look = rawLook.trim();
-      const key = normalizeTag(look);
-      if (!look || !key || bannedDisplay.has(key)) continue;
-      let presentEffective = 0;
-      for (const eff of effectiveTagByAsset.values()) {
-        if (eff.has(key)) presentEffective += 1;
+      if (!isExplicitConcept && slot && BIAS_RISK_SLOTS.has(slot)) {
+        blacklistedBiasTags.push(display);
+        continue;
       }
-      if (presentEffective === 0) {
-        expectedAbsorbed.push({
-          tag: look,
-          slot: classifyTagSlot(look, "general", knowledge) ?? "identity_permanent",
-          count: 0,
-          ratio: 1,
-          source: "prior_omitted",
+
+      if (kind === "style" && (category === "character" || slot === "identity_permanent")) {
+        blacklistedStyleCharTags.push(display);
+        continue;
+      }
+
+      const matchesConceptIntent =
+        kind === "concept" &&
+        (isExplicitConcept ||
+          (conceptCoreKeys.size > 0
+            ? brief?.conceptMode === "outfit_item" &&
+              (slot === "identity_mutable" || slot === "ambiguous_accessory")
+            : slot !== "quality_noise_meta" &&
+              slot !== "identity_permanent" &&
+              category !== "character" &&
+              !isNoisyPlatformTag(display)));
+
+      const matchesIntent =
+        (kind === "character" &&
+          (slot === "identity_permanent" ||
+            category === "character" ||
+            priorLooks.has(key) ||
+            targetCharKeys.has(key) ||
+            (brief?.characterMode === "lock_signature_outfit" &&
+              (slot === "identity_mutable" || slot === "ambiguous_accessory")))) ||
+        (kind === "style" &&
+          (category === "artist" ||
+            targetArtistKeys.has(key) ||
+            (brief?.styleMode !== "keep_medium" && slot === "style_medium"))) ||
+        matchesConceptIntent;
+
+      if (matchesIntent) {
+        expectedAbsorbed.push({ tag: display, slot, count, ratio, source: "blacklisted" });
+      }
+    }
+
+    // 检查 characterPrior.looks 中已被完整剥离（不在任何有效 caption 中）的固有外貌特征
+    if (kind === "character" && characterPrior?.looks.length && captionTotal > 0) {
+      for (const rawLook of characterPrior.looks) {
+        const look = rawLook.trim();
+        const key = normalizeTag(look);
+        if (!look || !key || bannedDisplay.has(key)) continue;
+        let presentEffective = 0;
+        for (const eff of effectiveTagByAsset.values()) {
+          if (eff.has(key)) presentEffective += 1;
+        }
+        if (presentEffective === 0) {
+          expectedAbsorbed.push({
+            tag: look,
+            slot: classifyTagSlot(look, "general", knowledge) ?? "identity_permanent",
+            count: 0,
+            ratio: 1,
+            source: "prior_omitted",
+          });
+        }
+      }
+    }
+
+    // 检查 conceptCoreTags 中已被完整剥离（不在任何有效 caption 中）的核心概念词
+    if (kind === "concept" && brief?.conceptCoreTags.length && captionTotal > 0) {
+      for (const rawCore of brief.conceptCoreTags) {
+        const core = rawCore.trim();
+        const key = normalizeTag(core);
+        if (!core || !key || bannedDisplay.has(key)) continue;
+        let presentEffective = 0;
+        for (const eff of effectiveTagByAsset.values()) {
+          if (eff.has(key)) presentEffective += 1;
+        }
+        if (presentEffective === 0) {
+          expectedAbsorbed.push({
+            tag: core,
+            slot: classifyTagSlot(core, "general", knowledge),
+            count: 0,
+            ratio: 1,
+            source: "prior_omitted",
+          });
+        }
+      }
+    }
+
+    // 风险 1：构图/背景/姿态标签被误放进黑名单
+    if (blacklistedBiasTags.length > 0) {
+      const affected = new Set<string>();
+      for (const tag of blacklistedBiasTags) {
+        for (const id of rawTagCounts.get(normalizeTag(tag))?.assetIds ?? []) affected.add(id);
+      }
+      accidentalRisks.push({
+        code: "blacklisted_bias_tag",
+        severity: "high",
+        tags: [...blacklistedBiasTags].sort(),
+        affectedAssetIds: [...affected].sort(),
+        count: affected.size || blacklistedBiasTags.length,
+        ratio: affected.size > 0 ? affected.size / denom : 1,
+        detail: `Composition/background/pose tags in blacklist (${blacklistedBiasTags.join(", ")}) will leak bias into the trigger word.`,
+      });
+    }
+
+    // 风险 2：Style LoRA 黑名单误删角色/外貌标签
+    if (blacklistedStyleCharTags.length > 0) {
+      const affected = new Set<string>();
+      for (const tag of blacklistedStyleCharTags) {
+        for (const id of rawTagCounts.get(normalizeTag(tag))?.assetIds ?? []) affected.add(id);
+      }
+      accidentalRisks.push({
+        code: "style_character_tag_blacklisted",
+        severity: "high",
+        tags: [...blacklistedStyleCharTags].sort(),
+        affectedAssetIds: [...affected].sort(),
+        count: affected.size || blacklistedStyleCharTags.length,
+        ratio: affected.size > 0 ? affected.size / denom : 1,
+        detail: `Character identity tags in Style blacklist (${blacklistedStyleCharTags.join(", ")}) risk baking character appearance into the style trigger.`,
+      });
+    }
+
+    // 风险 3：高置信视觉构图/背景标签未写入有效 caption（例如未标注的白底泄露）
+    if (taggerScores?.length && captions?.length) {
+      const highVisualHits = new Map<string, { display: string; scoredAssets: string[]; untaggedAssets: string[] }>();
+      for (const row of taggerScores) {
+        const eff = effectiveTagByAsset.get(row.assetId);
+        if (!eff) continue;
+        for (const [rawTag, score] of iterCandidateScores(row.scores)) {
+          if (typeof score !== "number" || !Number.isFinite(score) || score < 0.5) continue;
+          const display = rawTag.trim();
+          const key = normalizeTag(display);
+          if (!display || !key || bannedDisplay.has(key)) continue;
+          if (kind === "concept" && conceptCoreKeys.has(key)) continue;
+          const slot = classifyTagSlot(display, undefined, knowledge);
+          if (!slot || !BIAS_RISK_SLOTS.has(slot)) continue;
+
+          let stat = highVisualHits.get(key);
+          if (!stat) {
+            stat = { display, scoredAssets: [], untaggedAssets: [] };
+            highVisualHits.set(key, stat);
+          }
+          stat.scoredAssets.push(row.assetId);
+          if (!eff.has(key)) stat.untaggedAssets.push(row.assetId);
+        }
+      }
+
+      const leakedTags: string[] = [];
+      const leakedAssets = new Set<string>();
+      for (const stat of highVisualHits.values()) {
+        if (stat.scoredAssets.length < 2) continue;
+        const visualShare = stat.scoredAssets.length / taggerScores.length;
+        const missingShare = stat.untaggedAssets.length / stat.scoredAssets.length;
+        if (visualShare >= 0.6 && missingShare >= 0.5) {
+          leakedTags.push(stat.display);
+          for (const id of stat.untaggedAssets) leakedAssets.add(id);
+        }
+      }
+      if (leakedTags.length > 0) {
+        accidentalRisks.push({
+          code: "untagged_visual_leak",
+          severity: "high",
+          tags: leakedTags.sort(),
+          affectedAssetIds: [...leakedAssets].sort(),
+          count: leakedAssets.size,
+          ratio: leakedAssets.size / Math.max(1, taggerScores.length),
+          detail: `High-confidence visual composition/background traits (${leakedTags.join(", ")}) are missing from export captions.`,
         });
       }
-    }
-  }
-
-  // 风险 1：构图/背景/姿态标签被误放进黑名单
-  if (blacklistedBiasTags.length > 0) {
-    const affected = new Set<string>();
-    for (const tag of blacklistedBiasTags) {
-      for (const id of rawTagCounts.get(normalizeTag(tag))?.assetIds ?? []) affected.add(id);
-    }
-    accidentalRisks.push({
-      code: "blacklisted_bias_tag",
-      severity: "high",
-      tags: [...blacklistedBiasTags].sort(),
-      affectedAssetIds: [...affected].sort(),
-      count: affected.size || blacklistedBiasTags.length,
-      ratio: affected.size > 0 ? affected.size / denom : 1,
-      detail: `Composition/background/pose tags in blacklist (${blacklistedBiasTags.join(", ")}) will leak bias into the trigger word.`,
-    });
-  }
-
-  // 风险 2：Style LoRA 黑名单误删角色/外貌标签
-  if (blacklistedStyleCharTags.length > 0) {
-    const affected = new Set<string>();
-    for (const tag of blacklistedStyleCharTags) {
-      for (const id of rawTagCounts.get(normalizeTag(tag))?.assetIds ?? []) affected.add(id);
-    }
-    accidentalRisks.push({
-      code: "style_character_tag_blacklisted",
-      severity: "high",
-      tags: [...blacklistedStyleCharTags].sort(),
-      affectedAssetIds: [...affected].sort(),
-      count: affected.size || blacklistedStyleCharTags.length,
-      ratio: affected.size > 0 ? affected.size / denom : 1,
-      detail: `Character identity tags in Style blacklist (${blacklistedStyleCharTags.join(", ")}) risk baking character appearance into the style trigger.`,
-    });
-  }
-
-  // 风险 3：高置信视觉构图/背景标签未写入有效 caption（例如未标注的白底泄露）
-  if (taggerScores?.length && captions?.length) {
-    const highVisualHits = new Map<string, { display: string; scoredAssets: string[]; untaggedAssets: string[] }>();
-    for (const row of taggerScores) {
-      const eff = effectiveTagByAsset.get(row.assetId);
-      if (!eff) continue;
-      for (const [rawTag, score] of iterCandidateScores(row.scores)) {
-        if (typeof score !== "number" || !Number.isFinite(score) || score < 0.5) continue;
-        const display = rawTag.trim();
-        const key = normalizeTag(display);
-        if (!display || !key || bannedDisplay.has(key)) continue;
-        const slot = classifyTagSlot(display, undefined, knowledge);
-        if (!slot || !BIAS_RISK_SLOTS.has(slot)) continue;
-
-        let stat = highVisualHits.get(key);
-        if (!stat) {
-          stat = { display, scoredAssets: [], untaggedAssets: [] };
-          highVisualHits.set(key, stat);
-        }
-        stat.scoredAssets.push(row.assetId);
-        if (!eff.has(key)) stat.untaggedAssets.push(row.assetId);
-      }
-    }
-
-    const leakedTags: string[] = [];
-    const leakedAssets = new Set<string>();
-    for (const stat of highVisualHits.values()) {
-      if (stat.scoredAssets.length < 2) continue;
-      const visualShare = stat.scoredAssets.length / taggerScores.length;
-      const missingShare = stat.untaggedAssets.length / stat.scoredAssets.length;
-      if (visualShare >= 0.6 && missingShare >= 0.5) {
-        leakedTags.push(stat.display);
-        for (const id of stat.untaggedAssets) leakedAssets.add(id);
-      }
-    }
-    if (leakedTags.length > 0) {
-      accidentalRisks.push({
-        code: "untagged_visual_leak",
-        severity: "high",
-        tags: leakedTags.sort(),
-        affectedAssetIds: [...leakedAssets].sort(),
-        count: leakedAssets.size,
-        ratio: leakedAssets.size / Math.max(1, taggerScores.length),
-        detail: `High-confidence visual composition/background traits (${leakedTags.join(", ")}) are missing from export captions.`,
-      });
     }
   }
 
@@ -882,13 +965,15 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
     }
   }
 
-  // 风险 6：反模式图片（chibi / sketch / 4koma / monochrome 等）仍残留在导出集中（按黑名单前原标签检查！）
+  // 风险 6：反模式图片（chibi / sketch / 4koma / monochrome 等）仍残留在导出集中（按黑名单前原标签或视觉分数检查！）
   const antiPatternTags = new Set<string>();
   const antiPatternAssets = new Set<string>();
-  for (const [, stat] of rawTagCounts) {
-    if (!isExcludeImageTag(stat.display, knowledge)) continue;
-    antiPatternTags.add(stat.display);
-    for (const id of stat.assetIds) antiPatternAssets.add(id);
+  if (!naturalLanguageMode) {
+    for (const [, stat] of rawTagCounts) {
+      if (!isExcludeImageTag(stat.display, knowledge)) continue;
+      antiPatternTags.add(stat.display);
+      for (const id of stat.assetIds) antiPatternAssets.add(id);
+    }
   }
   if (taggerScores?.length) {
     for (const row of taggerScores) {
@@ -957,8 +1042,12 @@ export interface BuildPreflightInput {
 }
 
 export function buildPreflightReport(input: BuildPreflightInput): PreflightReport {
+  const captionStyle: CaptionStyle = input.captions
+    ? detectCaptionStyle(input.captions.map((item) => item.text ?? item.tags.join(", ")))
+    : "empty";
+  const naturalLanguageMode = captionStyle === "natural_language";
   const resolution = auditResolution(input.members);
-  const captions = input.captions ? auditCaptions(input.captions, input) : null;
+  const captions = input.captions ? auditCaptions(input.captions, { ...input, naturalLanguageMode }) : null;
   const totalSurviving = input.totalSurviving ?? input.members.length;
   const repeats = recommendRepeats(input.kind, totalSurviving, input.currentRepeats);
   const absorption = buildAbsorptionLedger({
@@ -974,6 +1063,7 @@ export function buildPreflightReport(input: BuildPreflightInput): PreflightRepor
     sameFaceAudit: input.sameFaceAudit,
     taggerScores: input.taggerScores,
     clusterSizes: input.clusterSizes,
+    naturalLanguageMode,
   });
 
   const hasHighAbsorptionRisk = absorption.accidentalRisks.some((risk) => risk.severity === "high");
@@ -997,6 +1087,8 @@ export function buildPreflightReport(input: BuildPreflightInput): PreflightRepor
 
   return {
     status,
+    captionStyle,
+    naturalLanguageMode,
     resolution,
     captions,
     repeats,

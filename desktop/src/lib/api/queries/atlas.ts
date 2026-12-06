@@ -46,9 +46,12 @@ export function atlasJobId(datasetId: string, lens: AtlasLens = "content"): stri
   return lens === "style" ? `atlas:${datasetId}:style` : `atlas:${datasetId}`;
 }
 
-/** 悬停提示里的缩略图（图库缩略图接口，按 asset id 取）。 */
-export function atlasThumbnailPath(assetId: string, size = 256): string {
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${size}`;
+export type ThumbnailSize = 256 | 512;
+
+/** 悬停提示里的缩略图（图库缩略图接口，按 asset id 取，后端仅接受 256 / 512）。 */
+export function atlasThumbnailPath(assetId: string, size: ThumbnailSize = 256): string {
+  const validSize: ThumbnailSize = size >= 512 ? 512 : 256;
+  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${validSize}`;
 }
 
 /** 构造雪碧图路径，支持 `?run=` 与 `?lens=`（画风透镜需显式传 `lens=style`）。 */

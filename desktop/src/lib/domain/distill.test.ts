@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { frequencyTable } from "./captions.ts";
 import {
+  classifyKeepForPromptBucket,
   cooccurrenceBand,
+  detectCaptionStyle,
   distillFromFrequencyTable,
   distillSemanticTags,
   distillTags,
@@ -527,6 +529,133 @@ describe("distillSemanticTags (四象限语义解耦引擎)", () => {
       ["glowing_runes", "core_concept_trait"],
     ]);
     expect(concept.quadrants.bias_guard.map((t) => t.tag)).toEqual(["1girl"]);
+  });
+
+  it("Concept 模式一等公民支持：使用 conceptCoreTags 与 conceptMode 吸收核心动作/构图/服装，而不吸收角色发色", () => {
+    const poseConcept = distillSemanticTags({
+      kind: "concept",
+      total: 10,
+      brief: createTrainingBrief({
+        conceptMode: "pose_action",
+        conceptCoreTags: ["arms_up", "stretching"],
+      }),
+      entries: [
+        { tag: "arms_up", count: 9, category: "general" },
+        { tag: "stretching", count: 8, category: "general" },
+        { tag: "blue_hair", count: 8, category: "general" },
+        { tag: "1girl", count: 9, category: "general" },
+        { tag: "school_uniform", count: 5, category: "general" },
+      ],
+    });
+    // arms_up / stretching 虽属于 pose，但已被显式声明为 conceptCoreTags，因此直接吸收而非误报 bias_guard
+    expect(poseConcept.quadrants.absorb.map((t) => [t.tag, t.absorbReason])).toEqual([
+      ["arms_up", "core_concept_trait"],
+      ["stretching", "core_concept_trait"],
+    ]);
+    // blue_hair 是角色固有外貌，concept 模式下绝不应被盲目吸收
+    expect(poseConcept.quadrants.absorb.map((t) => t.tag)).not.toContain("blue_hair");
+    expect(poseConcept.quadrants.bias_guard.map((t) => t.tag)).toEqual(["1girl"]);
+  });
+
+  it("创作者三分组投影 creatorGroups 正确拆分为 bindToTrigger / keepForPrompt（四桶）/ interference（antipattern + singleton_noise）", () => {
+    const summary = distillSemanticTags({
+      kind: "character",
+      total: 10,
+      triggerWord: "sks",
+      entries: [
+        { tag: "sks", count: 10, category: "character" },
+        { tag: "blue_hair", count: 9, category: "general" },
+        { tag: "school_uniform", count: 5, category: "general" },
+        { tag: "smile", count: 8, category: "general" },
+        { tag: "white_background", count: 8, category: "general" },
+        { tag: "custom_prop", count: 4, category: "general" },
+        { tag: "chibi", count: 2, category: "general" },
+        { tag: "one_off_typo", count: 1, category: "general" },
+      ],
+    });
+
+    expect(summary.captionStyle).toBe("booru_tags");
+    expect(summary.naturalLanguageMode).toBe(false);
+    expect(summary.creatorGroups.bindToTrigger.map((t) => t.tag)).toEqual(["blue_hair"]);
+    expect(summary.creatorGroups.keepForPromptByBucket.outfit_accessory.map((t) => t.tag)).toEqual(["school_uniform"]);
+    expect(summary.creatorGroups.keepForPromptByBucket.pose_expression.map((t) => t.tag)).toEqual(["smile"]);
+    expect(summary.creatorGroups.keepForPromptByBucket.framing_bg.map((t) => t.tag)).toEqual(["white_background"]);
+    expect(summary.creatorGroups.keepForPromptByBucket.other.map((t) => t.tag)).toEqual(["custom_prop"]);
+    expect(summary.creatorGroups.interference.map((entry) => [entry.item.tag, entry.kind])).toEqual([
+      ["chibi", "antipattern"],
+      ["one_off_typo", "singleton_noise"],
+    ]);
+    expect(summary.creatorGroups.counts).toEqual({
+      bindToTrigger: 1,
+      keepForPrompt: 4,
+      interference: 2,
+      antipattern: 1,
+      singletonNoise: 1,
+    });
+    expect(classifyKeepForPromptBucket({ slot: "identity_mutable" })).toBe("outfit_accessory");
+    expect(classifyKeepForPromptBucket({ slot: "expression_pose" })).toBe("pose_expression");
+    expect(classifyKeepForPromptBucket({ slot: "scene_composition" })).toBe("framing_bg");
+    expect(classifyKeepForPromptBucket({ slot: null })).toBe("other");
+  });
+
+  it("detectCaptionStyle 区分 booru_tags / natural_language / mixed / empty，自然语言模式下抑制 Booru 词频误报", () => {
+    expect(detectCaptionStyle([])).toBe("empty");
+    expect(detectCaptionStyle(["", "   "])).toBe("empty");
+    expect(
+      detectCaptionStyle([
+        "1girl, solo, blue_hair, looking_at_viewer, smile, white_background",
+        "1girl, solo, blue hair, school uniform, outdoors",
+      ]),
+    ).toBe("booru_tags");
+    expect(
+      detectCaptionStyle([
+        "A young anime girl with long blue hair stands in a sunlit classroom. She smiles warmly at the viewer.",
+        "An illustration of a girl wearing a sailor uniform while walking down a quiet street at sunset.",
+        "A portrait of a smiling character standing under blooming cherry blossom trees in spring.",
+      ]),
+    ).toBe("natural_language");
+    expect(
+      detectCaptionStyle([
+        "1girl, solo, blue_hair, smile",
+        "A young anime girl with long blue hair stands in a sunlit classroom and smiles warmly.",
+      ]),
+    ).toBe("mixed");
+
+    const nlCaptions = [
+      "A young anime girl with long blue hair stands in a sunlit classroom. She is smiling warmly at the viewer.",
+      "A portrait of a character wearing a navy uniform near a bright window. Soft sunlight fills the room.",
+      "An anime illustration of a girl walking outdoors along a tree-lined street during sunset.",
+    ];
+
+    const nlDistill = distillTags({
+      kind: "character",
+      total: 3,
+      captions: nlCaptions,
+      entries: [
+        { tag: "1girl", count: 3, category: "general" },
+        { tag: "blue_hair", count: 3, category: "general" },
+      ],
+    });
+    expect(nlDistill.captionStyle).toBe("natural_language");
+    expect(nlDistill.naturalLanguageMode).toBe(true);
+    expect(nlDistill.recommended).toEqual([]);
+
+    const nlSemantic = distillSemanticTags({
+      kind: "character",
+      total: 3,
+      captions: nlCaptions,
+      entries: [
+        { tag: "1girl", count: 3, category: "general" },
+        { tag: "blue_hair", count: 3, category: "general" },
+        { tag: "white_background", count: 3, category: "general" },
+      ],
+    });
+    expect(nlSemantic.captionStyle).toBe("natural_language");
+    expect(nlSemantic.naturalLanguageMode).toBe(true);
+    expect(nlSemantic.quadrants.absorb).toEqual([]);
+    expect(nlSemantic.quadrants.bias_guard).toEqual([]);
+    expect(nlSemantic.creatorGroups.bindToTrigger).toEqual([]);
+    expect(nlSemantic.creatorGroups.keepForPrompt).toEqual([]);
   });
 });
 
