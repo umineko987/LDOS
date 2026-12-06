@@ -1,0 +1,309 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  analyzeCharacterForms,
+  analyzeCoverageRadar,
+  analyzeDatasetCoverage,
+  analyzeStyleSubjectDiversity,
+  buildBackfillQueries,
+  type CoverageAsset,
+} from "./coverage.ts";
+import { createKnowledgeLookup, type CharacterPriorProfile } from "./knowledge-types.ts";
+import { createTrainingBrief } from "./training-brief.ts";
+
+describe("analyzeCharacterForms (TF-IDF Lift 形态/服装矩阵)", () => {
+  const mikuPrior: CharacterPriorProfile = {
+    canonicalTag: "hatsune_miku",
+    looks: ["aqua_hair", "twintails", "aqua_eyes"],
+    outfit: ["school_uniform"],
+    variants: [],
+    basePriorTier: "strong",
+    danbooruCount: 90000,
+    soloCount: 60000,
+  };
+
+  it("按 Atlas 簇过滤固有外貌与噪声后用 TF-IDF Lift 命名，准确标记主导(>75%)与尾部(<6张)服装", () => {
+    const assets: CoverageAsset[] = [
+      // 簇 1：8 张校服（占 8/10 = 80% → dominant）
+      ...Array.from({ length: 8 }, (_, i) => ({
+        assetId: `s${i}`,
+        clusterId: 1,
+        tags: ["sks", "hatsune_miku", "aqua_hair", "twintails", "1girl", "school_uniform", "pleated_skirt", "watermark"],
+      })),
+      // 簇 2：2 张泳装（< 6 张 → tail）
+      {
+        assetId: "b1",
+        clusterId: 2,
+        tags: ["sks", "aqua_hair", "twintails", "1girl", "swimsuit", "bikini", "chibi"],
+      },
+      {
+        assetId: "b2",
+        clusterId: 2,
+        tags: ["sks", "aqua_hair", "twintails", "1girl", "swimsuit", "bikini"],
+      },
+      // 未分簇资产忽略
+      { assetId: "u1", clusterId: null, tags: ["kimono"] },
+    ];
+
+    const matrix = analyzeCharacterForms(assets, {
+      triggerWord: "sks",
+      characterPrior: mikuPrior,
+      brief: createTrainingBrief({
+        characterMode: "multi_form",
+        targetEntities: [{ kind: "character", canonicalTag: "hatsune_miku", displayName: "Miku" }],
+        formTriggers: { "2": "sks_swimsuit" },
+      }),
+      categoryOf: (tag) => (tag === "hatsune_miku" ? "character" : "general"),
+    });
+
+    expect(matrix.totalAssets).toBe(11);
+    expect(matrix.clusteredAssets).toBe(10);
+    expect(matrix.clusters).toHaveLength(2);
+    expect(matrix.dominantForms.map((c) => c.clusterId)).toEqual([1]);
+    expect(matrix.tailForms.map((c) => c.clusterId)).toEqual([2]);
+
+    const school = matrix.clusters[0]!;
+    expect(school.signatureTags.map((t) => t.tag)).toContain("school_uniform");
+    // 固有外貌 aqua_hair / twintails / 构图 1girl / 水印 watermark / 触发词 sks 绝不混入形态签名
+    expect(school.signatureTags.map((t) => t.tag)).not.toContain("aqua_hair");
+    expect(school.signatureTags.map((t) => t.tag)).not.toContain("1girl");
+    expect(school.signatureTags.map((t) => t.tag)).not.toContain("watermark");
+
+    const swim = matrix.clusters[1]!;
+    expect(swim.formTrigger).toBe("sks_swimsuit");
+    expect(swim.signatureTags.map((t) => t.tag)).toContain("swimsuit");
+    expect(matrix.effectiveFormCount).toBeGreaterThan(1);
+    expect(matrix.effectiveFormCount).toBeLessThan(2);
+  });
+
+  it("对自定义 OC 服装（不在内置服装表里）回退到未知通用标签命名，空簇返回 0 熵", () => {
+    const empty = analyzeCharacterForms([]);
+    expect(empty.effectiveFormCount).toBe(0);
+    expect(empty.clusters).toEqual([]);
+
+    const ocAssets: CoverageAsset[] = Array.from({ length: 6 }, (_, i) => ({
+      assetId: `oc_${i}`,
+      clusterId: "cyber",
+      tags: ["1girl", "red_eyes", "neon_exo_suit", "holo_cloak"],
+    }));
+    const ocMatrix = analyzeCharacterForms(ocAssets, {
+      brief: createTrainingBrief({ unlistedOc: true, formTriggers: { neon_exo_suit: "oc_cyber" } }),
+    });
+    expect(ocMatrix.clusters[0]?.status).toBe("dominant");
+    expect(ocMatrix.clusters[0]?.signatureTags.map((t) => t.tag)).toEqual(["holo_cloak", "neon_exo_suit"]);
+  });
+});
+
+describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
+  it("准确统计视角/景别/背景/画师四轴分布并识别单画师占比 >65% 与白底偏置", () => {
+    const customKnowledge = createKnowledgeLookup({
+      tags: [
+        {
+          canonicalTag: "starlit_balcony",
+          loraSlot: "environment_lighting",
+          danbooruCategory: "general",
+          otherNames: [],
+          implies: [],
+          nearSynonyms: [],
+        },
+      ],
+    });
+
+    const assets: CoverageAsset[] = [
+      // 7 张单画师、正面、半身、白底
+      ...Array.from({ length: 7 }, (_, i) => ({
+        assetId: `a${i}`,
+        author: "artist_dom",
+        tags: ["1girl", "looking_at_viewer", "upper_body", "white_background"],
+      })),
+      // 1 张全身复杂场景（通过外部知识库识别为 environment_lighting）
+      {
+        assetId: "a7",
+        artists: ["artist_other_1"],
+        tags: ["1girl", "looking_at_viewer", "full_body", "starlit_balcony"],
+      },
+      // 1 张牛仔景别、未知视角/背景，通过 artist category 标签识别画师
+      {
+        assetId: "a8",
+        tags: ["1girl", "cowboy_shot", "artist_other_2"],
+      },
+      // 1 张无作者的近景背影
+      {
+        assetId: "a9",
+        tags: ["1girl", "from_behind", "close-up", "detailed_background"],
+      },
+    ];
+
+    const radar = analyzeCoverageRadar(assets, {
+      kind: "character",
+      knowledge: customKnowledge,
+      categoryOf: (tag) => (tag === "artist_other_2" ? "artist" : "general"),
+    });
+
+    expect(radar.authorDiversity.knownAuthorCount).toBe(9);
+    expect(radar.authorDiversity.dominantAuthor).toBe("artist_dom");
+    expect(radar.authorDiversity.dominantShare).toBeCloseTo(7 / 9, 4);
+    expect(radar.authorDiversity.singleArtistDominant).toBe(true);
+
+    expect(radar.gaps).toContain("low_full_body");
+    expect(radar.gaps).toContain("simple_background_bias");
+    expect(radar.gaps).toContain("single_artist_dominance");
+    expect(radar.gaps).toContain("missing_dynamic_angles");
+    // from_behind 占 1/10 = 10%，恰好不触发 missing_side_back_views
+    expect(radar.gaps).not.toContain("missing_side_back_views");
+  });
+
+  it("检测缺失侧背视角与低特写占比，且多样数据集返回空缺口", () => {
+    const diverse: CoverageAsset[] = [
+      { assetId: "1", author: "a1", tags: ["looking_at_viewer", "close-up", "detailed_background"] },
+      { assetId: "2", author: "a2", tags: ["profile", "upper_body", "forest"] },
+      { assetId: "3", author: "a3", tags: ["from_behind", "full_body", "city"] },
+      { assetId: "4", author: "a4", tags: ["from_above", "cowboy_shot", "sky"] },
+      { assetId: "5", author: "a5", tags: ["looking_at_viewer", "full_body", "simple_background"] },
+      { assetId: "6", author: "a6", tags: ["from_below", "close-up", "outdoors"] },
+      { assetId: "7", author: "a7", tags: ["profile", "upper_body", "bedroom"] },
+      { assetId: "8", author: "a8", tags: ["looking_at_viewer", "full_body", "beach"] },
+    ];
+    const radar = analyzeCoverageRadar(diverse, { kind: "character" });
+    expect(radar.gaps).toEqual([]);
+    expect(radar.authorDiversity.singleArtistDominant).toBe(false);
+  });
+});
+
+describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
+  it("融合 Reverse-CCIP 同脸风险与主体性别/风景分布，生成角色与画风两类补采查询模板", () => {
+    const styleAssets: CoverageAsset[] = [
+      ...Array.from({ length: 9 }, (_, i) => ({
+        assetId: `st${i}`,
+        characters: i < 5 ? ["original_oc_girl"] : [],
+        tags: ["1girl", "solo", "simple_background"],
+      })),
+      { assetId: "st9", tags: ["1boy", "solo", "detailed_background"] },
+    ];
+
+    const report = analyzeDatasetCoverage({
+      kind: "style",
+      assets: styleAssets,
+      brief: createTrainingBrief({
+        targetEntities: [{ kind: "artist", canonicalTag: "ask_(askzy)", displayName: "ask" }],
+      }),
+      sameFaceAudit: {
+        clusters: [{ cluster_id: 0, asset_ids: ["st0", "st1", "st2", "st3"], share: 0.4 }],
+        max_cluster_share: 0.4,
+        concentration_risk: "high",
+      },
+    });
+
+    expect(report.styleDiversity.concentrationRisk).toBe("high");
+    expect(report.styleDiversity.gaps).toEqual(
+      expect.arrayContaining(["subject_monoculture", "missing_scenery", "same_face_contamination"]),
+    );
+
+    const sameFaceQuery = report.backfillQueries.find((q) => q.gap === "same_face_contamination");
+    expect(sameFaceQuery?.query).toBe(
+      "ask_(askzy) (scenery OR 1boy OR multiple_others) -original_oc_girl -chibi -comic",
+    );
+    const sceneryQuery = report.backfillQueries.find((q) => q.gap === "missing_scenery");
+    expect(sceneryQuery?.query).toBe("ask_(askzy) no_humans scenery -comic -4koma");
+    expect(report.backfillQueries.find((q) => q.gap === "simple_background_bias")?.query).toContain(
+      "-simple_background -white_background",
+    );
+  });
+
+  it("Character 模式组合缺口生成强 Booru 补采查询，OC 模式切到 Pixiv 且不伪造 Danbooru 标签", () => {
+    const charAssets: CoverageAsset[] = [
+      ...Array.from({ length: 7 }, (_, i) => ({
+        assetId: `c${i}`,
+        clusterId: 0,
+        author: "same_artist",
+        tags: ["1girl", "looking_at_viewer", "upper_body", "simple_background", "school_uniform"],
+      })),
+      {
+        assetId: "c7",
+        clusterId: 1,
+        author: "same_artist",
+        tags: ["1girl", "looking_at_viewer", "upper_body", "white_background", "kimono"],
+      },
+    ];
+
+    const charReport = analyzeDatasetCoverage({
+      kind: "character",
+      assets: charAssets,
+      brief: createTrainingBrief({
+        targetEntities: [{ kind: "character", canonicalTag: "char_tag", displayName: "Char" }],
+      }),
+    });
+
+    expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.query).toBe(
+      "char_tag solo full_body -simple_background -white_background -chibi -comic",
+    );
+    expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")?.query).toBe(
+      "char_tag solo -same_artist -chibi -comic",
+    );
+    expect(charReport.backfillQueries.find((q) => q.gap === "tail_outfit")?.query).toBe(
+      "char_tag solo kimono -chibi -comic",
+    );
+    expect(charReport.backfillQueries.find((q) => q.gap === "dominant_outfit")?.query).toBe(
+      "char_tag solo -school_uniform -chibi -comic",
+    );
+
+    // OC 模式默认走 pixiv，使用 displayName 而非伪造 Danbooru canonicalTag
+    const ocQueries = buildBackfillQueries({
+      kind: "character",
+      brief: createTrainingBrief({
+        unlistedOc: true,
+        targetEntities: [{ kind: "character", canonicalTag: "fake_danbooru", displayName: "我的OC" }],
+      }),
+      radar: charReport.radar,
+      forms: charReport.forms,
+    });
+    expect(ocQueries.every((q) => q.site === "pixiv")).toBe(true);
+    expect(ocQueries[0]?.query).toContain("我的OC");
+    expect(ocQueries[0]?.query).not.toContain("fake_danbooru");
+  });
+
+  it("Style 多样样本（含多人/风景/单男/其他）和 Concept 模式补采查询分支全覆盖", () => {
+    const mixed = analyzeStyleSubjectDiversity(
+      [
+        { assetId: "1", tags: ["1girl", "1boy"] },
+        { assetId: "2", tags: ["no_humans", "scenery"] },
+        { assetId: "3", tags: ["1boy", "solo"] },
+        { assetId: "4", tags: ["abstract_shape"] },
+        { assetId: "5", tags: ["1girl", "my_char"] },
+        { assetId: "6", tags: ["1girl", "my_char"] },
+      ],
+      {
+        categoryOf: (t) => (t === "my_char" ? "character" : "general"),
+        sameFaceAudit: { clusters: [], max_cluster_share: 0.25 },
+      },
+    );
+    expect(mixed.concentrationRisk).toBe("moderate");
+    expect(mixed.subjects.find((s) => s.key === "multi_subject")?.count).toBe(1);
+    expect(mixed.subjects.find((s) => s.key === "scenery_no_humans")?.count).toBe(1);
+    expect(mixed.subjects.find((s) => s.key === "other")?.count).toBe(1);
+
+    const conceptQueries = buildBackfillQueries({
+      kind: "concept",
+      targetTag: "cyberpunk_visor",
+      radar: {
+        totalAssets: 10,
+        viewpoint: [],
+        framing: [],
+        background: [],
+        authorDiversity: {
+          totalAssets: 10,
+          knownAuthorCount: 0,
+          knownAuthorShare: 0,
+          uniqueAuthors: 0,
+          topAuthors: [],
+          dominantAuthor: null,
+          dominantShare: 0,
+          singleArtistDominant: false,
+          entropy: 0,
+        },
+        gaps: ["simple_background_bias", "low_full_body"],
+      },
+    });
+    expect(conceptQueries.map((q) => q.gap)).toEqual(["simple_background_bias", "low_full_body"]);
+  });
+});
