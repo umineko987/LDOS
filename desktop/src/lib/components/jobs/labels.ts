@@ -60,6 +60,7 @@ const KINDS: Readonly<Record<string, () => string>> = {
   "gallery.export": m.jobs_kind_gallery_export,
   "gallery.scan": m.jobs_kind_gallery_scan,
   "models.install": m.jobs_kind_models_install,
+  "subscription.check": m.jobs_kind_subscription_check,
   "tagger.prepare": m.jobs_kind_tagger_prepare,
   "tagger.tag": m.jobs_kind_tagger_tag,
 };

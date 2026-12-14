@@ -9,6 +9,11 @@ export type Job = components["schemas"]["JobResponse"];
 export interface DomainEvents {
   "job.updated": { readonly job: Job };
   "dataset.updated": { readonly dataset_id: string; readonly reason?: string };
+  "dataset.subscriptions.updated": {
+    readonly dataset_id: string;
+    readonly subscription_id?: string;
+    readonly reason?: string;
+  };
   /** 清洗 / 去重运行（带 run_id、review_id）和导出（带 export_id）都会发。 */
   "dataset.stage.updated": {
     readonly dataset_id: string;
