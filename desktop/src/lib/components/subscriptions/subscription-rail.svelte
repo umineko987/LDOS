@@ -26,6 +26,7 @@
   import { cn } from "#lib/utils.ts";
 
   import {
+    checkMessage,
     siteLabel,
     sourceKindLabel,
     STATUS_DOT_CLASS,
@@ -217,13 +218,13 @@
                         <RefreshCwIcon class="size-3.5" />
                         {m.subs_action_check_one()}
                       </DropdownMenu.Item>
-                      {#if statusKind === "partial"}
+                      {#if sub.has_resume_cursor}
                         <DropdownMenu.Item disabled={busy} onclick={() => onresume(sub)}>
                           <PlayIcon class="size-3.5" />
                           {m.subs_action_resume()}
                         </DropdownMenu.Item>
                       {/if}
-                      <DropdownMenu.Item onclick={() => onedit(sub)}>
+                      <DropdownMenu.Item disabled={busy} onclick={() => onedit(sub)}>
                         <PencilIcon class="size-3.5" />
                         {m.subs_action_edit()}
                       </DropdownMenu.Item>
@@ -236,7 +237,7 @@
                         {m.subs_action_rebaseline()}
                       </DropdownMenu.Item>
                       <DropdownMenu.Separator />
-                      <DropdownMenu.Item class="text-danger focus:text-danger" onclick={() => onremove(sub)}>
+                      <DropdownMenu.Item disabled={busy} class="text-danger focus:text-danger" onclick={() => onremove(sub)}>
                         <Trash2Icon class="size-3.5" />
                         {m.subs_action_remove()}
                       </DropdownMenu.Item>
@@ -245,21 +246,24 @@
                 </div>
 
                 {#if statusKind === "partial"}
+                  {@const detail = checkMessage(sub.last_error_code, sub.last_error_message)}
                   <div class="flex items-center justify-between gap-2 pl-3 pt-0.5">
-                    <span class="truncate text-2xs text-warn" title={sub.last_error_message || undefined}>
-                      {sub.last_error_message || m.subs_status_partial()}
+                    <span class="truncate text-2xs text-warn" title={detail || undefined}>
+                      {detail}
                     </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={busy}
-                      data-testid={`subs-row-resume-${sub.id}`}
-                      onclick={() => onresume(sub)}
-                    >
-                      <PlayIcon class="size-3" aria-hidden="true" />
-                      {m.subs_action_resume()}
-                    </Button>
+                    {#if sub.has_resume_cursor}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={busy}
+                        data-testid={`subs-row-resume-${sub.id}`}
+                        onclick={() => onresume(sub)}
+                      >
+                        <PlayIcon class="size-3" aria-hidden="true" />
+                        {m.subs_action_resume()}
+                      </Button>
+                    {/if}
                   </div>
                 {:else if statusKind === "auth_required"}
                   <div class="flex items-center justify-between gap-2 pl-3 pt-0.5">

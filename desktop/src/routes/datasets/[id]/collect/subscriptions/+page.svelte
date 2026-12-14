@@ -239,8 +239,10 @@
         ...(options.subscriptionIds?.length ? { subscription_ids: options.subscriptionIds } : {}),
         mode: options.mode ?? "incremental",
       });
-      invalidateSubscriptions(client, id);
-      toast.success(m.subs_check_started({ count: res.subscription_ids.length }));
+      await invalidateSubscriptions(client, id);
+      toast.info(options.mode === "resume"
+        ? m.subs_check_resuming()
+        : m.subs_check_started({ count: res.subscription_ids.length }));
     } catch (error) {
       toast.error(apiErrorMessage(error));
     } finally {
@@ -280,7 +282,7 @@
 
   async function confirmRemove() {
     const sub = removingSub;
-    if (!sub || removingBusy) return;
+    if (!sub || removingBusy || isCheckRunning) return;
     removingBusy = true;
     try {
       await deleteSubscription(api, id, sub.id);
@@ -816,7 +818,7 @@
 
 <SubscriptionEditDialog
   bind:subscription={editingSub}
-  saving={savingEdit}
+  saving={savingEdit || isCheckRunning}
   onsave={saveEdit}
 />
 
@@ -847,7 +849,7 @@
       <Button
         type="button"
         variant="destructive"
-        disabled={removingBusy}
+        disabled={removingBusy || isCheckRunning}
         data-testid="subs-remove-confirm"
         onclick={() => void confirmRemove()}
       >

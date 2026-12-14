@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import type { components } from "../src/lib/api/schema";
 import { mockApi } from "./fixtures/api";
 import { FakeDatasets, PIXEL_PNG } from "./fixtures/datasets";
@@ -82,7 +83,10 @@ function makeInboxItem(overrides: Partial<Schemas["SubscriptionInboxItem"]> = {}
   };
 }
 
-test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记录与移除确认", async ({ page }) => {
+async function setupInbox(page: Page, options: {
+  extraSubscriptions?: Schemas["SubscriptionView"][];
+  items?: Schemas["SubscriptionInboxItem"][];
+} = {}) {
   const backend = new FakeDatasets();
   const dsId = backend.add({ name: "订阅测试集", kind: "character", members: 6 });
   await backend.install(page);
@@ -117,7 +121,8 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
         default_top_n: 50,
       },
       last_check_status: "partial",
-      last_error_message: "上游限流，保留断点",
+      last_error_code: "check_limit_reached",
+      last_error_message: "本轮已达检查上限，下一次检查将继续扫描",
       has_resume_cursor: true,
       pending_count: 1,
     }),
@@ -142,9 +147,10 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
       last_check_status: "auth_required",
       pending_count: 0,
     }),
+    ...(options.extraSubscriptions ?? []),
   ];
 
-  let inbox: Schemas["SubscriptionInboxItem"][] = [
+  let inbox: Schemas["SubscriptionInboxItem"][] = options.items ?? [
     makeInboxItem({
       id: "item-1",
       dataset_id: dsId,
@@ -178,7 +184,9 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   ];
 
   let activeJobId: string | null = null;
-  let lastCollectKey: string | null = null;
+  const collectKeys: string[] = [];
+  const decisionCalls: Schemas["SubscriptionInboxDecisionRequest"][] = [];
+  const patchCalls: Schemas["SubscriptionPatchRequest"][] = [];
   const checkCalls: Schemas["SubscriptionCheckRequest"][] = [];
 
   const countsOf = (): Schemas["SubscriptionInboxCounts"] => ({
@@ -209,10 +217,12 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
     const st = params.get("status") ?? "pending";
     const subId = params.get("subscription_id");
     const filtered = inbox.filter((item) => item.status === st && (!subId || item.subscription_id === subId));
+    const offset = Number(params.get("cursor") || 0);
+    const end = offset + Number(params.get("limit") || 60);
     return {
       body: {
-        items: filtered,
-        next_cursor: "",
+        items: filtered.slice(offset, end),
+        next_cursor: end < filtered.length ? String(end) : "",
         total: filtered.length,
         counts: countsOf(),
       },
@@ -233,10 +243,18 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
 
   await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/subscriptions/inbox/decision", (req) => {
     const body = req.postDataJSON() as Schemas["SubscriptionInboxDecisionRequest"];
+    decisionCalls.push(body);
     const nextStatus = body.action === "ignore" ? "ignored" : "pending";
     const changed: string[] = [];
+    const selected = new Set(body.item_ids);
+    const ignoredWorks = new Set(inbox
+      .filter((item) => body.action === "ignore" && selected.has(item.id) && item.status === "pending")
+      .map((item) => item.site + ":" + item.work_id));
     inbox = inbox.map((item) => {
-      if (body.item_ids.includes(item.id)) {
+      const matches = body.action === "ignore"
+        ? item.status === "pending" && ignoredWorks.has(item.site + ":" + item.work_id)
+        : item.status === "ignored" && selected.has(item.id);
+      if (matches) {
         changed.push(item.id);
         return { ...item, status: nextStatus };
       }
@@ -246,7 +264,7 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   });
 
   await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/subscriptions/inbox/collect", (req) => {
-    lastCollectKey = req.headers()["idempotency-key"] ?? null;
+    collectKeys.push(req.headers()["idempotency-key"] ?? "");
     const body = req.postDataJSON() as Schemas["SubscriptionInboxCollectRequest"];
     let queued = 0;
     let reused = 0;
@@ -272,6 +290,7 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
 
   await mockApi(page, "patch", "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}", (req) => {
     const body = req.postDataJSON() as Schemas["SubscriptionPatchRequest"];
+    patchCalls.push(body);
     const subId = new URL(req.url()).pathname.split("/").pop()!;
     let updated!: Schemas["SubscriptionView"];
     subs = subs.map((s) => {
@@ -317,6 +336,11 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
     return { status: 204 };
   });
 
+  return { dsId, checkCalls, collectKeys, decisionCalls, patchCalls };
+}
+
+test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记录与移除确认", async ({ page }) => {
+  const { dsId, checkCalls, collectKeys, patchCalls } = await setupInbox(page);
   // 1. 采集主页展示紧凑订阅条
   await page.goto(`#/datasets/${dsId}/collect`);
   const strip = page.getByTestId("subscription-strip");
@@ -331,12 +355,17 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
 
   // 左侧栏应展示 partial 续查按钮与 auth_required 去授权链接
   await expect(page.getByTestId("subs-row-resume-sub-pix-1")).toBeVisible();
+  await expect(page.locator('[data-subscription-row="sub-pix-1"]')).toContainText("已达上限，下次检查将继续");
   await expect(page.getByTestId("subs-row-auth-sub-x-1")).toHaveAttribute("href", "#/settings/network");
 
   // 续查触发 resume 模式
   await page.getByTestId("subs-row-resume-sub-pix-1").click();
-  expect(checkCalls.at(-1)).toEqual({ subscription_ids: ["sub-pix-1"], mode: "resume" });
+  await expect.poll(() => checkCalls.at(-1)).toEqual({ subscription_ids: ["sub-pix-1"], mode: "resume" });
   await expect(page.getByTestId("subs-cancel-check")).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已开始从断点续查" })).toBeVisible();
+  await page.getByTestId("subs-row-menu-sub-pix-1").click();
+  await expect(page.getByRole("menuitem", { name: "编辑订阅" })).toBeDisabled();
+  await page.keyboard.press("Escape");
   await page.getByTestId("subs-cancel-check").click();
   await expect(page.getByTestId("subs-check-all")).toBeVisible();
 
@@ -352,12 +381,13 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   await page.locator('[data-inbox-card="item-2"] button').first().click();
   await expect(page.getByTestId("subs-selection-summary")).toContainText("2");
   await page.getByTestId("subs-collect-btn").click();
-  expect(lastCollectKey).toBeTruthy();
+  await expect.poll(() => collectKeys[0]).toBeTruthy();
 
   // 剩余 item-3：执行忽略，再按 Z 撤销
   await page.locator('[data-inbox-card="item-3"] button').first().click();
   await page.getByTestId("subs-ignore-btn").click();
   await expect(page.getByTestId("subs-inbox-empty")).toBeVisible();
+  await expect(page.getByTestId("subs-undo-btn")).toBeEnabled();
   await page.keyboard.press("z");
   await expect(page.locator('[data-inbox-card="item-3"]')).toBeVisible();
 
@@ -366,8 +396,10 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   await page.getByRole("menuitem", { name: "编辑订阅" }).click();
   await expect(page.getByTestId("subs-edit-dialog")).toBeVisible();
   await page.getByTestId("subs-edit-label-input").fill("frieren_renamed");
+  await page.getByTestId("subs-edit-limit-input").fill("1");
   await page.getByTestId("subs-edit-save").click();
   await expect(page.locator('[data-subscription-row="sub-dan-1"]')).toContainText("frieren_renamed");
+  expect(patchCalls.at(-1)).toEqual({ label: "frieren_renamed", enabled: true, check_limit: 1 });
 
   // 查看检查记录
   await page.getByTestId("subs-row-menu-sub-dan-1").click();
@@ -388,7 +420,7 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   await expect(page).toHaveURL(`#/datasets/${dsId}/collect`);
 });
 
-test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动静默建基线", async ({ page }) => {
+async function setupOnline(page: Page, createdState: Partial<Schemas["SubscriptionView"]> = {}) {
   const backend = new FakeDatasets();
   const dsId = backend.add({ name: "在线订阅联动", kind: "character" });
   await backend.install(page);
@@ -435,6 +467,7 @@ test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动�
         label: src.label || src.source.label,
         source: src.source,
         pending_count: 0,
+        ...createdState,
       }),
     );
     subscribedItems = [...subscribedItems, ...created];
@@ -531,6 +564,12 @@ test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动�
   await page.locator('[data-collect-site="exhentai"]').click();
   await page.getByTestId("collect-resolve-btn").click();
 
+  await expect(page.locator('[data-collect-card="8801"]')).toBeVisible();
+  return { dsId, createdPayloads };
+}
+
+test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动静默建基线", async ({ page }) => {
+  const { dsId, createdPayloads } = await setupOnline(page);
   // 可订阅源有订阅按钮；single_work 隐藏订阅按钮
   await expect(page.getByTestId("collect-source-subscribe-danbooru:search:frieren")).toBeVisible();
   await expect(page.getByTestId("collect-source-subscribe-danbooru:single:999")).toHaveCount(0);
@@ -549,4 +588,70 @@ test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动�
   expect(createdPayloads).toHaveLength(2);
   expect(createdPayloads[1]!.sources[0]!.init_baseline).toBe("from_head");
   expect(createdPayloads[1]!.sources[0]!.seed_head_ids).toEqual(["8801", "8800"]);
+});
+
+for (const { label, order, linked } of [
+  { label: "高分", order: "score", linked: false },
+  { label: "高收藏", order: "favcount", linked: true },
+]) {
+  test(`${label}预览${linked ? "联动下单" : "单源订阅"}重新获取基线，201 初始化失败不报成功`, async ({ page }) => {
+    const { dsId, createdPayloads } = await setupOnline(page, {
+      baseline_state: "uninitialized",
+      last_check_status: linked ? "never" : "error",
+      last_error_message: linked ? "" : "读取最新作品失败",
+    });
+    const browse = page.waitForResponse((res) => res.url().endsWith("/collect/browse") &&
+      res.request().postDataJSON().source.query === `frieren order:${order}`);
+    await page.getByRole("button", { name: label, exact: true }).click();
+    await browse;
+    await expect(page.locator('[data-collect-card="8801"]')).toBeVisible();
+    if (linked) {
+      await page.getByTestId("collect-subscribe-on-submit").click();
+      await page.getByTestId("collect-submit-btn").click();
+      await expect(page).toHaveURL(`#/datasets/${dsId}/collect`);
+    } else {
+      await page.getByTestId("collect-source-subscribe-danbooru:search:frieren").click();
+    }
+    const warning = page.locator('[data-sonner-toast][data-type="warning"]');
+    await expect(warning).toContainText("尚未完成基线初始化");
+    if (!linked) await expect(warning).toContainText("读取最新作品失败");
+    await expect(page.locator("[data-sonner-toast]", { hasText: /静默建立基线|已同步订阅/ })).toHaveCount(0);
+    expect(createdPayloads).toHaveLength(1);
+    const source = createdPayloads[0]!.sources[0]!;
+    expect(source.source.query).toBe(`frieren order:${order}`);
+    expect(source.init_baseline).toBe("fetch_now");
+    expect(source).not.toHaveProperty("seed_head_ids");
+  });
+}
+
+test("编辑图池、收藏分组或收藏地址时只提交新来源身份", async ({ page }) => {
+  const addresses = [
+    { kind: "pool", path: "pools/123" },
+    { kind: "favorite_group", path: "favorite_groups/123" },
+    { kind: "favorites", path: "users/123/favorites" },
+  ];
+  const { dsId, patchCalls } = await setupInbox(page, {
+    extraSubscriptions: addresses.map(({ kind, path }) => makeSubscription({
+      id: kind, kind,
+      source: {
+        id: `danbooru:${kind}:123`, site: "danbooru", kind, label: kind, unit_kind: "post", default_mode: "all",
+        reference: "123", url: `https://danbooru.donmai.us/${path}`,
+      },
+    })),
+  });
+  await page.goto(`#/datasets/${dsId}/collect/subscriptions`);
+  for (const { kind, path } of addresses) {
+    await page.getByTestId(`subs-row-menu-${kind}`).click();
+    await page.getByRole("menuitem", { name: "编辑订阅" }).click();
+    const url = `https://danbooru.donmai.us/${path.replace("123", "456")}`;
+    await page.getByTestId("subs-edit-url-input").fill(url);
+    await expect(page.getByTestId("subs-edit-rebaseline-warn")).toBeVisible();
+    await page.getByTestId("subs-edit-save").click();
+    await expect(page.getByTestId("subs-edit-dialog")).toBeHidden();
+    const source = patchCalls.at(-1)?.source;
+    expect(source).toMatchObject({ kind, url });
+    expect(source).not.toHaveProperty("reference");
+    expect(source).not.toHaveProperty("query");
+    expect(source?.id).not.toContain("123");
+  }
 });

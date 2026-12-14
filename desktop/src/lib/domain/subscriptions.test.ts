@@ -113,6 +113,16 @@ describe("buildSubscriptionSeeds", () => {
     expect(seeds.seed_head_ids?.[0]).toBe("1000");
   });
 
+  it.each(["order:score", "order:favcount", "ORDER:rank", "order:id_asc"])(
+    "显式排序 %s 不改变订阅身份，也不能用作按最新作品检查的基线",
+    (order) => {
+      const source = { site: "danbooru", kind: "search", query: "frieren rating:g" };
+      const ranked = { ...source, query: "frieren  " + order + "\trating:g" };
+      expect(normalizeSourceSignature(ranked)).toBe(normalizeSourceSignature(source));
+      expect(buildSubscriptionSeeds(ranked, [{ id: "100" }])).toEqual({ init_baseline: "fetch_now" });
+    },
+  );
+
   it("未加载列表或图池未全量加载时走 fetch_now", () => {
     expect(buildSubscriptionSeeds({ site: "pixiv", kind: "timeline", url: "https://www.pixiv.net/users/1" }, [])).toEqual({
       init_baseline: "fetch_now",

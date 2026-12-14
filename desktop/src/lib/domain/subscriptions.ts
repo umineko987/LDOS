@@ -60,7 +60,7 @@ export interface SubscriptionSeedSpec {
 }
 
 const CLOSED_DANBOORU_ID_RE = /^id:(?:\d+(?:,\d+)*|\d+\.\.\d+)$/i;
-const DANBOORU_NON_CHRONO_ORDERS = new Set(["order:score", "order:favcount"]);
+const DANBOORU_ORDER = /^order:/i;
 
 /** 判断 Danbooru 查询是否限定为固定帖子 ID 清单/封闭区间（不会产生新更新）。 */
 export function isClosedDanbooruIdQuery(query: string): boolean {
@@ -105,7 +105,7 @@ function normalizeDanbooruSearch(raw: string): string {
     .trim()
     .split(/\s+/)
     .map((t) => t.toLowerCase())
-    .filter((t) => t.length > 0 && !DANBOORU_NON_CHRONO_ORDERS.has(t));
+    .filter((t) => t.length > 0 && !DANBOORU_ORDER.test(t));
   return [...new Set(tokens)].sort().join(" ");
 }
 
@@ -219,7 +219,8 @@ export function buildEhSearchSource(query: string, useExhentai = true) {
 
 /**
  * 依据在线工作台已加载的预览页推导建基线参数：
- * - 列表/时间线类源若有已加载作品，直接用顶部 20 条 ID 走 `from_head`，零额外网络请求；
+ * - Danbooru 检查会剥离全部 order: 条件，显式排序的预览不能作为时间线头部；
+ * - 时间线可以复用顶部 20 条 ID；
  * - 图池/收藏分组除非已完整加载全量成员，否则交给后端 `fetch_now` 取完整成员表与 `updated_at`。
  */
 export function buildSubscriptionSeeds(
@@ -227,6 +228,12 @@ export function buildSubscriptionSeeds(
   loadedItems: readonly { readonly id: string }[] = [],
   maxHeads = 20,
 ): SubscriptionSeedSpec {
+  if (source.site === "danbooru" && source.kind === "search") {
+    const query = source.query?.trim();
+    if (!query || query.split(/\s+/).some((term) => DANBOORU_ORDER.test(term))) {
+      return { init_baseline: "fetch_now" };
+    }
+  }
   const ids = loadedItems
     .map((item) => item.id.trim())
     .filter(Boolean);

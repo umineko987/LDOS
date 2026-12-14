@@ -14,7 +14,7 @@
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
-  import { runStatusLabel, runStatusTone, runTriggerLabel, STATUS_TEXT_CLASS } from "./labels.ts";
+  import { checkMessage, runStatusLabel, runStatusTone, runTriggerLabel, STATUS_TEXT_CLASS } from "./labels.ts";
 
   let {
     datasetId,
@@ -88,8 +88,8 @@
                 <span>{m.subs_runs_already_known({ count: run.already_known_count })}</span>
               </div>
               {#if run.error_code || run.error_message}
-                <p class="rounded bg-bg0/70 px-2 py-1 text-2xs text-danger">
-                  {run.error_message || run.error_code}
+                <p class={cn("rounded bg-bg0/70 px-2 py-1 text-2xs", STATUS_TEXT_CLASS[tone])}>
+                  {checkMessage(run.error_code, run.error_message)}
                 </p>
               {/if}
             </li>

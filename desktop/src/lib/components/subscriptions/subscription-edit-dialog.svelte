@@ -55,9 +55,11 @@
     return false;
   });
 
+  const validSource = $derived(hasQueryField ? Boolean(queryValue.trim()) : !hasUrlField || Boolean(urlValue.trim()));
+
   const parsedLimit = $derived.by(() => {
     const n = Number.parseInt(checkLimit, 10);
-    return Number.isFinite(n) ? Math.max(10, Math.min(2000, n)) : 200;
+    return Number.isFinite(n) ? Math.max(1, Math.min(2000, n)) : 200;
   });
 
   useOverlay(() => open, { id: "subs-edit-dialog" });
@@ -77,7 +79,7 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!subscription || saving) return;
+    if (!subscription || saving || !validSource) return;
     const trimmedLabel = label.trim() || subscription.label;
     const trimmedQuery = queryValue.trim();
     const trimmedUrl = urlValue.trim();
@@ -88,19 +90,17 @@
       ...(sourceModified
         ? {
             source: {
-              ...subscription.source,
-              ...(hasQueryField
-                ? subscription.kind === "eh_search"
-                  ? {
-                      query: trimmedQuery,
-                      url: `${ehOriginOf(subscription.source.url)}/?f_search=${encodeURIComponent(trimmedQuery)}`,
-                    }
-                  : {
-                      query: trimmedQuery,
-                      url: "",
-                    }
+              // 不沿用旧来源的 ID、reference 或缓存字段，规范身份由后端从本次输入重建。
+              id: "",
+              site: subscription.site,
+              kind: subscription.kind,
+              label: trimmedLabel,
+              unit_kind: subscription.source.unit_kind,
+              default_mode: subscription.source.default_mode,
+              ...(hasQueryField ? { query: trimmedQuery } : { url: trimmedUrl }),
+              ...(subscription.kind === "eh_search"
+                ? { url: `${ehOriginOf(subscription.source.url)}/?f_search=${encodeURIComponent(trimmedQuery)}` }
                 : {}),
-              ...(hasUrlField ? { url: trimmedUrl } : {}),
             },
           }
         : {}),
@@ -172,7 +172,7 @@
         <Input
           id="{uid}-limit"
           type="number"
-          min={10}
+          min={1}
           max={2000}
           bind:value={checkLimit}
           class="w-32 tabular-nums"
@@ -198,7 +198,7 @@
             <Button type="button" variant="ghost" {...props}>{m.common_cancel()}</Button>
           {/snippet}
         </Dialog.Close>
-        <Button type="submit" variant="primary" disabled={saving || !label.trim()} data-testid="subs-edit-save">
+        <Button type="submit" variant="primary" disabled={saving || !label.trim() || !validSource} data-testid="subs-edit-save">
           {m.subs_edit_save()}
         </Button>
       </Dialog.Footer>

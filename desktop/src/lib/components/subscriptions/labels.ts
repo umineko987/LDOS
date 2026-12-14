@@ -82,6 +82,10 @@ export const STATUS_TEXT_CLASS: Readonly<Record<SubscriptionStatusTone, string>>
   muted: "text-fg3",
 };
 
+export function checkMessage(code: string, message: string): string {
+  return code === "check_limit_reached" ? m.subs_check_limit_reached() : message || code;
+}
+
 export function runStatusLabel(status: string): string {
   switch (status) {
     case "ok":

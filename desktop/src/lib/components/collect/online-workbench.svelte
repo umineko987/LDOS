@@ -736,16 +736,31 @@
     };
   }
 
+  async function subscribeSources(sources: SubscriptionCreateItem[]) {
+    const { created, skipped_keys } = await createSubscriptions(api, datasetId, { sources, skip_existing: true });
+    invalidateSubscriptions(client, datasetId);
+    const pending = created.filter((sub) =>
+      sub.baseline_state !== "ready" || sub.last_check_status !== "ok" || sub.has_resume_cursor,
+    );
+    if (pending.length > 0) {
+      const first = pending[0]!;
+      toast.warning(m.collect_v2_sub_not_ready({ count: pending.length, label: first.label }), {
+        description: first.last_error_message || undefined,
+      });
+    } else if (created.length > 0) {
+      toast.success(sources.length === 1
+        ? m.collect_v2_sub_added({ label: created[0]!.label })
+        : m.collect_v2_sub_on_submit_done({ count: created.length }));
+    } else if (skipped_keys.length > 0) {
+      toast.info(m.collect_v2_sub_already());
+    }
+  }
+
   async function subscribeOne(source: CollectSourceSpec) {
     if (subscribingSourceId) return;
     subscribingSourceId = source.id;
     try {
-      await createSubscriptions(api, datasetId, {
-        sources: [buildCreateItem(source)],
-        skip_existing: true,
-      });
-      invalidateSubscriptions(client, datasetId);
-      toast.success(m.collect_v2_sub_added({ label: source.label }));
+      await subscribeSources([buildCreateItem(source)]);
     } catch (error) {
       if (!isAbortError(error)) toast.error(apiErrorMessage(error));
     } finally {
@@ -770,14 +785,7 @@
 
       if (toSubscribe.length > 0) {
         try {
-          const subRes = await createSubscriptions(api, datasetId, {
-            sources: toSubscribe,
-            skip_existing: true,
-          });
-          invalidateSubscriptions(client, datasetId);
-          if (subRes.created.length > 0) {
-            toast.success(m.collect_v2_sub_on_submit_done({ count: subRes.created.length }));
-          }
+          await subscribeSources(toSubscribe);
         } catch (subErr) {
           if (!isAbortError(subErr)) {
             toast.error(m.collect_v2_sub_on_submit_partial({ reason: apiErrorMessage(subErr) }));

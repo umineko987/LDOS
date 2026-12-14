@@ -220,10 +220,11 @@ export function decideInboxItems(
   );
 }
 
-export function invalidateSubscriptions(client: QueryClient, datasetId: string, includeDatasetDetail = false): void {
-  void client.invalidateQueries({ queryKey: subscriptionKeys.all(datasetId) });
+export function invalidateSubscriptions(client: QueryClient, datasetId: string, includeDatasetDetail = false): Promise<void> {
+  const refresh = client.invalidateQueries({ queryKey: subscriptionKeys.all(datasetId) });
   if (includeDatasetDetail) {
     void client.invalidateQueries({ queryKey: datasetKeys.detail(datasetId) });
     void client.invalidateQueries({ queryKey: datasetKeys.crawls(datasetId) });
   }
+  return refresh;
 }
