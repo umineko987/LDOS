@@ -287,6 +287,16 @@ export class FakeDatasets {
     await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/crawls", (request) =>
       this.datasets.has(idOf(request)) ? { body: { items: [] } } : missing(),
     );
+    await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/subscriptions", (request) =>
+      this.datasets.has(idOf(request))
+        ? {
+            body: {
+              items: [],
+              summary: { total: 0, enabled: 0, pending_items: 0, queued_items: 0, active_job_id: null },
+            },
+          }
+        : missing(),
+    );
     await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/stage-runs", (request) =>
       this.datasets.has(idOf(request)) ? { body: { items: [] } } : missing(),
     );
