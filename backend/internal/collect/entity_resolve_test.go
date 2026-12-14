@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ldos/backend/internal/config"
@@ -183,7 +184,7 @@ func TestResolveArtistEnrichesKnowledgeAndWarnsWhenBanned(t *testing.T) {
 func TestResolveConceptAndAutoTagFallback(t *testing.T) {
 	ks := seedKnowledgeService(t)
 	var artistLookups int
-	var siteSearches []string
+	var searched atomic.Bool
 	svc := New(Dependencies{
 		RequireDataset: func(context.Context, string) error { return nil },
 		Knowledge:      ks,
@@ -192,8 +193,8 @@ func TestResolveConceptAndAutoTagFallback(t *testing.T) {
 			artistLookups++
 			return nil, nil
 		},
-		SearchSite: func(_ context.Context, site, keyword string, _ int) (map[string]any, error) {
-			siteSearches = append(siteSearches, site+":"+keyword)
+		SearchSite: func(context.Context, string, string, int) (map[string]any, error) {
+			searched.Store(true)
 			return map[string]any{"candidates": []map[string]any{}}, nil
 		},
 	})
@@ -256,7 +257,7 @@ func TestResolveConceptAndAutoTagFallback(t *testing.T) {
 	if !hasDan || !hasPixiv {
 		t.Fatalf("expected Danbooru + Pixiv tag fallback sources for sailor_collar, got %+v", resFallback.Sources)
 	}
-	if len(siteSearches) == 0 {
+	if !searched.Load() {
 		t.Fatal("expected independent EH/Pawchive searches alongside tag fallback")
 	}
 }
