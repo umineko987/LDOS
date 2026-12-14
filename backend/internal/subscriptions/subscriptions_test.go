@@ -79,6 +79,23 @@ func (e *testEnv) newService(deps Dependencies) *Service {
 	return svc
 }
 
+// Fixtures may span several subscriptions. Production checks use the snapshot
+// taken at the start of the run.
+func (s *Service) insertDiscoveredItems(ctx context.Context, items []discoveredItem) (int, error) {
+	inserted := 0
+	for _, item := range items {
+		sub, err := s.getSubscription(ctx, item.DatasetID, item.SubscriptionID)
+		if err != nil {
+			return inserted, err
+		}
+		n, err := s.insertCheckedItems(ctx, *sub, []discoveredItem{item})
+		if err != nil {
+			return inserted, err
+		}
+		inserted += n
+	}
+	return inserted, nil
+}
 func waitForJobDone(t *testing.T, svc *Service, datasetID string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -194,7 +211,7 @@ func TestDanbooruSearchTwoBoundaryPartialAndResume(t *testing.T) {
 	// Create with silent from_head baseline at watermark 100 (0 network calls).
 	created, err := svc.Create(context.Background(), env.datasetID, CreateSubscriptionsRequest{
 		Sources: []CreateSubscriptionSource{{
-			Source:      collect.SourceSpec{Site: "danbooru", Kind: "search", Query: "artist_a order:score"},
+			Source:      collect.SourceSpec{Site: "danbooru", Kind: "search", Query: "artist_a order:id_desc"},
 			SeedHeadIDs: []string{"100", "99"},
 		}},
 	})
@@ -1070,8 +1087,9 @@ func TestPixivSearchGraceWindowAndPawchivePartialResumeAndStartupRecovery(t *tes
 					_ = yield(nativesites.Item{ID: "fanbox:u2:new-2", URL: "https://pawchive.pw/fanbox/user/u2/post/new-2", Title: "New2", MediaCount: 1})
 					return errors.New("connection reset mid-stream")
 				}
-				// Resumed with o=2: yields new-3 and 5 old anchors.
+				// Re-read the last persisted work before continuing at the next offset.
 				for _, it := range []nativesites.Item{
+					{ID: "fanbox:u2:new-2", URL: "https://pawchive.pw/fanbox/user/u2/post/new-2", Title: "New2", MediaCount: 1},
 					{ID: "fanbox:u2:new-3", URL: "https://pawchive.pw/fanbox/user/u2/post/new-3", Title: "New3", MediaCount: 1},
 					{ID: "fanbox:u2:old-1", URL: "https://pawchive.pw/fanbox/user/u2/post/old-1"},
 					{ID: "fanbox:u2:old-2", URL: "https://pawchive.pw/fanbox/user/u2/post/old-2"},
@@ -1121,14 +1139,14 @@ func TestPixivSearchGraceWindowAndPawchivePartialResumeAndStartupRecovery(t *tes
 		t.Fatalf("expected pawchive partial with offset 2, got status=%q cursor=%+v", pawSub1.LastCheckStatus, pawSub1.resumeCursor)
 	}
 
-	// Run 2: Pawchive resume uses ?o=2 and closes anchors cleanly!
+	// Run 2 verifies new-2 at offset 1 and consumes the remaining works once.
 	if _, err := svc.StartCheck(context.Background(), env.datasetID, StartCheckRequest{SubscriptionIDs: []string{pawID}, Mode: "resume"}); err != nil {
 		t.Fatalf("start check 2: %v", err)
 	}
 	waitForJobDone(t, svc, env.datasetID)
 
-	if len(pawSeenOffsets) < 2 || !strings.Contains(pawSeenOffsets[1], "o=2") {
-		t.Fatalf("expected resumed pawchive URL to contain o=2, got %v", pawSeenOffsets)
+	if len(pawSeenOffsets) != 2 || !strings.Contains(pawSeenOffsets[1], "o=1") {
+		t.Fatalf("expected Pawchive to verify the previous item at offset 1, got %v", pawSeenOffsets)
 	}
 	pawSub2, _ := svc.getSubscription(context.Background(), env.datasetID, pawID)
 	if pawSub2.LastCheckStatus != "ok" || pawSub2.HasResumeCursor {
@@ -1341,6 +1359,3 @@ func TestDanbooruResumeAfterLoweringCheckLimit(t *testing.T) {
 		t.Fatalf("expected clean resume close after lowering check_limit, got status=%q wm=%q cursor=%v", sub.LastCheckStatus, sub.watermarkID, sub.HasResumeCursor)
 	}
 }
-
-
-

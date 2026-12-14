@@ -2,7 +2,6 @@ package collect
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"ldos/backend/internal/datasets"
@@ -61,31 +60,55 @@ func nativeWorkID(site string, item BrowseItem) string {
 	return parts[1]
 }
 func markNativeMembership(site string, items []BrowseItem, assets map[gallerycatalog.NativeImageKey]string) {
-	byWork := map[string][]int{}
-	for k := range assets {
-		if k.Site == site {
-			byWork[k.WorkID] = append(byWork[k.WorkID], k.Page)
-		}
-	}
+	byWork := NativeAssetsByWork(site, assets)
 	for i := range items {
 		p := &items[i]
 		if p.nativePages == nil && p.nativePageCount == 0 {
 			continue
 		}
 		id := nativeWorkID(site, *p)
-		wanted := p.nativePageCount
-		if p.nativePages != nil {
-			wanted = len(p.nativePages)
-		}
-		for _, n := range byWork[id] {
-			if (p.nativePages == nil && n > 0 && n <= wanted) || (p.nativePages != nil && slices.Contains(p.nativePages, n)) {
-				p.ExistingImageCount++
-			}
-		}
-		if wanted > 0 && wanted == p.ExistingImageCount {
+		var complete bool
+		p.ExistingImageCount, complete = NativeImageCoverage(p.nativePageCount, p.nativePages, byWork[id])
+		if complete {
 			p.LocalState = "in_dataset"
 		} else if site != "danbooru" && p.LocalState == "in_dataset" {
 			p.LocalState = "none"
 		}
 	}
+}
+
+// NativeAssetsByWork groups verified dataset files by work and original page.
+func NativeAssetsByWork(site string, assets map[gallerycatalog.NativeImageKey]string) map[string]map[int]string {
+	byWork := make(map[string]map[int]string)
+	for k, asset := range assets {
+		if k.Site != site {
+			continue
+		}
+		if byWork[k.WorkID] == nil {
+			byWork[k.WorkID] = make(map[int]string)
+		}
+		byWork[k.WorkID][k.Page] = asset
+	}
+	return byWork
+}
+
+// NativeImageCoverage counts only required pages. A nil list denotes pages
+// 1..count, while an explicit empty list means no collectible images.
+func NativeImageCoverage(count int, pages []int, present map[int]string) (int, bool) {
+	found := 0
+	if pages == nil {
+		for page := range present {
+			if page > 0 && page <= count {
+				found++
+			}
+		}
+	} else {
+		count = len(pages)
+		for _, page := range pages {
+			if _, ok := present[page]; ok {
+				found++
+			}
+		}
+	}
+	return found, count > 0 && found == count
 }

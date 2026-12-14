@@ -71,7 +71,7 @@ type Subscription struct {
 	Source           collect.SourceSpec `json:"source"`
 	EntityTag        string             `json:"entity_tag"`
 	Enabled          bool               `json:"enabled"`
-	BaselineState    string             `json:"baseline_state"` // uninitialized | ready | needs_rebaseline
+	BaselineState    string             `json:"baseline_state"`    // uninitialized | ready | needs_rebaseline
 	LastCheckStatus  string             `json:"last_check_status"` // never | ok | partial | auth_required | rate_limited | error
 	LastCheckedAt    *float64           `json:"last_checked_at"`
 	LastSuccessAt    *float64           `json:"last_success_at"`
@@ -87,6 +87,7 @@ type Subscription struct {
 	UpdatedAt        float64            `json:"updated_at"`
 
 	// Internal state loaded from DB, never exposed directly in SubscriptionView.
+	checkRevision       int64
 	watermarkID         string
 	collectionUpdatedAt string
 	headAnchors         []string
@@ -102,6 +103,10 @@ type ResumeCursor struct {
 	RunHeads     []string `json:"run_heads,omitempty"`
 	NextCursor   string   `json:"next_cursor,omitempty"`
 	Offset       int      `json:"offset,omitempty"`
+	PageSize     int      `json:"page_size,omitempty"`
+	LastID       string   `json:"last_id,omitempty"`
+	OldStreak    int      `json:"old_streak,omitempty"`
+	SkippedIDs   []string `json:"skipped_ids,omitempty"`
 	ScannedCount int      `json:"scanned_count,omitempty"`
 	CreatedAt    float64  `json:"created_at"`
 }
@@ -123,14 +128,14 @@ type ListSubscriptionsResponse struct {
 
 // CreateSubscriptionSource defines one source to subscribe in POST /subscriptions.
 type CreateSubscriptionSource struct {
-	Source         collect.SourceSpec `json:"source"`
-	Label          string             `json:"label,omitempty"`
-	EntityTag      string             `json:"entity_tag,omitempty"`
-	CheckLimit     int                `json:"check_limit,omitempty"`
-	InitBaseline   string             `json:"init_baseline,omitempty"` // from_head | fetch_now | defer
-	SeedHeadIDs    []string           `json:"seed_head_ids,omitempty"`
-	SeedUpdatedAt  string             `json:"seed_updated_at,omitempty"`
-	SeedMemberIDs  []string           `json:"seed_member_ids,omitempty"`
+	Source        collect.SourceSpec `json:"source"`
+	Label         string             `json:"label,omitempty"`
+	EntityTag     string             `json:"entity_tag,omitempty"`
+	CheckLimit    int                `json:"check_limit,omitempty"`
+	InitBaseline  string             `json:"init_baseline,omitempty"` // from_head | fetch_now | defer
+	SeedHeadIDs   []string           `json:"seed_head_ids,omitempty"`
+	SeedUpdatedAt string             `json:"seed_updated_at,omitempty"`
+	SeedMemberIDs []string           `json:"seed_member_ids,omitempty"`
 }
 
 // CreateSubscriptionsRequest is the body for POST /datasets/{dataset_id}/subscriptions.
@@ -213,6 +218,7 @@ type InboxItem struct {
 	// Raw sanitized preview fields stored in SQLite (signed dynamically on GET /inbox).
 	rawPreviewURL string
 	previewCrop   *[4]int
+	imagePages    []int // Original collectible page numbers. nil denotes a contiguous work.
 }
 
 // InboxQuery controls pagination and filtering for GET /subscriptions/inbox.
@@ -394,6 +400,12 @@ func NormalizeSource(raw collect.SourceSpec, labelOverride string) (NormalizedSo
 			if err != nil {
 				return NormalizedSource{}, err
 			}
+			if spec.Reference != "" && spec.URL != "" {
+				urlID, err := parseDanbooruCollectionID(kind, "", spec.URL)
+				if err != nil || urlID != id {
+					return NormalizedSource{}, problem(422, "validation_error", "Danbooru 集合链接与来源 ID 不一致")
+				}
+			}
 			key = "danbooru:" + kind + ":" + id
 			spec.ID = key
 			spec.Reference = id
@@ -418,6 +430,12 @@ func NormalizeSource(raw collect.SourceSpec, labelOverride string) (NormalizedSo
 			ref, targetURL, favKey, favLabel, err := normalizeDanbooruFavorites(spec.Reference, spec.URL)
 			if err != nil {
 				return NormalizedSource{}, err
+			}
+			if spec.Reference != "" && spec.URL != "" {
+				_, _, urlKey, _, err := normalizeDanbooruFavorites("", spec.URL)
+				if err != nil || urlKey != favKey {
+					return NormalizedSource{}, problem(422, "validation_error", "Danbooru 收藏链接与来源身份不一致")
+				}
 			}
 			key = favKey
 			spec.ID = key

@@ -41,6 +41,7 @@ type discoveredItem struct {
 	Rating            string
 	Score             int
 	MediaCount        int
+	ImagePages        []int
 	Downloadable      bool
 	UnavailableReason string
 	SourceURL         string
@@ -226,6 +227,7 @@ func projectSubscription(row map[string]any) Subscription {
 		IgnoredCount:        rowInt(row, "ignored_count"),
 		CreatedAt:           rowFloat(row, "created_at"),
 		UpdatedAt:           rowFloat(row, "updated_at"),
+		checkRevision:       rowInt64(row, "check_revision"),
 		watermarkID:         rowStr(row, "watermark_id"),
 		collectionUpdatedAt: rowStr(row, "collection_updated_at"),
 		headAnchors:         anchors,
@@ -249,6 +251,13 @@ func projectInboxItem(row map[string]any) InboxItem {
 			crop = &c
 		}
 	}
+	var imagePages []int
+	if raw := rowStr(row, "image_pages_json"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &imagePages); err != nil {
+			// Invalid page metadata must never count as evidence of a complete work.
+			imagePages = []int{}
+		}
+	}
 	site := rowStr(row, "site")
 	return InboxItem{
 		ID:                rowStr(row, "id"),
@@ -268,6 +277,7 @@ func projectInboxItem(row map[string]any) InboxItem {
 		Rating:            rowStr(row, "rating"),
 		Score:             rowInt(row, "score"),
 		MediaCount:        rowInt(row, "media_count"),
+		imagePages:        imagePages,
 		Downloadable:      rowInt64(row, "downloadable") != 0,
 		UnavailableReason: rowStr(row, "unavailable_reason"),
 		SourceURL:         rowStr(row, "source_url"),
@@ -427,6 +437,10 @@ func (s *Service) updateSubscriptionRow(ctx context.Context, datasetID, subID st
 			args = append(args, renormalized.CanonicalKey, renormalized.Site, renormalized.Kind, label, renormalized.Spec.Badge, encodeJSONText(renormalized.Spec))
 			if sourceChanged {
 				sets = append(sets,
+					"check_revision=check_revision+1",
+					"last_check_status='never'",
+					"last_checked_at=NULL",
+					"last_success_at=NULL",
 					"baseline_state='needs_rebaseline'",
 					"watermark_id=''",
 					"collection_updated_at=''",
@@ -476,8 +490,8 @@ func (s *Service) deleteSubscriptionRow(ctx context.Context, datasetID, subID st
 	return nil
 }
 
-func (s *Service) loadKnownWorkIDs(ctx context.Context, subID string) (map[string]bool, error) {
-	rows, err := s.deps.Store.QueryRows(ctx, `SELECT work_id FROM dataset_subscription_items WHERE subscription_id=?`, subID)
+func (s *Service) loadKnownWorkIDs(ctx context.Context, subID, site string) (map[string]bool, error) {
+	rows, err := s.deps.Store.QueryRows(ctx, `SELECT work_id FROM dataset_subscription_items WHERE subscription_id=? AND site=?`, subID, site)
 	if err != nil {
 		return nil, err
 	}
@@ -490,12 +504,29 @@ func (s *Service) loadKnownWorkIDs(ctx context.Context, subID string) (map[strin
 	return out, nil
 }
 
-func (s *Service) insertDiscoveredItems(ctx context.Context, items []discoveredItem) (int, error) {
+// Write checks against their original revision while holding the SQLite writer.
+// Source edits (including A → B → A) and completed checks invalidate the snapshot.
+// Metadata edits do not interrupt a scan.
+func (s *Service) writeCheck(ctx context.Context, sub Subscription, write func(*sql.Tx) error) error {
+	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		var revision int64
+		err := tx.QueryRowContext(ctx, `SELECT check_revision FROM dataset_subscriptions WHERE id=? AND dataset_id=?`, sub.ID, sub.DatasetID).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && revision != sub.checkRevision) {
+			return context.Canceled
+		}
+		if err != nil {
+			return err
+		}
+		return write(tx)
+	})
+}
+
+func (s *Service) insertCheckedItems(ctx context.Context, sub Subscription, items []discoveredItem) (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
 	inserted := 0
-	err := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+	err := s.writeCheck(ctx, sub, func(tx *sql.Tx) error {
 		for _, item := range items {
 			preview := ""
 			if clean, ok := collect.AllowedMediaURL(item.Site, item.PreviewURL); ok {
@@ -517,17 +548,26 @@ func (s *Service) insertDiscoveredItems(ctx context.Context, items []discoveredI
 			if ts == 0 {
 				ts = nowTS()
 			}
+			var imagePages any
+			if item.ImagePages != nil {
+				imagePages = encodeJSONText(item.ImagePages)
+			}
+			// A gallery summary can omit its size. Keep it unknown until the
+			// gallery index is read, or a single image could complete the work.
+			if item.Site != "exhentai" {
+				item.MediaCount = max(1, item.MediaCount)
+			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO dataset_subscription_items(
 				id,dataset_id,subscription_id,site,work_id,canonical_url,title,author,
 				preview_url,preview_crop_json,width,height,file_ext,file_size,rating,score,
-				media_count,downloadable,unavailable_reason,source_url,tags_json,published_at,
+				media_count,image_pages_json,downloadable,unavailable_reason,source_url,tags_json,published_at,
 				status,crawl_batch_id,reused_asset_id,first_seen_run_id,discovered_at,decided_at,updated_at
-			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,NULL,?,?,NULL,?)
+			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,NULL,?,?,NULL,?)
 			ON CONFLICT(subscription_id, site, work_id) DO NOTHING`,
 				uuid.NewString(), item.DatasetID, item.SubscriptionID, item.Site, item.WorkID,
 				item.CanonicalURL, item.Title, item.Author, preview, cropJSON,
 				item.Width, item.Height, item.FileExt, item.FileSize, item.Rating, item.Score,
-				max(1, item.MediaCount), dl, item.UnavailableReason, item.SourceURL,
+				item.MediaCount, imagePages, dl, item.UnavailableReason, item.SourceURL,
 				encodeJSONText(tags), item.PublishedAt, item.RunID, ts, ts,
 			)
 			if err != nil {
@@ -542,7 +582,7 @@ func (s *Service) insertDiscoveredItems(ctx context.Context, items []discoveredI
 	return inserted, err
 }
 
-func (s *Service) commitCheckSuccess(ctx context.Context, subID string, up baselineUpdate) error {
+func (s *Service) commitCheckSuccess(ctx context.Context, sub Subscription, up baselineUpdate) error {
 	anchors := up.HeadAnchors
 	if anchors == nil {
 		anchors = []string{}
@@ -556,8 +596,9 @@ func (s *Service) commitCheckSuccess(ctx context.Context, subID string, up basel
 		state = "ready"
 	}
 	now := nowTS()
-	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+	return s.writeCheck(ctx, sub, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE dataset_subscriptions SET
+			check_revision=check_revision+1,
 			baseline_state=?,
 			watermark_id=?,
 			collection_updated_at=?,
@@ -572,39 +613,29 @@ func (s *Service) commitCheckSuccess(ctx context.Context, subID string, up basel
 			updated_at=?
 		WHERE id=?`,
 			state, up.WatermarkID, up.CollectionUpdatedAt, encodeJSONText(anchors), encodeJSONText(members),
-			up.CheckedAt, up.SuccessAt, now, subID,
+			up.CheckedAt, up.SuccessAt, now, sub.ID,
 		)
 		return err
 	})
 }
 
-func (s *Service) commitCheckIncomplete(ctx context.Context, subID, status, errCode, errMsg string, cursor *ResumeCursor, checkedAt float64) error {
-	now := nowTS()
-	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		if cursor != nil {
-			_, err := tx.ExecContext(ctx, `UPDATE dataset_subscriptions SET
-				resume_cursor_json=?,
-				last_check_status=?,
-				last_checked_at=?,
-				last_error_code=?,
-				last_error_message=?,
-				updated_at=?
-			WHERE id=?`, encodeJSONText(cursor), status, checkedAt, errCode, errMsg, now, subID)
-			return err
-		}
+func (s *Service) commitCheckIncomplete(ctx context.Context, sub Subscription, status, errCode, errMsg string, cursor *ResumeCursor, checkedAt float64) error {
+	var saved any
+	if cursor != nil {
+		saved = encodeJSONText(cursor)
+	}
+	return s.writeCheck(ctx, sub, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE dataset_subscriptions SET
-			last_check_status=?,
-			last_checked_at=?,
-			last_error_code=?,
-			last_error_message=?,
-			updated_at=?
-		WHERE id=?`, status, checkedAt, errCode, errMsg, now, subID)
+			check_revision=check_revision+1,
+			resume_cursor_json=COALESCE(?,resume_cursor_json),
+			last_check_status=?, last_checked_at=?, last_error_code=?, last_error_message=?, updated_at=?
+		WHERE id=?`, saved, status, checkedAt, errCode, errMsg, nowTS(), sub.ID)
 		return err
 	})
 }
 
-func (s *Service) createRun(ctx context.Context, run SubscriptionRun) error {
-	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+func (s *Service) createRun(ctx context.Context, sub Subscription, run SubscriptionRun) error {
+	return s.writeCheck(ctx, sub, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO dataset_subscription_runs(
 			id,dataset_id,subscription_id,trigger,status,scanned_count,new_pending_count,
 			already_in_dataset,already_known_count,error_code,error_message,started_at,finished_at

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"strings"
 
 	"ldos/backend/internal/discoverydata"
 	"ldos/backend/internal/nativesites"
@@ -147,15 +146,7 @@ func nativeRow(site string, item nativesites.Item, timeline bool) (map[string]an
 		row["native_page_count"] = item.MediaCount // profile summaries need not fetch the individual pages
 	}
 	if item.Kind == "work" && (item.Restricted || len(item.Media) > 0 || site == "danbooru" || site == "twitter" || site == "pawchive" || meta["type"] == "ugoira") {
-		pages := []int{}
-		for _, m := range item.Media {
-			switch strings.ToLower(strings.TrimPrefix(m.Extension, ".")) {
-			case "jpg", "jpeg", "png", "webp":
-				if m.URL != "" {
-					pages = append(pages, m.Page)
-				}
-			}
-		}
+		pages := item.ImagePages()
 		row["native_image_pages"] = pages
 		row["downloadable"] = len(pages) > 0
 		if len(pages) == 0 {

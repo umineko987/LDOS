@@ -259,19 +259,21 @@ func (s *Service) resolveURLTokens(ctx context.Context, tokens []string) (Resolv
 			if pathTrimmed == "/favorites" {
 				uid := strings.TrimSpace(u.Query().Get("user_id"))
 				ref := ""
+				target := "https://danbooru.donmai.us/favorites"
 				label := "Danbooru 我的收藏"
 				id := "danbooru:favorites:self"
 				if uid != "" {
 					if _, err := strconv.Atoi(uid); err != nil {
 						return ResolveResponse{}, problem(422, "invalid_collect_url", "Danbooru 用户收藏链接无效: "+tok)
 					}
-					ref = "https://danbooru.donmai.us/favorites?user_id=" + uid
+					target += "?user_id=" + uid
+					ref = target
 					label = "Danbooru 用户 #" + uid + " 收藏"
 					id = "danbooru:favorites:uid:" + uid
 				}
 				addSource(SourceSpec{
 					ID: id, Site: "danbooru", Kind: "favorites", Label: label, Badge: "favorites",
-					Reference: ref, URL: "https://danbooru.donmai.us/favorites",
+					Reference: ref, URL: target,
 					UnitKind: "post", DefaultMode: "top_n", DefaultTopN: 50, AutoEnable: true,
 				})
 				continue

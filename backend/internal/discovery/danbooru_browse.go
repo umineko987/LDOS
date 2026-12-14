@@ -28,6 +28,12 @@ type DanbooruBrowseOptions struct {
 	Count     bool   `json:"count"`
 }
 
+// UsesIDCursor distinguishes stable keyset pagination from numbered pages
+// whose contents may shift before the next request.
+func (opt DanbooruBrowseOptions) UsesIDCursor() bool {
+	return opt.Kind == "search" && danPagePrefix(opt.Query) != ""
+}
+
 type DanbooruPost struct {
 	ID                string              `json:"id"`
 	URL               string              `json:"url"`

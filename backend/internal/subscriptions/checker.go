@@ -79,489 +79,49 @@ func (s *Service) runSubscriptionCheck(ctx context.Context, sub Subscription, mo
 		Status:         "running",
 		StartedAt:      started,
 	}
-	_ = s.createRun(ctx, run)
-
-	var out checkOutcome
-	switch sub.Site {
-	case "danbooru":
-		switch sub.Kind {
-		case "pool", "favorite_group":
-			out = s.checkDanbooruCollection(ctx, sub, run, baselineOnly, mode == "resume")
-		case "favorites":
-			out = s.checkDanbooruFavorites(ctx, sub, run, baselineOnly, mode == "resume")
-		default:
-			out = s.checkDanbooruSearch(ctx, sub, run, baselineOnly, mode == "resume")
-		}
-	case "pixiv":
-		out = s.checkPixiv(ctx, sub, run, baselineOnly)
-	case "twitter":
-		out = s.checkTwitter(ctx, sub, run, baselineOnly)
-	case "pawchive":
-		out = s.checkPawchive(ctx, sub, run, baselineOnly, mode == "resume")
-	case "exhentai":
-		out = s.checkExhentaiSearch(ctx, sub, run, baselineOnly)
-	default:
+	if err := s.createRun(ctx, sub, run); err != nil {
 		finished := nowTS()
-		run.Status = "error"
-		run.ErrorCode = "subscription_unsupported_source"
-		run.ErrorMessage = "不支持的订阅站点"
 		run.FinishedAt = &finished
-		_ = s.commitCheckIncomplete(ctx, sub.ID, "error", run.ErrorCode, run.ErrorMessage, nil, finished)
-		_ = s.finishRun(ctx, run)
-		return checkOutcome{Run: run, Status: "error"}
+		status, runStatus, code, message := classifyCheckError(err, false)
+		run.Status, run.ErrorCode, run.ErrorMessage = runStatus, code, message
+		return checkOutcome{Run: run, Status: status}
 	}
 
+	scan := newCheckScan(sub, &run, baselineOnly)
+	up, err := s.scanSubscription(ctx, scan)
+	if err == nil {
+		up.CheckedAt = nowTS()
+		up.SuccessAt = up.CheckedAt
+		err = s.commitCheckSuccess(ctx, sub, up)
+	}
+
+	// A cancelled walk still owns an open run. Give both durable writes a
+	// bounded lifetime independent of the worker's cancelled context.
+	status := "ok"
+	run.Status = "ok"
+	if err != nil {
+		status, run.Status, run.ErrorCode, run.ErrorMessage = classifyCheckError(err, scan.saved != nil)
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		saveErr := s.commitCheckIncomplete(saveCtx, sub, status, run.ErrorCode, run.ErrorMessage, scan.saved, nowTS())
+		cancel()
+		if saveErr != nil {
+			status, run.Status, run.ErrorCode, run.ErrorMessage = classifyCheckError(saveErr, false)
+		}
+	}
 	finished := nowTS()
-	out.Run.FinishedAt = &finished
-	_ = s.finishRun(ctx, out.Run)
-	return out
-}
-
-// --- Danbooru: search ---
-
-func (s *Service) checkDanbooruSearch(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly, resume bool) checkOutcome {
-	req, err := s.requestFor(ctx, "danbooru")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
+	run.FinishedAt = &finished
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.finishRun(finishCtx, run); err != nil {
+		status, run.Status, run.ErrorCode, run.ErrorMessage = classifyCheckError(err, false)
 	}
-	checkQuery := DanbooruCheckQuery(sub.Source.Query)
-	if checkQuery == "" {
-		return s.failCheck(ctx, sub, run, problem(422, "subscription_unsupported_source", "Danbooru 查询无效"), nil, false)
-	}
-	if baselineOnly {
-		page, err := s.danbooruBrowse(ctx, req, discovery.DanbooruBrowseOptions{
-			Kind:  "search",
-			Query: checkQuery,
-			Limit: min(30, max(1, sub.CheckLimit)),
-			Count: false,
-		})
-		if err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		var maxID string
-		heads := make([]string, 0, min(MaxHeadAnchors, len(page.Items)))
-		for _, post := range page.Items {
-			maxID = maxUint64Str(maxID, post.ID)
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, post.ID)
-			}
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			WatermarkID:   maxID,
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = len(page.Items)
-		return checkOutcome{Run: run, Status: "ok", Scanned: len(page.Items)}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldWM, _ := parseUint64ID(sub.watermarkID)
-	limit := max(1, sub.CheckLimit)
-
-	cursor := ""
-	runHeadID := ""
-	runHeads := []string{}
-	priorScanned := 0
-	if resume && sub.resumeCursor != nil && sub.resumeCursor.NextCursor != "" {
-		cursor = sub.resumeCursor.NextCursor
-		runHeadID = sub.resumeCursor.RunHeadID
-		runHeads = append(runHeads, sub.resumeCursor.RunHeads...)
-		priorScanned = sub.resumeCursor.ScannedCount
-	}
-
-	usedResumeCursor := cursor != ""
-	closed := false
-	runScanned := 0
-	for runScanned < limit {
-		totalScanned := priorScanned + runScanned
-		if err := ctx.Err(); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, cursor, 0, totalScanned), totalScanned > 0 || cursor != "")
-		}
-		pageLimit := min(100, limit-runScanned)
-		page, err := s.danbooruBrowse(ctx, req, discovery.DanbooruBrowseOptions{
-			Kind:   "search",
-			Query:  checkQuery,
-			Cursor: cursor,
-			Limit:  pageLimit,
-			Count:  false,
-		})
-		if err != nil {
-			// If a saved Danbooru browse cursor expired or mismatched, cleanly fall back
-			// to scanning from head down to the old watermark (idempotent via UNIQUE).
-			if usedResumeCursor && isInvalidDanbooruCursorErr(err) {
-				usedResumeCursor = false
-				cursor = ""
-				runHeadID = ""
-				runHeads = nil
-				priorScanned = 0
-				runScanned = 0
-				continue
-			}
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, cursor, 0, totalScanned), totalScanned > 0 || cursor != "")
-		}
-		usedResumeCursor = false
-
-		if len(page.Items) == 0 {
-			closed = true
-			break
-		}
-
-		// Filter items above old watermark before local lookup.
-		candidates := make([]discovery.DanbooruPost, 0, len(page.Items))
-		hitOldBoundary := false
-		for _, post := range page.Items {
-			runScanned++
-			runHeadID = maxUint64Str(runHeadID, post.ID)
-			if len(runHeads) < MaxHeadAnchors {
-				runHeads = append(runHeads, post.ID)
-			}
-			if idNum, ok := parseUint64ID(post.ID); ok && oldWM > 0 && idNum <= oldWM {
-				hitOldBoundary = true
-				break
-			}
-			candidates = append(candidates, post)
-		}
-
-		totalScanned = priorScanned + runScanned
-		if err := s.persistDanbooruPosts(ctx, sub, &run, candidates, known, sourceKeys); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, cursor, 0, totalScanned), totalScanned > 0 || cursor != "")
-		}
-
-		if hitOldBoundary || page.NextCursor == "" || runScanned >= limit {
-			closed = true
-			break
-		}
-		cursor = page.NextCursor
-	}
-
-	run.ScannedCount = runScanned
-	if !closed {
-		return s.failCheck(ctx, sub, run, errors.New("检查未到达水位边界"), makeResumeCursor(runHeadID, runHeads, cursor, 0, priorScanned+runScanned), true)
-	}
-
-	newWM := maxUint64Str(sub.watermarkID, runHeadID)
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		WatermarkID:   newWM,
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, cursor, 0, priorScanned+runScanned), true)
-	}
-	run.Status = "ok"
 	return checkOutcome{
 		Run:            run,
-		Status:         "ok",
+		Status:         status,
 		NewPending:     run.NewPendingCount,
 		SkippedDataset: run.AlreadyInDataset,
 		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        runScanned,
-	}
-}
-
-// --- Danbooru: pool & favorite_group ---
-
-func (s *Service) checkDanbooruCollection(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly, resume bool) checkOutcome {
-	req, err := s.requestFor(ctx, "danbooru")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	meta, err := s.danbooruCollection(ctx, req, sub.Kind, sub.Source.Reference)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-
-	// Zero-post-request shortcut when updated_at is unchanged and no partial resume is pending.
-	if !baselineOnly && sub.BaselineState == "ready" && sub.resumeCursor == nil &&
-		meta.UpdatedAt != "" && meta.UpdatedAt == sub.collectionUpdatedAt {
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState:       "ready",
-			WatermarkID:         sub.watermarkID,
-			CollectionUpdatedAt: meta.UpdatedAt,
-			HeadAnchors:         sub.headAnchors,
-			MemberIDs:           sub.memberIDs,
-			CheckedAt:           now,
-			SuccessAt:           now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		return checkOutcome{Run: run, Status: "ok"}
-	}
-
-	if baselineOnly {
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState:       "ready",
-			CollectionUpdatedAt: meta.UpdatedAt,
-			MemberIDs:           meta.PostIDs,
-			CheckedAt:           now,
-			SuccessAt:           now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = len(meta.PostIDs)
-		return checkOutcome{Run: run, Status: "ok", Scanned: len(meta.PostIDs)}
-	}
-
-	knownMembers := make(map[string]bool, len(sub.memberIDs))
-	for _, id := range sub.memberIDs {
-		knownMembers[id] = true
-	}
-	newIDs := make([]string, 0)
-	for _, id := range meta.PostIDs {
-		if !knownMembers[id] {
-			newIDs = append(newIDs, id)
-		}
-	}
-
-	knownItems, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-
-	startNewIdx := 0
-	if resume && sub.resumeCursor != nil && sub.resumeCursor.RunHeadID == meta.UpdatedAt && sub.resumeCursor.Offset > 0 && sub.resumeCursor.Offset < len(newIDs) {
-		startNewIdx = sub.resumeCursor.Offset
-	}
-
-	scanned := 0
-	for offset := startNewIdx; offset < len(newIDs); offset += 50 {
-		if err := ctx.Err(); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(meta.UpdatedAt, nil, "", offset, scanned), scanned > 0 || offset > 0)
-		}
-		rawBatch := newIDs[offset:min(offset+50, len(newIDs))]
-		batch := make([]string, 0, len(rawBatch))
-		for _, id := range rawBatch {
-			if knownItems[id] {
-				run.AlreadyKnownCount++
-				continue
-			}
-			batch = append(batch, id)
-		}
-		if len(batch) == 0 {
-			continue
-		}
-		page, err := s.danbooruBrowse(ctx, req, discovery.DanbooruBrowseOptions{
-			Kind:  "search",
-			Query: "id:" + strings.Join(batch, ","),
-			Limit: len(batch),
-			Count: false,
-		})
-		if err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(meta.UpdatedAt, nil, "", offset, scanned), scanned > 0 || offset > 0)
-		}
-		byID := make(map[string]discovery.DanbooruPost, len(page.Items))
-		for _, p := range page.Items {
-			byID[p.ID] = p
-		}
-		ordered := make([]discovery.DanbooruPost, 0, len(batch))
-		for _, id := range batch {
-			if p, ok := byID[id]; ok {
-				ordered = append(ordered, p)
-			}
-		}
-		scanned += len(batch)
-		if err := s.persistDanbooruPosts(ctx, sub, &run, ordered, knownItems, sourceKeys); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor(meta.UpdatedAt, nil, "", offset, scanned), true)
-		}
-	}
-
-	run.ScannedCount = scanned
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState:       "ready",
-		CollectionUpdatedAt: meta.UpdatedAt,
-		MemberIDs:           meta.PostIDs,
-		CheckedAt:           now,
-		SuccessAt:           now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor(meta.UpdatedAt, nil, "", len(newIDs), scanned), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        scanned,
-	}
-}
-
-// --- Danbooru: favorites (ordfav:<user>) ---
-
-func (s *Service) checkDanbooruFavorites(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly, resume bool) checkOutcome {
-	req, err := s.requestFor(ctx, "danbooru")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	if baselineOnly {
-		page, err := s.danbooruBrowse(ctx, req, discovery.DanbooruBrowseOptions{
-			Kind:      "favorites",
-			Reference: sub.Source.Reference,
-			Limit:     min(MaxHeadAnchors, max(1, sub.CheckLimit)),
-			Count:     false,
-		})
-		if err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		heads := make([]string, 0, min(MaxHeadAnchors, len(page.Items)))
-		for _, post := range page.Items {
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, post.ID)
-			}
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = len(page.Items)
-		return checkOutcome{Run: run, Status: "ok", Scanned: len(page.Items)}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldAnchors := make(map[string]bool, len(sub.headAnchors))
-	for _, id := range sub.headAnchors {
-		oldAnchors[id] = true
-	}
-
-	limit := max(1, sub.CheckLimit)
-	cursor := ""
-	runHeads := []string{}
-	priorScanned := 0
-	if resume && sub.resumeCursor != nil && sub.resumeCursor.NextCursor != "" {
-		cursor = sub.resumeCursor.NextCursor
-		runHeads = append(runHeads, sub.resumeCursor.RunHeads...)
-		priorScanned = sub.resumeCursor.ScannedCount
-	}
-	usedResumeCursor := cursor != ""
-	consecutiveKnown := 0
-	closed := false
-	runScanned := 0
-
-	for runScanned < limit {
-		totalScanned := priorScanned + runScanned
-		if err := ctx.Err(); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor("", runHeads, cursor, 0, totalScanned), totalScanned > 0 || cursor != "")
-		}
-		pageLimit := min(100, limit-runScanned)
-		page, err := s.danbooruBrowse(ctx, req, discovery.DanbooruBrowseOptions{
-			Kind:      "favorites",
-			Reference: sub.Source.Reference,
-			Cursor:    cursor,
-			Limit:     pageLimit,
-			Count:     false,
-		})
-		if err != nil {
-			if usedResumeCursor && isInvalidDanbooruCursorErr(err) {
-				usedResumeCursor = false
-				cursor = ""
-				runHeads = nil
-				priorScanned = 0
-				runScanned = 0
-				consecutiveKnown = 0
-				continue
-			}
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor("", runHeads, cursor, 0, totalScanned), totalScanned > 0 || cursor != "")
-		}
-		usedResumeCursor = false
-
-		if len(page.Items) == 0 {
-			closed = true
-			break
-		}
-
-		candidates := make([]discovery.DanbooruPost, 0, len(page.Items))
-		hitAnchorStop := false
-		for _, post := range page.Items {
-			runScanned++
-			if len(runHeads) < MaxHeadAnchors {
-				runHeads = append(runHeads, post.ID)
-			}
-			if oldAnchors[post.ID] {
-				consecutiveKnown++
-				run.AlreadyKnownCount++
-				if consecutiveKnown >= danbooruFavoritesStopK {
-					hitAnchorStop = true
-					break
-				}
-				continue
-			}
-			consecutiveKnown = 0
-			candidates = append(candidates, post)
-		}
-
-		totalScanned = priorScanned + runScanned
-		if err := s.persistDanbooruPosts(ctx, sub, &run, candidates, known, sourceKeys); err != nil {
-			return s.failCheck(ctx, sub, run, err, makeResumeCursor("", runHeads, cursor, 0, totalScanned), true)
-		}
-
-		if hitAnchorStop || page.NextCursor == "" || runScanned >= limit {
-			closed = true
-			break
-		}
-		cursor = page.NextCursor
-	}
-
-	run.ScannedCount = runScanned
-	if !closed {
-		return s.failCheck(ctx, sub, run, errors.New("检查未到达收藏锚点边界"), makeResumeCursor("", runHeads, cursor, 0, priorScanned+runScanned), true)
-	}
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor("", runHeads, cursor, 0, priorScanned+runScanned), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        runScanned,
+		Scanned:        run.ScannedCount,
 	}
 }
 
@@ -638,7 +198,7 @@ func (s *Service) persistDanbooruPosts(
 			DiscoveredAt: now - float64(i)*1e-6,
 		})
 	}
-	inserted, err := s.insertDiscoveredItems(ctx, toInsert)
+	inserted, err := s.insertCheckedItems(ctx, sub, toInsert)
 	if err != nil {
 		return err
 	}
@@ -648,141 +208,6 @@ func (s *Service) persistDanbooruPosts(
 	run.NewPendingCount += inserted
 	return nil
 }
-
-// --- Pixiv: timeline & search ---
-
-func (s *Service) checkPixiv(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly bool) checkOutcome {
-	req, err := s.requestFor(ctx, "pixiv")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	if baselineOnly {
-		var maxID string
-		heads := []string{}
-		scanned := 0
-		err := s.walkNative(ctx, req, sub.Source.URL, min(MaxHeadAnchors, max(1, sub.CheckLimit)), func(item nativesites.Item) error {
-			if item.ID == "" {
-				return nil
-			}
-			scanned++
-			maxID = maxUint64Str(maxID, item.ID)
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, item.ID)
-			}
-			if len(heads) >= MaxHeadAnchors {
-				return errStopWalk
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errStopWalk) {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			WatermarkID:   maxID,
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = scanned
-		return checkOutcome{Run: run, Status: "ok", Scanned: scanned}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldWM, _ := parseUint64ID(sub.watermarkID)
-	stopK := 1 // strict descending uint64 for artist timeline
-	if sub.Kind == "search" {
-		stopK = pixivSearchStopK
-	}
-	limit := max(1, sub.CheckLimit)
-	runHeadID := ""
-	runHeads := []string{}
-	scanned := 0
-	consecutiveKnown := 0
-	buf := make([]nativesites.Item, 0, 20)
-
-	flush := func() error {
-		if len(buf) == 0 {
-			return nil
-		}
-		err := s.persistNativeItems(ctx, sub, &run, buf, known, sourceKeys)
-		buf = buf[:0]
-		return err
-	}
-
-	walkErr := s.walkNative(ctx, req, sub.Source.URL, limit, func(item nativesites.Item) error {
-		if item.ID == "" {
-			return nil
-		}
-		scanned++
-		runHeadID = maxUint64Str(runHeadID, item.ID)
-		if len(runHeads) < MaxHeadAnchors {
-			runHeads = append(runHeads, item.ID)
-		}
-		if idNum, ok := parseUint64ID(item.ID); ok && oldWM > 0 && idNum <= oldWM {
-			consecutiveKnown++
-			if consecutiveKnown >= stopK {
-				return errStopWalk
-			}
-			return nil
-		}
-		consecutiveKnown = 0
-		buf = append(buf, item)
-		if len(buf) >= 20 {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		if scanned >= limit {
-			return errStopWalk
-		}
-		return nil
-	})
-	flushErr := flush()
-	run.ScannedCount = scanned
-
-	if walkErr != nil && !errors.Is(walkErr, errStopWalk) {
-		return s.failCheck(ctx, sub, run, walkErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-	if flushErr != nil {
-		return s.failCheck(ctx, sub, run, flushErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-
-	newWM := maxUint64Str(sub.watermarkID, runHeadID)
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		WatermarkID:   newWM,
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        scanned,
-	}
-}
-
-// --- Twitter / X: photo timeline ---
 
 // TwitterPhotoCheckURL appends ?filter=photo so nativesites/twitter.go walks
 // only UserPhotoTimeline and skips UserVideoTimeline.
@@ -795,137 +220,6 @@ func TwitterPhotoCheckURL(raw string) string {
 	q.Set("filter", "photo")
 	u.RawQuery = q.Encode()
 	return u.String()
-}
-
-func (s *Service) checkTwitter(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly bool) checkOutcome {
-	req, err := s.requestFor(ctx, "twitter")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	// Never retry auth failures on X.
-	req.Policy.RetryLimit = 0
-	targetURL := TwitterPhotoCheckURL(sub.Source.URL)
-
-	if baselineOnly {
-		var maxID string
-		heads := []string{}
-		scanned := 0
-		err := s.walkNative(ctx, req, targetURL, min(MaxHeadAnchors, max(1, sub.CheckLimit)), func(item nativesites.Item) error {
-			if item.ID == "" {
-				return nil
-			}
-			scanned++
-			maxID = maxUint64Str(maxID, item.ID)
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, item.ID)
-			}
-			if len(heads) >= MaxHeadAnchors {
-				return errStopWalk
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errStopWalk) {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			WatermarkID:   maxID,
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = scanned
-		return checkOutcome{Run: run, Status: "ok", Scanned: scanned}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldWM, _ := parseUint64ID(sub.watermarkID)
-	limit := max(1, sub.CheckLimit)
-	runHeadID := ""
-	runHeads := []string{}
-	scanned := 0
-	consecutiveKnown := 0
-	buf := make([]nativesites.Item, 0, 20)
-
-	flush := func() error {
-		if len(buf) == 0 {
-			return nil
-		}
-		err := s.persistNativeItems(ctx, sub, &run, buf, known, sourceKeys)
-		buf = buf[:0]
-		return err
-	}
-
-	walkErr := s.walkNative(ctx, req, targetURL, limit, func(item nativesites.Item) error {
-		if item.ID == "" {
-			return nil
-		}
-		scanned++
-		runHeadID = maxUint64Str(runHeadID, item.ID)
-		if len(runHeads) < MaxHeadAnchors {
-			runHeads = append(runHeads, item.ID)
-		}
-		if idNum, ok := parseUint64ID(item.ID); ok && oldWM > 0 && idNum <= oldWM {
-			consecutiveKnown++
-			if consecutiveKnown >= twitterTimelineStopK {
-				return errStopWalk
-			}
-			return nil
-		}
-		consecutiveKnown = 0
-		buf = append(buf, item)
-		if len(buf) >= 20 {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		if scanned >= limit {
-			return errStopWalk
-		}
-		return nil
-	})
-	flushErr := flush()
-	run.ScannedCount = scanned
-
-	if walkErr != nil && !errors.Is(walkErr, errStopWalk) {
-		return s.failCheck(ctx, sub, run, walkErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-	if flushErr != nil {
-		return s.failCheck(ctx, sub, run, flushErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-
-	newWM := maxUint64Str(sub.watermarkID, runHeadID)
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		WatermarkID:   newWM,
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        scanned,
-	}
 }
 
 // --- Pawchive: timeline & search (non-monotonic composite work_id) ---
@@ -957,259 +251,6 @@ func pawchiveOffsetURL(raw string, offset int) string {
 	q.Set("o", strconv.Itoa(offset))
 	u.RawQuery = q.Encode()
 	return u.String()
-}
-
-func (s *Service) checkPawchive(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly, resume bool) checkOutcome {
-	req, err := s.requestFor(ctx, "pawchive")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	if baselineOnly {
-		heads := []string{}
-		scanned := 0
-		err := s.walkNative(ctx, req, sub.Source.URL, min(MaxHeadAnchors, max(1, sub.CheckLimit)), func(item nativesites.Item) error {
-			wid := normalizePawchiveWorkID(item)
-			if wid == "" {
-				return nil
-			}
-			scanned++
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, wid)
-			}
-			if len(heads) >= MaxHeadAnchors {
-				return errStopWalk
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errStopWalk) {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = scanned
-		return checkOutcome{Run: run, Status: "ok", Scanned: scanned}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	sourceKeys, err := s.datasetSourceKeys(ctx, sub.DatasetID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldAnchors := make(map[string]bool, len(sub.headAnchors))
-	for _, id := range sub.headAnchors {
-		oldAnchors[id] = true
-	}
-
-	limit := max(1, sub.CheckLimit)
-	startOffset := 0
-	runHeads := []string{}
-	if resume && sub.resumeCursor != nil && sub.resumeCursor.Offset > 0 {
-		startOffset = sub.resumeCursor.Offset
-		runHeads = append(runHeads, sub.resumeCursor.RunHeads...)
-	}
-	targetURL := pawchiveOffsetURL(sub.Source.URL, startOffset)
-
-	scanned := 0
-	consecutiveKnown := 0
-	buf := make([]nativesites.Item, 0, 25)
-
-	flush := func() error {
-		if len(buf) == 0 {
-			return nil
-		}
-		err := s.persistNativeItems(ctx, sub, &run, buf, known, sourceKeys)
-		buf = buf[:0]
-		return err
-	}
-
-	walkErr := s.walkNative(ctx, req, targetURL, limit, func(item nativesites.Item) error {
-		wid := normalizePawchiveWorkID(item)
-		if wid == "" {
-			return nil
-		}
-		item.ID = wid
-		scanned++
-		if startOffset == 0 && len(runHeads) < MaxHeadAnchors {
-			runHeads = append(runHeads, wid)
-		}
-		if oldAnchors[wid] {
-			consecutiveKnown++
-			run.AlreadyKnownCount++
-			if consecutiveKnown >= pawchiveStopK {
-				return errStopWalk
-			}
-			return nil
-		}
-		consecutiveKnown = 0
-		buf = append(buf, item)
-		if len(buf) >= 25 {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		if scanned >= limit {
-			return errStopWalk
-		}
-		return nil
-	})
-	flushErr := flush()
-	run.ScannedCount = scanned
-
-	nextOffset := startOffset + scanned
-	if walkErr != nil && !errors.Is(walkErr, errStopWalk) {
-		return s.failCheck(ctx, sub, run, walkErr, makeResumeCursor("", runHeads, "", nextOffset, nextOffset), scanned > 0 || startOffset > 0)
-	}
-	if flushErr != nil {
-		return s.failCheck(ctx, sub, run, flushErr, makeResumeCursor("", runHeads, "", nextOffset, nextOffset), scanned > 0 || startOffset > 0)
-	}
-
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor("", runHeads, "", nextOffset, nextOffset), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        scanned,
-	}
-}
-
-// --- ExHentai / E-Hentai: eh_search ---
-
-func (s *Service) checkExhentaiSearch(ctx context.Context, sub Subscription, run SubscriptionRun, baselineOnly bool) checkOutcome {
-	req, err := s.requestFor(ctx, "exhentai")
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	// Bound EH search checks to avoid hammering upstream pagination (<= 75 galleries / 3 pages).
-	limit := min(max(1, sub.CheckLimit), 75)
-	if baselineOnly {
-		var maxID string
-		heads := []string{}
-		scanned := 0
-		err := s.walkNative(ctx, req, sub.Source.URL, min(25, limit), func(item nativesites.Item) error {
-			if item.ID == "" {
-				return nil
-			}
-			scanned++
-			maxID = maxUint64Str(maxID, item.ID)
-			if len(heads) < MaxHeadAnchors {
-				heads = append(heads, item.ID)
-			}
-			if scanned >= 25 {
-				return errStopWalk
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errStopWalk) {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		now := nowTS()
-		if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-			BaselineState: "ready",
-			WatermarkID:   maxID,
-			HeadAnchors:   heads,
-			CheckedAt:     now,
-			SuccessAt:     now,
-		}); err != nil {
-			return s.failCheck(ctx, sub, run, err, nil, false)
-		}
-		run.Status = "ok"
-		run.ScannedCount = scanned
-		return checkOutcome{Run: run, Status: "ok", Scanned: scanned}
-	}
-
-	known, err := s.loadKnownWorkIDs(ctx, sub.ID)
-	if err != nil {
-		return s.failCheck(ctx, sub, run, err, nil, false)
-	}
-	oldWM, _ := parseUint64ID(sub.watermarkID)
-	runHeadID := ""
-	runHeads := []string{}
-	scanned := 0
-	consecutiveKnown := 0
-	collected := make([]nativesites.Item, 0, 25)
-
-	walkErr := s.walkNative(ctx, req, sub.Source.URL, limit, func(item nativesites.Item) error {
-		if item.ID == "" {
-			return nil
-		}
-		scanned++
-		runHeadID = maxUint64Str(runHeadID, item.ID)
-		if len(runHeads) < MaxHeadAnchors {
-			runHeads = append(runHeads, item.ID)
-		}
-		if idNum, ok := parseUint64ID(item.ID); ok && oldWM > 0 && idNum <= oldWM {
-			consecutiveKnown++
-			if consecutiveKnown >= ehSearchStopK {
-				return errStopWalk
-			}
-			return nil
-		}
-		consecutiveKnown = 0
-		collected = append(collected, item)
-		if scanned >= limit {
-			return errStopWalk
-		}
-		return nil
-	})
-
-	// Enrich newly discovered galleries via gdata (best-effort, 5s timeout) before persisting.
-	if len(collected) > 0 && s.deps.EnrichEH != nil && ctx.Err() == nil {
-		collected = s.enrichEHGalleries(ctx, req, sub.Source.URL, collected)
-	}
-	persistErr := s.persistNativeItems(ctx, sub, &run, collected, known, nil)
-	run.ScannedCount = scanned
-
-	if walkErr != nil && !errors.Is(walkErr, errStopWalk) {
-		return s.failCheck(ctx, sub, run, walkErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-	if persistErr != nil {
-		return s.failCheck(ctx, sub, run, persistErr, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), scanned > 0)
-	}
-
-	newWM := maxUint64Str(sub.watermarkID, runHeadID)
-	mergedHeads := mergeHeadAnchors(runHeads, sub.headAnchors)
-	now := nowTS()
-	if err := s.commitCheckSuccess(ctx, sub.ID, baselineUpdate{
-		BaselineState: "ready",
-		WatermarkID:   newWM,
-		HeadAnchors:   mergedHeads,
-		CheckedAt:     now,
-		SuccessAt:     now,
-	}); err != nil {
-		return s.failCheck(ctx, sub, run, err, makeResumeCursor(runHeadID, runHeads, "", scanned, scanned), true)
-	}
-	run.Status = "ok"
-	return checkOutcome{
-		Run:            run,
-		Status:         "ok",
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        scanned,
-	}
 }
 
 func (s *Service) enrichEHGalleries(ctx context.Context, req discovery.Request, searchURL string, items []nativesites.Item) []nativesites.Item {
@@ -1323,15 +364,7 @@ func (s *Service) persistNativeItems(
 	if err != nil {
 		return err
 	}
-	pagesByWork := map[string]map[int]bool{}
-	for k := range nativeAssets {
-		if k.Site == sub.Site {
-			if pagesByWork[k.WorkID] == nil {
-				pagesByWork[k.WorkID] = map[int]bool{}
-			}
-			pagesByWork[k.WorkID][k.Page] = true
-		}
-	}
+	pagesByWork := collect.NativeAssetsByWork(sub.Site, nativeAssets)
 
 	now := nowTS()
 	toInsert := make([]discoveredItem, 0, len(unseen))
@@ -1342,26 +375,17 @@ func (s *Service) persistNativeItems(
 				canonicalURL = norm
 			}
 		}
-		wantedPages := max(1, item.MediaCount)
-		downloadable := true
+		imagePages := nativeCollectiblePages(sub.Site, item)
+		downloadable := imagePages == nil || len(imagePages) > 0
 		unavailableReason := ""
-		if sub.Site != "exhentai" {
-			imagePages := nativeCollectiblePages(sub.Site, item)
-			if imagePages != nil {
-				wantedPages = len(imagePages)
-				if len(imagePages) == 0 {
-					downloadable = false
-					unavailableReason = "no_collectible_images"
-				}
-			}
+		if !downloadable {
+			unavailableReason = "no_collectible_images"
 		}
-
-		// Skip works that are already completely present in this dataset.
-		if wantedPages > 0 && len(pagesByWork[item.ID]) >= wantedPages {
+		if nativePagesComplete(item.MediaCount, imagePages, pagesByWork[item.ID]) {
 			run.AlreadyInDataset++
 			continue
 		}
-		if len(sourceKeys) > 0 {
+		if downloadable && item.MediaCount == 1 && len(sourceKeys) > 0 {
 			if key := crawls.CandidateSourceKey(sub.Site, item.ID, canonicalURL); key != nil && sourceKeys[*key] {
 				run.AlreadyInDataset++
 				continue
@@ -1391,7 +415,8 @@ func (s *Service) persistNativeItems(
 			Title:             title,
 			Author:            strings.TrimSpace(item.Author),
 			PreviewURL:        item.PreviewURL,
-			MediaCount:        max(1, item.MediaCount),
+			MediaCount:        item.MediaCount,
+			ImagePages:        imagePages,
 			Downloadable:      downloadable,
 			UnavailableReason: unavailableReason,
 			Tags:              tags,
@@ -1400,7 +425,7 @@ func (s *Service) persistNativeItems(
 			DiscoveredAt:      now - float64(i)*1e-6,
 		})
 	}
-	inserted, err := s.insertDiscoveredItems(ctx, toInsert)
+	inserted, err := s.insertCheckedItems(ctx, sub, toInsert)
 	if err != nil {
 		return err
 	}
@@ -1412,23 +437,16 @@ func (s *Service) persistNativeItems(
 }
 
 func nativeCollectiblePages(site string, item nativesites.Item) []int {
-	isUgoira := item.Meta != nil && item.Meta["type"] == "ugoira"
-	if !item.Restricted && len(item.Media) == 0 && site == "pixiv" && !isUgoira {
-		return nil // Pixiv summary without page list; assume item.MediaCount image pages.
-	}
-	if !item.Restricted && len(item.Media) == 0 && !isUgoira {
+	// Gallery and profile summaries may carry only the total page count.
+	if site == "exhentai" || (!item.Restricted && len(item.Media) == 0 && item.Meta["type"] != "ugoira") {
 		return nil
 	}
-	pages := []int{}
-	for _, m := range item.Media {
-		switch strings.ToLower(strings.TrimPrefix(m.Extension, ".")) {
-		case "jpg", "jpeg", "png", "webp":
-			if m.URL != "" {
-				pages = append(pages, m.Page)
-			}
-		}
-	}
-	return pages
+	return item.ImagePages()
+}
+
+func nativePagesComplete(mediaCount int, imagePages []int, present map[int]string) bool {
+	_, complete := collect.NativeImageCoverage(mediaCount, imagePages, present)
+	return complete
 }
 
 func parsePublishedTimestamp(raw string) *int64 {
@@ -1496,15 +514,24 @@ func (s *Service) defaultWalkNative(ctx context.Context, req discovery.Request, 
 				return nil, err
 			}
 			defer closeClient()
-			walkErr := n.Walk(ctx, c, in, yield)
+			yielded := false
+			walkErr := n.Walk(ctx, c, in, func(item nativesites.Item) error {
+				yielded = true
+				return yield(item)
+			})
 			if errors.Is(walkErr, errStopWalk) {
 				return nil, nil
 			}
+			if yielded && walkErr != nil {
+				// An automatic retry would start at the head with the previous
+				// attempt's counters and buffered records still in the callback.
+				failure := classifyNativeWalkFailure(walkErr, attempt)
+				failure.Retryable = false
+				return nil, failure
+			}
 			return nil, walkErr
 		},
-		Classify: func(err error, attempt discovery.Attempt) *discovery.Failure {
-			return classifyNativeWalkFailure(err, attempt)
-		},
+		Classify: classifyNativeWalkFailure,
 	})
 	if err != nil {
 		var ex *discovery.Exhausted
@@ -1701,33 +728,12 @@ func extractDanbooruPostIDs(v any) []string {
 
 // --- Error classification & watermark helpers ---
 
-func (s *Service) failCheck(ctx context.Context, sub Subscription, run SubscriptionRun, err error, cursor *ResumeCursor, madeProgress bool) checkOutcome {
-	subStatus, runStatus, errCode, errMsg := classifyCheckError(err, madeProgress)
-	now := nowTS()
-	var persistCursor *ResumeCursor
-	if madeProgress && cursor != nil {
-		persistCursor = cursor
-	}
-	// Use a detached short context so DB persistence completes even if check ctx was cancelled.
-	saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = s.commitCheckIncomplete(saveCtx, sub.ID, subStatus, errCode, errMsg, persistCursor, now)
-	run.Status = runStatus
-	run.ErrorCode = errCode
-	run.ErrorMessage = errMsg
-	return checkOutcome{
-		Run:            run,
-		Status:         subStatus,
-		NewPending:     run.NewPendingCount,
-		SkippedDataset: run.AlreadyInDataset,
-		SkippedKnown:   run.AlreadyKnownCount,
-		Scanned:        run.ScannedCount,
-	}
-}
-
 func classifyCheckError(err error, madeProgress bool) (subStatus, runStatus, errCode, errMsg string) {
 	if err == nil {
 		return "ok", "ok", "", ""
+	}
+	if errors.Is(err, errCheckLimit) {
+		return "partial", "partial", "check_limit_reached", "本轮已达检查上限，下一次检查将继续扫描"
 	}
 	if errors.Is(err, context.Canceled) {
 		if madeProgress {
@@ -1786,18 +792,6 @@ func classifyCheckError(err error, madeProgress bool) (subStatus, runStatus, err
 func isInvalidDanbooruCursorErr(err error) bool {
 	var discErr *discovery.Error
 	return errors.As(err, &discErr) && discErr.Code == "invalid_danbooru_browse"
-}
-
-func makeResumeCursor(runHeadID string, runHeads []string, nextCursor string, offset, scanned int) *ResumeCursor {
-	return &ResumeCursor{
-		Version:      1,
-		RunHeadID:    runHeadID,
-		RunHeads:     cleanIDList(runHeads, MaxHeadAnchors),
-		NextCursor:   nextCursor,
-		Offset:       offset,
-		ScannedCount: scanned,
-		CreatedAt:    nowTS(),
-	}
 }
 
 func maxUint64Str(a, b string) string {

@@ -53,12 +53,16 @@ type Dependencies struct {
 }
 
 type activeDatasetCheck struct {
-	jobID      string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	subMu      sync.Mutex
-	subCancels map[string]context.CancelFunc
-	subDones   map[string]chan struct{}
+	jobID   string
+	cancel  context.CancelFunc
+	done    chan struct{}
+	sources map[string]activeSourceCheck // protected by Service.mu
+}
+
+type activeSourceCheck struct {
+	revision int64
+	cancel   context.CancelFunc
+	done     chan struct{}
 }
 
 // Service manages dataset living subscriptions, incremental update checks,
@@ -134,26 +138,14 @@ func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error
 	}
 }
 
-func (s *Service) cancelAndDrainSubscription(ctx context.Context, datasetID, subID string) {
+func (s *Service) activeSource(datasetID, subID string) (activeSourceCheck, bool) {
 	s.mu.Lock()
-	job := s.activeJobs[datasetID]
-	s.mu.Unlock()
-	if job == nil {
-		return
+	defer s.mu.Unlock()
+	if job := s.activeJobs[datasetID]; job != nil {
+		check, ok := job.sources[subID]
+		return check, ok
 	}
-	job.subMu.Lock()
-	cancel := job.subCancels[subID]
-	done := job.subDones[subID]
-	job.subMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-	}
+	return activeSourceCheck{}, false
 }
 
 func (s *Service) activeJobIDFor(datasetID string) *string {
@@ -360,6 +352,16 @@ func (s *Service) Create(ctx context.Context, datasetID string, req CreateSubscr
 			return CreateSubscriptionsResponse{}, problem(422, "validation_error", "init_baseline 必须为 from_head、fetch_now 或 defer")
 		}
 
+		// A ranked preview does not describe the head of an ID-ordered feed.
+		if initMode == "from_head" && norm.Site == "danbooru" && norm.Kind == "search" {
+			for _, term := range strings.Fields(norm.Spec.Query) {
+				term = strings.ToLower(term)
+				if strings.HasPrefix(term, "order:") && term != "order:id_desc" {
+					initMode = "fetch_now"
+					break
+				}
+			}
+		}
 		if seenKeys[norm.CanonicalKey] {
 			if req.SkipExisting {
 				if !slices.Contains(skippedKeys, norm.CanonicalKey) {
@@ -507,9 +509,11 @@ func (s *Service) Update(ctx context.Context, datasetID, subID string, req Updat
 		}
 	}
 	if req.CheckLimit != nil {
-		if _, err := normalizeCheckLimit(*req.CheckLimit); err != nil {
+		limit, err := normalizeCheckLimit(*req.CheckLimit)
+		if err != nil {
 			return Subscription{}, err
 		}
+		req.CheckLimit = &limit
 	}
 	var renormalized *NormalizedSource
 	if req.Source != nil {
@@ -527,6 +531,11 @@ func (s *Service) Update(ctx context.Context, datasetID, subID string, req Updat
 	if err != nil {
 		return Subscription{}, err
 	}
+	if renormalized != nil {
+		if check, ok := s.activeSource(datasetID, subID); ok && check.revision < updated.checkRevision {
+			check.cancel()
+		}
+	}
 	s.publishSubscriptionsUpdated(datasetID, subID, "updated")
 	return *updated, nil
 }
@@ -537,7 +546,14 @@ func (s *Service) Delete(ctx context.Context, datasetID, subID string) error {
 	if err := s.requireDataset(ctx, datasetID); err != nil {
 		return err
 	}
-	s.cancelAndDrainSubscription(ctx, datasetID, subID)
+	if check, ok := s.activeSource(datasetID, subID); ok {
+		check.cancel()
+		select {
+		case <-check.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if err := s.deleteSubscriptionRow(ctx, datasetID, subID); err != nil {
 		return err
 	}
@@ -629,11 +645,10 @@ func (s *Service) StartCheck(ctx context.Context, datasetID string, req StartChe
 	jobID := "subscription.check:" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	jobCtx, jobCancel := context.WithCancel(s.ctx)
 	active := &activeDatasetCheck{
-		jobID:      jobID,
-		cancel:     jobCancel,
-		done:       make(chan struct{}),
-		subCancels: make(map[string]context.CancelFunc, len(targets)),
-		subDones:   make(map[string]chan struct{}, len(targets)),
+		jobID:   jobID,
+		cancel:  jobCancel,
+		done:    make(chan struct{}),
+		sources: make(map[string]activeSourceCheck),
 	}
 	s.activeJobs[datasetID] = active
 	s.wg.Add(1)
@@ -674,6 +689,7 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 			delete(s.activeJobs, datasetID)
 		}
 		s.mu.Unlock()
+		s.publishSubscriptionsUpdated(datasetID, "", "checked")
 		active.cancel()
 		close(active.done)
 		s.wg.Done()
@@ -692,6 +708,7 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 	var doneCount atomic.Int64
 	var newCount atomic.Int64
 	var failCount atomic.Int64
+	var limitedCount atomic.Int64
 	total := len(targets)
 
 	sem := make(chan struct{}, MaxCrossSiteWorkers)
@@ -714,23 +731,23 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 				}
 				subCtx, subCancel := context.WithCancel(jobCtx)
 				subDone := make(chan struct{})
-				active.subMu.Lock()
-				active.subCancels[sub.ID] = subCancel
-				active.subDones[sub.ID] = subDone
-				active.subMu.Unlock()
+				s.mu.Lock()
+				active.sources[sub.ID] = activeSourceCheck{revision: sub.checkRevision, cancel: subCancel, done: subDone}
+				s.mu.Unlock()
 
 				out := s.runSubscriptionCheck(subCtx, sub, mode)
 
 				subCancel()
 				close(subDone)
-				active.subMu.Lock()
-				delete(active.subCancels, sub.ID)
-				delete(active.subDones, sub.ID)
-				active.subMu.Unlock()
+				s.mu.Lock()
+				delete(active.sources, sub.ID)
+				s.mu.Unlock()
 
 				done := int(doneCount.Add(1))
 				added := int(newCount.Add(int64(out.NewPending)))
-				if out.Status != "ok" {
+				if out.Run.ErrorCode == "check_limit_reached" {
+					limitedCount.Add(1)
+				} else if out.Status != "ok" {
 					failCount.Add(1)
 				}
 				if s.deps.Jobs != nil {
@@ -762,6 +779,12 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 		} else if finalFailed > 0 {
 			msg = fmt.Sprintf("检查完成（%d 个源部分失败或需处理）：发现 %d 项新内容", finalFailed, finalNew)
 		}
+		if n := limitedCount.Load(); n > 0 && jobCtx.Err() == nil {
+			msg = fmt.Sprintf("本轮发现 %d 项新内容，%d 个源达到上限，需继续检查", finalNew, n)
+			if finalFailed > 0 {
+				msg += fmt.Sprintf("，%d 个源检查失败", finalFailed)
+			}
+		}
 		_, _ = s.deps.Jobs.Finish(active.jobID, activity.FinishOptions{
 			Status:  status,
 			Current: &finalDone,
@@ -769,7 +792,6 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 			Message: &msg,
 		})
 	}
-	s.publishSubscriptionsUpdated(datasetID, "", "checked")
 }
 
 // CancelCheck cancels the active subscription check job matching jobID.
