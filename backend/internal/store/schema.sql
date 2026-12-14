@@ -337,7 +337,7 @@ CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_source_site ON gallery_a
 CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_published_at ON gallery_asset_provenance(published_at);
 CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_author ON gallery_asset_provenance(author);
 
--- Dataset subscription sources, discovered update inbox items, and check runs (v23).
+-- Dataset subscription sources, discovered update inbox items, and check runs (v23, check revisions and collectible pages in v24).
 CREATE TABLE IF NOT EXISTS dataset_subscriptions (
  id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
  canonical_key TEXT NOT NULL, site TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
@@ -348,6 +348,7 @@ CREATE TABLE IF NOT EXISTS dataset_subscriptions (
  last_check_status TEXT NOT NULL DEFAULT 'never', last_checked_at REAL, last_success_at REAL,
  last_error_code TEXT NOT NULL DEFAULT '', last_error_message TEXT NOT NULL DEFAULT '',
  resume_cursor_json TEXT NOT NULL DEFAULT '', check_limit INTEGER NOT NULL DEFAULT 200,
+ check_revision INTEGER NOT NULL DEFAULT 0,
  created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(dataset_id, canonical_key)
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_subscriptions_dataset ON dataset_subscriptions(dataset_id, created_at);
@@ -362,11 +363,12 @@ CREATE TABLE IF NOT EXISTS dataset_subscription_items (
  file_ext TEXT NOT NULL DEFAULT '', file_size INTEGER NOT NULL DEFAULT 0,
  rating TEXT NOT NULL DEFAULT '', score INTEGER NOT NULL DEFAULT 0,
  media_count INTEGER NOT NULL DEFAULT 1, downloadable INTEGER NOT NULL DEFAULT 1,
+ image_pages_json TEXT,
  unavailable_reason TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
  tags_json TEXT NOT NULL DEFAULT '{}', published_at INTEGER,
  status TEXT NOT NULL DEFAULT 'pending', crawl_batch_id TEXT, reused_asset_id TEXT,
  first_seen_run_id TEXT NOT NULL DEFAULT '', discovered_at REAL NOT NULL,
- decided_at REAL, updated_at REAL NOT NULL, UNIQUE(subscription_id, work_id)
+ decided_at REAL, updated_at REAL NOT NULL, UNIQUE(subscription_id, site, work_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sub_items_dataset_status ON dataset_subscription_items(dataset_id, status, discovered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sub_items_sub_status ON dataset_subscription_items(subscription_id, status, discovered_at DESC);

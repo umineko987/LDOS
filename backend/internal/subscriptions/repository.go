@@ -523,7 +523,7 @@ func (s *Service) insertDiscoveredItems(ctx context.Context, items []discoveredI
 				media_count,downloadable,unavailable_reason,source_url,tags_json,published_at,
 				status,crawl_batch_id,reused_asset_id,first_seen_run_id,discovered_at,decided_at,updated_at
 			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,NULL,?,?,NULL,?)
-			ON CONFLICT(subscription_id, work_id) DO NOTHING`,
+			ON CONFLICT(subscription_id, site, work_id) DO NOTHING`,
 				uuid.NewString(), item.DatasetID, item.SubscriptionID, item.Site, item.WorkID,
 				item.CanonicalURL, item.Title, item.Author, preview, cropJSON,
 				item.Width, item.Height, item.FileExt, item.FileSize, item.Rating, item.Score,

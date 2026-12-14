@@ -9,11 +9,12 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 23
+const CurrentSchemaVersion = 24
 const captionOwnerSchemaVersion = 19
 const redesignV21SchemaVersion = 21
 const provenanceV22SchemaVersion = 22
 const subscriptionsV23SchemaVersion = 23
+const subscriptionIdentitySchemaVersion = 24
 
 //go:embed schema.sql
 var schemaSQL string
@@ -47,6 +48,7 @@ var additiveColumns = []struct{ table, name, definition string }{
 	{"dataset_decisions", "previous_decision", "TEXT"},
 	{"dataset_decisions", "previous_reason", "TEXT NOT NULL DEFAULT ''"},
 	{"datasets", "lifecycle_state", "TEXT NOT NULL DEFAULT 'active'"},
+	{"dataset_subscriptions", "check_revision", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) initialize(ctx context.Context) error {
@@ -67,8 +69,22 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		// DDL and the final marker share one transaction. Missing FTS5 is fatal,
 		// never a reason to produce a task-only database marked as current.
+		// SQLite cannot alter the v23 UNIQUE constraint in place. Rename first
+		// so schemaSQL creates the replacement table and its indexes once.
+		var rebuildInbox bool
+		if version < subscriptionIdentitySchemaVersion {
+			rebuildInbox, err = prepareSubscriptionItemsV24(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return fmt.Errorf("create complete SQLite schema (FTS5 required): %w", err)
+		}
+		if rebuildInbox {
+			if err := migrateSubscriptionItemsV24(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if err := migrateLegacyRecords(ctx, tx, version); err != nil {
 			return err
