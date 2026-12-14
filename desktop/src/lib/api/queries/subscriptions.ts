@@ -39,6 +39,7 @@ export interface SubscriptionInboxFilter {
 }
 
 export const INBOX_PAGE_SIZE = 60;
+export const INBOX_ACTION_LIMIT = 500;
 
 function inboxFilterKey(filter: SubscriptionInboxFilter) {
   return {

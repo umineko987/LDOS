@@ -655,3 +655,89 @@ test("编辑图池、收藏分组或收藏地址时只提交新来源身份", as
     expect(source?.id).not.toContain("123");
   }
 });
+
+test("连续忽略后旧提示只撤销本次操作，Z 仍撤销最近一次", async ({ page }) => {
+  const { dsId, decisionCalls } = await setupInbox(page);
+  await page.goto(`#/datasets/${dsId}/collect/subscriptions`);
+  const card = (id: string) => page.locator(`[data-inbox-card="${id}"] button`).first();
+  await card("item-1").click();
+  await page.getByTestId("subs-ignore-btn").click();
+  await expect(card("item-1")).toBeHidden();
+  await page.getByTestId("subs-select-all").click();
+  await page.keyboard.press("x");
+  await expect(page.getByTestId("subs-undo-btn")).toBeEnabled();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已忽略 2 项" })).toBeVisible();
+  const older = page.locator("[data-sonner-toast]", { hasText: "已忽略 1 项" });
+  await page.locator("[data-sonner-toast]", { hasText: "已忽略 2 项" }).hover();
+  await older.getByRole("button", { name: "撤销" }).click();
+  await expect(card("item-1")).toBeEnabled();
+  expect(decisionCalls.at(-1)).toEqual({ action: "restore", item_ids: ["item-1"] });
+  await page.keyboard.press("z");
+  await expect(card("item-2")).toBeVisible();
+  expect(decisionCalls.at(-1)).toEqual({ action: "restore", item_ids: ["item-2", "item-3"] });
+});
+
+test("采入和忽略在请求返回前互斥，覆盖按钮、快捷键和右键菜单", async ({ page }) => {
+  const { dsId, decisionCalls, collectKeys } = await setupInbox(page);
+  const collect = Promise.withResolvers<void>();
+  const ignore = Promise.withResolvers<void>();
+  await page.route("**/subscriptions/inbox/collect", async (route) => {
+    await collect.promise;
+    await route.fallback();
+  });
+  await page.route("**/subscriptions/inbox/decision", async (route) => {
+    await ignore.promise;
+    await route.fallback();
+  });
+  const actions: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/subscriptions/inbox/")) actions.push(req.url().split("/").at(-1)!);
+  });
+  await page.goto(`#/datasets/${dsId}/collect/subscriptions`);
+  const first = page.locator('[data-inbox-card="item-1"]');
+  await first.locator("button").first().click();
+  await page.getByTestId("subs-collect-btn").click();
+  await expect(page.getByTestId("subs-ignore-btn")).toBeDisabled();
+  await page.keyboard.press("x");
+  await first.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "忽略此项" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  collect.resolve();
+  await expect(first).toBeHidden();
+  expect(collectKeys).toHaveLength(1);
+  expect(actions).toEqual(["collect"]);
+  await page.locator('[data-inbox-card="item-2"] button').first().click();
+  await page.getByTestId("subs-ignore-btn").click();
+  await expect(page.getByTestId("subs-collect-btn")).toBeDisabled();
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.keyboard.press("Enter");
+  ignore.resolve();
+  await expect(page.locator('[data-inbox-card="item-2"]')).toBeHidden();
+  expect(decisionCalls).toEqual([{ action: "ignore", item_ids: ["item-2"] }]);
+  expect(actions).toEqual(["collect", "decision"]);
+});
+
+test("跨页全选、追加和范围选择均遵守 500 项操作上限", async ({ page }) => {
+  const items = Array.from({ length: 501 }, (_, i) => makeInboxItem({ id: `p-${i}`, work_id: `${i}`, preview_url: "" }));
+  // 第 501 项来自另一个订阅，忽略会按作品联动，撤销必须分两次恢复全部受影响项。
+  items[500] = { ...items[500]!, work_id: items[0]!.work_id, subscription_id: "sub-dan-2" };
+  const { dsId, decisionCalls } = await setupInbox(page, { items });
+  await page.goto(`#/datasets/${dsId}/collect/subscriptions`);
+  for (let i = 0; i < 8; i++) await page.getByTestId("subs-load-more").click();
+  const last = page.locator('[data-inbox-card="p-500"]');
+  await expect(last).toBeVisible();
+  await expect(page.getByTestId("subs-select-all")).toContainText("选择前 500 项");
+  await page.keyboard.press("a");
+  await expect(page.getByTestId("subs-selection-summary")).toContainText("已选 500 项");
+  await last.locator("button").first().click({ modifiers: ["Shift"] });
+  await last.locator("button").first().click();
+  await expect(last).toHaveAttribute("data-selected", "false");
+  await page.getByTestId("subs-ignore-btn").click();
+  await expect.poll(() => decisionCalls[0]?.item_ids).toEqual(items.slice(0, 500).map((item) => item.id));
+  await expect(page.getByTestId("subs-undo-btn")).toBeEnabled();
+  await page.keyboard.press("z");
+  await expect.poll(() => decisionCalls.slice(1)).toEqual([
+    { action: "restore", item_ids: items.slice(0, 500).map((item) => item.id) },
+    { action: "restore", item_ids: ["p-500"] },
+  ]);
+});

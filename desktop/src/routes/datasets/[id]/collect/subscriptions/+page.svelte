@@ -25,6 +25,7 @@
     collectInboxItems,
     decideInboxItems,
     deleteSubscription,
+    INBOX_ACTION_LIMIT,
     invalidateSubscriptions,
     patchSubscription,
     startSubscriptionCheck,
@@ -86,8 +87,8 @@
 
   let checkingBusy = $state(false);
   let cancellingBusy = $state(false);
-  let collectingBusy = $state(false);
-  let decidingBusy = $state(false);
+  let inboxAction = $state<"collect" | "ignore" | "restore" | null>(null);
+  const inboxBusy = $derived(inboxAction !== null);
   let lastIgnoredIds = $state<string[]>([]);
 
   onMount(() => {
@@ -214,19 +215,25 @@
   }
 
   function onCardClick(index: number, event: MouseEvent) {
-    if (!selectable) return;
+    if (!selectable || inboxBusy) return;
     const item = inboxItems[index];
     if (!item) return;
+    const previous = selection.ids;
     selection.click(itemOrder, item.id, {
       range: event.shiftKey,
       toggle: !event.shiftKey || event.ctrlKey || event.metaKey,
     });
+    if (selection.size > INBOX_ACTION_LIMIT) {
+      selection.selectAll([...previous]);
+      toast.info(m.subs_selection_limit({ limit: INBOX_ACTION_LIMIT }));
+      return;
+    }
     focus = index;
   }
 
   function selectAllCurrent() {
-    if (!selectable || inboxItems.length === 0) return;
-    selection.selectAll(itemOrder);
+    if (!selectable || inboxBusy || inboxItems.length === 0) return;
+    selection.selectAll(itemOrder.slice(0, INBOX_ACTION_LIMIT));
   }
 
   // ---- 检查操作 ----
@@ -300,30 +307,45 @@
   // ---- 待审箱决策与采入 ----
 
   async function applyDecision(itemIds: readonly string[], action: "ignore" | "restore") {
-    if (itemIds.length === 0 || decidingBusy) return;
-    decidingBusy = true;
+    if (itemIds.length === 0 || inboxBusy) return;
+    inboxAction = action;
+    const datasetId = id;
+    const changed: string[] = [];
     try {
-      const res = await decideInboxItems(api, id, { item_ids: [...itemIds], action });
+      // 忽略会联动同一作品的重复待审项，需撤销的 ID 可能超过一次请求的上限。
+      for (let offset = 0; offset < itemIds.length; offset += INBOX_ACTION_LIMIT) {
+        const item_ids = itemIds.slice(offset, offset + INBOX_ACTION_LIMIT);
+        const res = await decideInboxItems(api, datasetId, { item_ids, action });
+        changed.push(...res.item_ids);
+        if (action === "restore") {
+          const restored = new Set(item_ids);
+          lastIgnoredIds = lastIgnoredIds.filter((itemId) => !restored.has(itemId));
+        }
+      }
       selection.clear();
       collectTracker.reset();
-      invalidateSubscriptions(client, id);
-
-      if (action === "ignore") {
-        lastIgnoredIds = [...res.item_ids];
-        toast.success(m.subs_decision_ignored({ count: res.changed_count }), {
+      if (!changed.length) {
+        toast.info(m.subs_decision_unchanged());
+      } else if (action === "ignore") {
+        lastIgnoredIds = changed;
+        toast.success(m.subs_decision_ignored({ count: changed.length }), {
           action: {
             label: m.subs_action_undo(),
-            onClick: () => void undoLastIgnore(),
+            onClick: (event) => {
+              if (inboxBusy) return event.preventDefault();
+              if (id === datasetId) void applyDecision(changed, "restore");
+            },
           },
         });
       } else {
-        lastIgnoredIds = [];
-        toast.success(m.subs_decision_restored({ count: res.changed_count }));
+        toast.success(m.subs_decision_restored({ count: changed.length }));
       }
     } catch (error) {
+      if (changed.length) toast.info(m.subs_decision_restored({ count: changed.length }));
       toast.error(apiErrorMessage(error));
     } finally {
-      decidingBusy = false;
+      await invalidateSubscriptions(client, datasetId);
+      inboxAction = null;
     }
   }
 
@@ -337,17 +359,17 @@
   }
 
   async function handleCollectSelected() {
-    if (status !== "pending" || collectingBusy) return;
+    if (status !== "pending" || inboxBusy) return;
     const targetIds = selectionSummary.actionableIds;
     if (targetIds.length === 0) return;
-    collectingBusy = true;
+    inboxAction = "collect";
     const { item_ids, key } = collectTracker.attemptFor(targetIds);
 
     try {
       const res = await collectInboxItems(api, id, { item_ids: [...item_ids] }, key);
       collectTracker.reset();
       selection.clear();
-      invalidateSubscriptions(client, id, true);
+      await invalidateSubscriptions(client, id, true);
       invalidateForDatasetEvent(client, "dataset.updated", { dataset_id: id, reason: "roots" });
 
       const base =
@@ -374,7 +396,7 @@
     } catch (error) {
       toast.error(apiErrorMessage(error));
     } finally {
-      collectingBusy = false;
+      inboxAction = null;
     }
   }
 
@@ -408,7 +430,7 @@
       label: m.subs_key_select_all,
       group,
       inInput: false,
-      when: () => selectable && inboxItems.length > 0,
+      when: () => selectable && !inboxBusy && inboxItems.length > 0,
       run: selectAllCurrent,
     },
     {
@@ -416,7 +438,7 @@
       keys: ["x", "delete"],
       label: m.subs_key_ignore,
       group,
-      when: () => selectable && (selection.size > 0 || focus >= 0),
+      when: () => selectable && !inboxBusy && (selection.size > 0 || focus >= 0),
       run: handleDecisionKey,
     },
     {
@@ -424,7 +446,7 @@
       keys: "z",
       label: m.subs_key_undo,
       group,
-      when: () => lastIgnoredIds.length > 0 && !decidingBusy,
+      when: () => lastIgnoredIds.length > 0 && !inboxBusy,
       run: () => void undoLastIgnore(),
     },
     {
@@ -432,7 +454,7 @@
       keys: "enter",
       label: m.subs_key_collect,
       group,
-      when: () => status === "pending" && selectionSummary.actionableIds.length > 0 && !collectingBusy,
+      when: () => status === "pending" && selectionSummary.actionableIds.length > 0 && !inboxBusy,
       run: (event) => {
         const target = event?.target;
         if (target instanceof Element && target.closest(CONTROLS)) return false;
@@ -573,11 +595,14 @@
               type="button"
               variant="ghost"
               size="xs"
+              disabled={inboxBusy}
               data-testid="subs-select-all"
               onclick={selectAllCurrent}
             >
               <CheckSquareIcon class="size-3" aria-hidden="true" />
-              {m.subs_action_select_all()}
+              {itemOrder.length > INBOX_ACTION_LIMIT
+                ? m.subs_action_select_first({ limit: INBOX_ACTION_LIMIT })
+                : m.subs_action_select_all()}
               <Kbd>A</Kbd>
             </Button>
             {#if selection.size > 0}
@@ -678,7 +703,7 @@
                 {previews}
                 selected={selection.has(item.id)}
                 focused={focus === idx}
-                {selectable}
+                selectable={selectable && !inboxBusy}
                 showSubscriptionLabel={selectedSubId === null}
                 onclick={onCardClick}
                 onignore={(target) => void applyDecision([target.id], "ignore")}
@@ -758,7 +783,7 @@
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={decidingBusy}
+                disabled={inboxBusy}
                 data-testid="subs-undo-btn"
                 onclick={() => void undoLastIgnore()}
               >
@@ -771,7 +796,7 @@
               type="button"
               variant="outline"
               size="sm"
-              disabled={selection.size === 0 || decidingBusy}
+              disabled={selection.size === 0 || inboxBusy}
               data-testid="subs-ignore-btn"
               onclick={() => void applyDecision(selection.targets(itemOrder, focus), "ignore")}
             >
@@ -783,11 +808,11 @@
               type="button"
               variant="primary"
               size="sm"
-              disabled={selectionSummary.actionableIds.length === 0 || collectingBusy}
+              disabled={selectionSummary.actionableIds.length === 0 || inboxBusy}
               data-testid="subs-collect-btn"
               onclick={() => void handleCollectSelected()}
             >
-              {#if collectingBusy}
+              {#if inboxAction === "collect"}
                 <LoaderCircleIcon class="size-3.5 animate-spin" aria-hidden="true" />
                 {m.subs_action_collecting()}
               {:else}
@@ -801,7 +826,7 @@
               type="button"
               variant="outline"
               size="sm"
-              disabled={selection.size === 0 || decidingBusy}
+              disabled={selection.size === 0 || inboxBusy}
               data-testid="subs-restore-btn"
               onclick={() => void applyDecision(selection.targets(itemOrder, focus), "restore")}
             >

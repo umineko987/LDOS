@@ -240,13 +240,13 @@
         </ContextMenu.Item>
       {/if}
       {#if item.status === "pending" && onignore}
-        <ContextMenu.Item onclick={() => onignore(item)}>
+        <ContextMenu.Item disabled={!selectable} onclick={() => onignore(item)}>
           <EyeOffIcon class="size-4" />
           {m.subs_action_ignore_one()}
         </ContextMenu.Item>
       {/if}
       {#if item.status === "ignored" && onrestore}
-        <ContextMenu.Item onclick={() => onrestore(item)}>
+        <ContextMenu.Item disabled={!selectable} onclick={() => onrestore(item)}>
           <RotateCcwIcon class="size-4" />
           {m.subs_action_restore_one()}
         </ContextMenu.Item>
