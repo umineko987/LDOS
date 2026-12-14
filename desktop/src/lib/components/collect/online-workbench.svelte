@@ -1,5 +1,7 @@
 <script lang="ts">
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
+  import BookmarkCheckIcon from "@lucide/svelte/icons/bookmark-check";
+  import BookmarkPlusIcon from "@lucide/svelte/icons/bookmark-plus";
   import CheckIcon from "@lucide/svelte/icons/check";
   import CompassIcon from "@lucide/svelte/icons/compass";
   import Link2Icon from "@lucide/svelte/icons/link-2";
@@ -40,6 +42,13 @@
     type DatasetDetail,
   } from "#lib/api/queries/datasets.ts";
   import { accounts, accountsQuery, networkKeys } from "#lib/api/queries/network.ts";
+  import {
+    createSubscriptions,
+    invalidateSubscriptions,
+    subscriptionsQuery,
+    type SubscriptionCreateItem,
+  } from "#lib/api/queries/subscriptions.ts";
+  import { useSubscriptionEvents } from "#lib/api/queries/subscriptions-live.svelte.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -74,6 +83,12 @@
     type SourceSelectionState,
   } from "#lib/domain/collect-range.ts";
   import { accountsView, authorizingSite } from "#lib/domain/network.ts";
+  import {
+    buildEhSearchSource,
+    buildSubscriptionSeeds,
+    isSubscribableSource,
+    normalizeSourceSignature,
+  } from "#lib/domain/subscriptions.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { prefs } from "#lib/prefs/prefs.svelte.ts";
   import { COLLECT_SITES, type CollectSite } from "#lib/prefs/prefs.ts";
@@ -149,7 +164,19 @@
   const resolving = $derived(lookups.some((group) => !group.response && group.error === undefined));
   let submitError = $state<string | null>(null);
   let submitting = $state(false);
+  let subscribeOnSubmit = $state(false);
+  let subscribingSourceId = $state<string | null>(null);
   let pendingAuthSite = $state<string | null>(null);
+
+  const subscriptionsHref = $derived(`#/datasets/${encodeURIComponent(datasetId)}/collect/subscriptions`);
+  const subsQuery = createQuery(() => ({
+    ...subscriptionsQuery(api, datasetId),
+    retry: false,
+  }));
+  useSubscriptionEvents(() => datasetId);
+  const subscribedSignatures = $derived(
+    new Set((subsQuery.data?.items ?? []).map((item) => normalizeSourceSignature(item.source))),
+  );
 
   const entityKindOptions = $derived<{ value: CollectEntityKind; label: string }[]>([
     { value: "auto", label: m.collect_entity_kind_auto() },
@@ -344,6 +371,25 @@
     }
     return compileSubmitSources(entries);
   });
+
+  const subscribableCompiled = $derived(
+    compiledSubmit.filter(
+      ({ source }) => isSubscribableSource(source) && !subscribedSignatures.has(normalizeSourceSignature(source)),
+    ),
+  );
+
+  const ehSearchCandidate = $derived.by(() => {
+    if (isUrlInput) return null;
+    const q = input.trim();
+    if (!q) return null;
+    const hasEhLookup = lookups.some((group) => group.sites.includes("exhentai") && group.response);
+    if (!hasEhLookup) return null;
+    return buildEhSearchSource(q);
+  });
+
+  const ehSearchSubscribed = $derived(
+    ehSearchCandidate ? subscribedSignatures.has(normalizeSourceSignature(ehSearchCandidate)) : false,
+  );
 
   const footerTotals = $derived.by(() => {
     let exactSum = 0;
@@ -677,6 +723,36 @@
     submitError = null;
   }
 
+  function buildCreateItem(source: CollectSourceSpec): SubscriptionCreateItem {
+    const loaded = pagesBySource[source.id]?.items ?? [];
+    const seeds = buildSubscriptionSeeds(source, loaded);
+    return {
+      source,
+      label: source.label,
+      ...(resolvedEntity?.canonical_tag ? { entity_tag: resolvedEntity.canonical_tag } : {}),
+      init_baseline: seeds.init_baseline,
+      ...(seeds.seed_head_ids ? { seed_head_ids: [...seeds.seed_head_ids] } : {}),
+      ...(seeds.seed_member_ids ? { seed_member_ids: [...seeds.seed_member_ids] } : {}),
+    };
+  }
+
+  async function subscribeOne(source: CollectSourceSpec) {
+    if (subscribingSourceId) return;
+    subscribingSourceId = source.id;
+    try {
+      await createSubscriptions(api, datasetId, {
+        sources: [buildCreateItem(source)],
+        skip_existing: true,
+      });
+      invalidateSubscriptions(client, datasetId);
+      toast.success(m.collect_v2_sub_added({ label: source.label }));
+    } catch (error) {
+      if (!isAbortError(error)) toast.error(apiErrorMessage(error));
+    } finally {
+      subscribingSourceId = null;
+    }
+  }
+
   async function handleSubmit() {
     if (compiledSubmit.length === 0 || submitting) return;
     submitting = true;
@@ -684,10 +760,30 @@
 
     const { body, key } = submitTracker.attemptFor({ sources: compiledSubmit });
     const entityToBind = resolvedEntity;
+    const toSubscribe: SubscriptionCreateItem[] = subscribeOnSubmit
+      ? subscribableCompiled.map(({ source }) => buildCreateItem(source))
+      : [];
 
     try {
       const res = await submitCollect(api, datasetId, body, key);
       submitTracker.reset();
+
+      if (toSubscribe.length > 0) {
+        try {
+          const subRes = await createSubscriptions(api, datasetId, {
+            sources: toSubscribe,
+            skip_existing: true,
+          });
+          invalidateSubscriptions(client, datasetId);
+          if (subRes.created.length > 0) {
+            toast.success(m.collect_v2_sub_on_submit_done({ count: subRes.created.length }));
+          }
+        } catch (subErr) {
+          if (!isAbortError(subErr)) {
+            toast.error(m.collect_v2_sub_on_submit_partial({ reason: apiErrorMessage(subErr) }));
+          }
+        }
+      }
 
       if (entityToBind?.canonical_tag) {
         void (async () => {
@@ -1072,11 +1168,43 @@
         {:else if !response && sites}
           <p class="text-xs text-fg3" role="status">{m.collect_v2_sites_pending({ sites })}</p>
         {:else if feedback}
-          {#if feedback.summary}
-            <p class={["text-sm text-fg", !siteSearch && "font-medium"]} role="status"
-              data-testid={siteSearch ? "collect-site-status" : "collect-artist-status"}>
-              {feedback.summary}
-            </p>
+          {#if feedback.summary || (group.sites.includes("exhentai") && ehSearchCandidate)}
+            <div class="flex flex-wrap items-center gap-2">
+              {#if feedback.summary}
+                <p class={["text-sm text-fg", !siteSearch && "font-medium"]} role="status"
+                  data-testid={siteSearch ? "collect-site-status" : "collect-artist-status"}>
+                  {feedback.summary}
+                </p>
+              {/if}
+              {#if group.sites.includes("exhentai") && ehSearchCandidate}
+                {#if ehSearchSubscribed}
+                  <a
+                    href={subscriptionsHref}
+                    class="inline-flex items-center gap-1 rounded-full border border-ok/35 bg-ok-12/50 px-2 py-0.5 text-2xs font-medium text-ok"
+                    data-testid="collect-subscribed-eh-search"
+                  >
+                    <BookmarkCheckIcon class="size-3" aria-hidden="true" />
+                    {m.collect_v2_sub_eh_already()}
+                  </a>
+                {:else}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={subscribingSourceId === ehSearchCandidate.id}
+                    data-testid="collect-subscribe-eh-search"
+                    onclick={() => void subscribeOne(ehSearchCandidate)}
+                  >
+                    {#if subscribingSourceId === ehSearchCandidate.id}
+                      <LoaderCircleIcon class="size-3 animate-spin" aria-hidden="true" />
+                    {:else}
+                      <BookmarkPlusIcon class="size-3" aria-hidden="true" />
+                    {/if}
+                    {m.collect_v2_sub_eh_action({ query: ehSearchCandidate.query ?? "" })}
+                  </Button>
+                {/if}
+              {/if}
+            </div>
           {/if}
           {#if feedback.notice}
             <p class="text-xs text-warn" role="status">{feedback.notice}</p>
@@ -1138,9 +1266,13 @@
       siteStatuses={effectiveSiteStatuses}
       {resolvedEntity}
       authorizingSite={pendingAuthSite}
+      {subscribedSignatures}
+      {subscribingSourceId}
+      {subscriptionsHref}
       onselectsource={selectSource}
       ontoggleenabled={(sourceId) =>
         patchSelection(sourceId, (cur) => toggleSourceEnabled(cur))}
+      onsubscribesource={(source) => void subscribeOne(source)}
       onauthorizesite={(site) => void authorizeSite(site)}
       onclearall={clearAll}
     />
@@ -1328,7 +1460,18 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-3">
+      {#if subscribableCompiled.length > 0}
+        <label class="flex items-center gap-1.5 text-xs text-fg2 select-none" data-testid="collect-subscribe-on-submit">
+          <Checkbox
+            checked={subscribeOnSubmit}
+            onCheckedChange={(value) => {
+              subscribeOnSubmit = value === true;
+            }}
+          />
+          <span>{m.collect_v2_sub_on_submit()}</span>
+        </label>
+      {/if}
       <Button type="button" variant="ghost" size="sm" onclick={onback}>
         {m.collect_v2_back_to_collect()}
       </Button>

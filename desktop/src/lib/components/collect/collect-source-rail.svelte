@@ -1,6 +1,9 @@
 <script lang="ts">
-  import Trash2Icon from "@lucide/svelte/icons/trash-2";
+  import BookmarkCheckIcon from "@lucide/svelte/icons/bookmark-check";
+  import BookmarkPlusIcon from "@lucide/svelte/icons/bookmark-plus";
   import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+  import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
+  import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import AlertTriangleIcon from "@lucide/svelte/icons/triangle-alert";
 
   import { Badge } from "#lib/components/ui/badge/index.ts";
@@ -12,6 +15,7 @@
     type CollectSourceSpec,
     type SourceSelectionState,
   } from "#lib/domain/collect-range.ts";
+  import { isSubscribableSource, normalizeSourceSignature } from "#lib/domain/subscriptions.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -23,8 +27,12 @@
     siteStatuses,
     resolvedEntity = null,
     authorizingSite = null,
+    subscribedSignatures = new Set<string>(),
+    subscribingSourceId = null,
+    subscriptionsHref,
     onselectsource,
     ontoggleenabled,
+    onsubscribesource,
     onauthorizesite,
     onclearall,
   }: {
@@ -35,8 +43,12 @@
     siteStatuses: readonly CollectSiteStatus[];
     resolvedEntity?: CollectResolvedEntity | null;
     authorizingSite?: string | null;
+    subscribedSignatures?: ReadonlySet<string>;
+    subscribingSourceId?: string | null;
+    subscriptionsHref?: string;
     onselectsource: (sourceId: string) => void;
     ontoggleenabled: (sourceId: string) => void;
+    onsubscribesource?: (source: CollectSourceSpec) => void;
     onauthorizesite?: (site: string) => void;
     onclearall: () => void;
   } = $props();
@@ -83,7 +95,7 @@
       case "work": case "single_work":
         return source.site === "pixiv" ? m.collect_v2_source_type_work() : m.collect_v2_source_type_post();
       case "gallery": case "eh_gallery": return m.collect_v2_source_type_gallery();
-      case "search": return m.collect_v2_source_type_search();
+      case "search": case "eh_search": return m.collect_v2_source_type_search();
       case "pool": return m.collect_v2_source_type_pool();
       case "group": case "favorite_group": return m.collect_v2_source_type_group();
       case "favorites": return m.collect_v2_source_type_favorites();
@@ -192,39 +204,87 @@
               {@const active = source.id === activeSourceId}
               {@const checked = state?.enabled ?? false}
               {@const summary = state ? describeSourceSelection(source, state) : m.collect_v2_source_skipped()}
+              {@const subscribable = isSubscribableSource(source)}
+              {@const subscribed = subscribable && subscribedSignatures.has(normalizeSourceSignature(source))}
               <div
                 class={cn(
-                  "flex items-center gap-2 rounded-md border px-2 py-2 transition-colors",
+                  "flex items-center gap-1 rounded-md border px-2 py-2 transition-colors",
                   active ? "border-line2 bg-bg2" : "border-transparent hover:bg-bg2/60",
                 )}
-                data-source-id={source.id}
-                data-source-active={active ? "true" : "false"}
               >
-                <Checkbox
-                  checked={checked}
-                  aria-label={source.label}
-                  onCheckedChange={() => ontoggleenabled(source.id)}
-                />
-                <button
-                  type="button"
-                  class="flex min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-gold"
-                  onclick={() => onselectsource(source.id)}
+                <div
+                  class="flex min-w-0 flex-1 items-center gap-2"
+                  data-source-id={source.id}
+                  data-source-active={active ? "true" : "false"}
                 >
-                  <div class="flex flex-wrap items-center justify-between gap-1.5">
-                    <Badge variant="outline" class="px-1.5 py-0 text-2xs">
-                      {sourceTypeLabel(source)}
-                    </Badge>
-                    <span
-                      class={cn(
-                        "text-2xs tabular-nums",
-                        checked ? "font-medium text-fg" : "text-fg3",
-                      )}
+                  <Checkbox
+                    checked={checked}
+                    aria-label={source.label}
+                    onCheckedChange={() => ontoggleenabled(source.id)}
+                  />
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                    onclick={() => onselectsource(source.id)}
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      <Badge variant="outline" class="px-1.5 py-0 text-2xs">
+                        {sourceTypeLabel(source)}
+                      </Badge>
+                      <span
+                        class={cn(
+                          "text-2xs tabular-nums",
+                          checked ? "font-medium text-fg" : "text-fg3",
+                        )}
+                      >
+                        {summary}
+                      </span>
+                    </div>
+                    <span class="truncate text-xs font-medium text-fg">{source.label}</span>
+                  </button>
+                </div>
+                {#if subscribable}
+                  {#if subscribed}
+                    {#if subscriptionsHref}
+                      <a
+                        href={subscriptionsHref}
+                        class="flex size-6 shrink-0 items-center justify-center rounded text-ok transition-colors hover:bg-bg3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                        title={m.collect_v2_sub_already_title()}
+                        aria-label={m.collect_v2_sub_already()}
+                        data-subscribed="true"
+                        data-testid={`collect-source-subscribed-${source.id}`}
+                      >
+                        <BookmarkCheckIcon class="size-3.5" aria-hidden="true" />
+                      </a>
+                    {:else}
+                      <span
+                        class="flex size-6 shrink-0 items-center justify-center rounded text-ok"
+                        title={m.collect_v2_sub_already()}
+                        data-subscribed="true"
+                      >
+                        <BookmarkCheckIcon class="size-3.5" aria-hidden="true" />
+                      </span>
+                    {/if}
+                  {:else if onsubscribesource}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      class="shrink-0 text-fg3 hover:text-fg"
+                      disabled={subscribingSourceId === source.id}
+                      title={m.collect_v2_sub_add()}
+                      aria-label={m.collect_v2_sub_add()}
+                      data-testid={`collect-source-subscribe-${source.id}`}
+                      onclick={() => onsubscribesource(source)}
                     >
-                      {summary}
-                    </span>
-                  </div>
-                  <span class="truncate text-xs font-medium text-fg">{source.label}</span>
-                </button>
+                      {#if subscribingSourceId === source.id}
+                        <LoaderCircleIcon class="size-3.5 animate-spin" aria-hidden="true" />
+                      {:else}
+                        <BookmarkPlusIcon class="size-3.5" aria-hidden="true" />
+                      {/if}
+                    </Button>
+                  {/if}
+                {/if}
               </div>
             {/snippet}
             {#each group.primary as source (source.id)}
