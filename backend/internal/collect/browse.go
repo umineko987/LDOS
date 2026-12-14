@@ -455,6 +455,16 @@ func (s *Service) projectTimelineRow(site string, row map[string]any, sourceKeys
 }
 
 func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, posts []discovery.DanbooruPost) (map[string]string, map[string]bool, error) {
+	ids := make([]string, len(posts))
+	for i, post := range posts {
+		ids[i] = post.ID
+	}
+	return s.DanbooruLocalAssets(ctx, datasetID, ids)
+}
+
+// DanbooruLocalAssets resolves local gallery asset IDs and dataset membership
+// for the given Danbooru post IDs, checking live files on disk.
+func (s *Service) DanbooruLocalAssets(ctx context.Context, datasetID string, postIDs []string) (map[string]string, map[string]bool, error) {
 	local, members := map[string]string{}, map[string]bool{}
 	if s.deps.MemberRows != nil {
 		rows, err := s.deps.MemberRows(ctx, datasetID)
@@ -465,18 +475,18 @@ func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, pos
 			members[fmt.Sprint(row["asset_id"])] = true
 		}
 	}
-	if len(posts) == 0 || s.deps.Store == nil {
+	if len(postIDs) == 0 || s.deps.Store == nil {
 		return local, members, nil
 	}
-	args := make([]any, len(posts))
-	for i, post := range posts {
-		args[i] = post.ID
+	args := make([]any, len(postIDs))
+	for i, id := range postIDs {
+		args[i] = id
 	}
 	query := `SELECT i.post_id,a.id
 		FROM danbooru_import_items i
 		JOIN gallery_sources s ON s.batch_id=i.batch_id
 		JOIN gallery_assets a ON a.source_id=s.id AND a.name=i.file_name
-		WHERE i.post_id IN (` + strings.TrimRight(strings.Repeat("?,", len(posts)), ",") + `)
+		WHERE i.post_id IN (` + strings.TrimRight(strings.Repeat("?,", len(postIDs)), ",") + `)
 		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded' AND s.availability='available'
 		ORDER BY a.id`
 	found, err := s.deps.Store.QueryRows(ctx, query, args...)
@@ -504,11 +514,7 @@ func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, pos
 		}
 	}
 	if s.nativeCollection() {
-		ids := make([]string, 0, len(posts))
-		for _, p := range posts {
-			ids = append(ids, p.ID)
-		}
-		found, err := datasets.NativeImageAssets(ctx, s.deps.Store, datasetID, "danbooru", ids)
+		found, err := datasets.NativeImageAssets(ctx, s.deps.Store, datasetID, "danbooru", postIDs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -520,6 +526,11 @@ func (s *Service) danbooruLocalAssets(ctx context.Context, datasetID string, pos
 		}
 	}
 	return local, members, nil
+}
+
+// DatasetSourceKeys returns legacy crawl task source keys present in the dataset.
+func (s *Service) DatasetSourceKeys(ctx context.Context, datasetID string) (map[string]bool, error) {
+	return s.datasetSourceKeys(ctx, datasetID)
 }
 
 func (s *Service) datasetSourceKeys(ctx context.Context, datasetID string) (map[string]bool, error) {
@@ -545,6 +556,11 @@ func (s *Service) datasetSourceKeys(ctx context.Context, datasetID string) (map[
 		}
 	}
 	return keys, nil
+}
+
+// NormalizeEHGalleryURL normalizes a concrete EH gallery URL or returns "".
+func NormalizeEHGalleryURL(raw string) string {
+	return normalizeEHGalleryURL(raw)
 }
 
 func normalizeEHGalleryURL(raw string) string {

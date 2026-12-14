@@ -30,6 +30,7 @@ import (
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/search"
 	"ldos/backend/internal/store"
+	"ldos/backend/internal/subscriptions"
 	"ldos/backend/internal/tasks"
 	"ldos/backend/internal/workbench"
 )
@@ -55,8 +56,9 @@ type businessRuntime struct {
 	discovery *discovery.Service
 	danbooru  *danboorucollect.Service
 	workbench *workbench.Service
-	knowledge *knowledge.Service
-	collect   *collect.Service
+	knowledge     *knowledge.Service
+	collect       *collect.Service
+	subscriptions *subscriptions.Service
 }
 
 func runtimePolicy(ctx context.Context, settings config.Settings, db *store.Store, site string) (scheduler.Policy, error) {
@@ -158,7 +160,13 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 	}
 	b.datasets, err = datasets.New(ctx, datasets.Dependencies{Store: db, Settings: initial, Jobs: jobs, Events: events,
 		Catalog: datasetCatalog{b.gallery}, Images: datasetImages{b.gallery},
-		CancelActive: b.cancelDatasetActive,
+		CancelActive: func(ctx context.Context, datasetID string) error {
+			var err error
+			if b.subscriptions != nil {
+				err = errors.Join(err, b.subscriptions.CancelForDeletion(ctx, datasetID))
+			}
+			return errors.Join(err, b.cancelDatasetActive(ctx, datasetID))
+		},
 		RegisterExport: func(ctx context.Context, path string, committed *os.File) (string, string, error) {
 			sourceID, directoryID, err := b.gallery.RegisterDatasetExport(ctx, path, committed)
 			return sourceID, directoryID, datasetPeerError(err)
@@ -209,9 +217,18 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 		return nil, err
 	}
 	b.collect = b.newCollect(vault, pool, options.AuthStatus)
+	b.subscriptions, err = b.newSubscriptions(jobs, events, vault)
+	if err != nil {
+		return nil, err
+	}
 	b.gallery.AddScanListener(func(id string) {
 		if err := b.datasets.OnScanCommitted(ctx, id); err != nil && ctx.Err() == nil {
 			log.Printf("dataset scan reconciliation: %v", err)
+		}
+		if b.subscriptions != nil {
+			if err := b.subscriptions.OnScanCommitted(ctx, id); err != nil && ctx.Err() == nil {
+				log.Printf("subscription scan reconciliation: %v", err)
+			}
 		}
 	})
 	if err = b.newPipeline(jobs, events, options.Downloads); err != nil {
@@ -244,6 +261,9 @@ func (b *businessRuntime) start() error {
 			log.Printf("batch reconciliation deferred: %v", err)
 		}
 	}
+	if err := b.subscriptions.Start(); err != nil {
+		return err
+	}
 	if err := b.reviews.Start(); err != nil {
 		return err
 	}
@@ -257,6 +277,9 @@ func (b *businessRuntime) stop() error {
 	var result error
 	if b.crawls != nil {
 		result = errors.Join(result, b.crawls.Stop())
+	}
+	if b.subscriptions != nil {
+		result = errors.Join(result, b.subscriptions.Stop())
 	}
 	if b.pipeline != nil {
 		result = errors.Join(result, b.pipeline.stop())
@@ -284,6 +307,7 @@ func (b *businessRuntime) register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/datasets/{dataset_id}/danbooru/collect", b.danbooru.Handler())
 	b.workbench.Register(mux)
 	b.collect.Register(mux)
+	b.subscriptions.Register(mux)
 	b.pipeline.register(mux)
 }
 
@@ -336,7 +360,15 @@ func (b *businessRuntime) batchFinished(ctx context.Context, batch map[string]an
 			}
 		}
 	}
-	return b.datasets.OnBatchFinished(ctx, id)
+	if err := b.datasets.OnBatchFinished(ctx, id); err != nil {
+		return err
+	}
+	if b.subscriptions != nil {
+		if err := b.subscriptions.OnBatchSettled(ctx, id); err != nil {
+			log.Printf("subscription batch reconciliation deferred: %v", err)
+		}
+	}
+	return nil
 }
 func (b *businessRuntime) reconcileReview(ctx context.Context, batchID string, images []reviews.Row) error {
 	retained, excluded, rejected := []string{}, []string{}, []string{}

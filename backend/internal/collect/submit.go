@@ -227,6 +227,11 @@ func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitR
 	return plan, nil
 }
 
+// ClosedDanbooruSearch reports whether a Danbooru search query is a fixed id: list.
+func ClosedDanbooruSearch(query string) bool {
+	return closedDanbooruSearch(query)
+}
+
 func closedDanbooruSearch(query string) bool {
 	terms := strings.Fields(query)
 	if len(terms) == 0 || !danPostIDsRe.MatchString(terms[0]) {

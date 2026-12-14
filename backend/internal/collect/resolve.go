@@ -42,6 +42,11 @@ var xReservedHandles = map[string]bool{
 
 var defaultSiteOrder = []string{"danbooru", "pixiv", "twitter", "exhentai", "pawchive"}
 
+// IsXReservedHandle reports whether an X handle is a reserved path segment.
+func IsXReservedHandle(handle string) bool {
+	return isXReserved(handle)
+}
+
 func isXReserved(handle string) bool {
 	return xReservedHandles[strings.ToLower(handle)]
 }
@@ -437,6 +442,11 @@ func browsableSource(site string, u *url.URL) (SourceSpec, bool) {
 		return SourceSpec{}, false
 	}
 	return spec, true
+}
+
+// ValidDanbooruFavoriteName reports whether a Danbooru username is valid for ordfav:.
+func ValidDanbooruFavoriteName(name string) bool {
+	return validFavoriteName(name)
 }
 
 func validFavoriteName(name string) bool {

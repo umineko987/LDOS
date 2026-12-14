@@ -5,13 +5,54 @@ import (
 	"encoding/json"
 	"time"
 
+	"ldos/backend/internal/activity"
 	"ldos/backend/internal/collect"
 	"ldos/backend/internal/credentials"
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/scheduler"
 	"ldos/backend/internal/search"
+	"ldos/backend/internal/subscriptions"
 )
+
+func (b *businessRuntime) discoveryRequestFor(ctx context.Context, vault *credentials.Store, site string) (discovery.Request, error) {
+	settings := b.settings.snapshot()
+	policy, err := runtimePolicy(ctx, settings, b.db, site)
+	if err != nil {
+		return discovery.Request{}, err
+	}
+	resolved, err := searchCredentials(ctx, settings, vault, site, search.SourceOptions{})
+	if err != nil {
+		return discovery.Request{}, err
+	}
+	return discovery.Request{
+		Site:           site,
+		Policy:         policy,
+		ProxyMode:      policy.ProxyMode,
+		ConfigFile:     resolved.ConfigFile,
+		CookiesFile:    resolved.CookiesFile,
+		CredentialsRef: resolved.Reference,
+		TimeoutSeconds: 60,
+	}, nil
+}
+
+func (b *businessRuntime) newSubscriptions(jobs *activity.Registry, events *activity.Bus, vault *credentials.Store) (*subscriptions.Service, error) {
+	return subscriptions.New(b.ctx, subscriptions.Dependencies{
+		Store:          b.db,
+		Jobs:           jobs,
+		Events:         events,
+		Collect:        b.collect,
+		Transport:      b.discovery.Transport,
+		RequireDataset: b.datasets.Require,
+		AttachAssets:   b.datasets.AttachAssets,
+		PublishDataset: b.datasets.PublishUpdated,
+		RequestFor: func(ctx context.Context, site string) (discovery.Request, error) {
+			return b.discoveryRequestFor(ctx, vault, site)
+		},
+		DanbooruBrowse: b.discovery.Danbooru.Browse,
+		EnrichEH:       b.discovery.EnrichPreviews,
+	})
+}
 
 func (b *businessRuntime) newCollect(
 	vault *credentials.Store,
@@ -19,24 +60,7 @@ func (b *businessRuntime) newCollect(
 	authStatus func(context.Context, string) (map[string]any, error),
 ) *collect.Service {
 	requestFor := func(ctx context.Context, site string) (discovery.Request, error) {
-		settings := b.settings.snapshot()
-		policy, err := runtimePolicy(ctx, settings, b.db, site)
-		if err != nil {
-			return discovery.Request{}, err
-		}
-		resolved, err := searchCredentials(ctx, settings, vault, site, search.SourceOptions{})
-		if err != nil {
-			return discovery.Request{}, err
-		}
-		return discovery.Request{
-			Site:           site,
-			Policy:         policy,
-			ProxyMode:      policy.ProxyMode,
-			ConfigFile:     resolved.ConfigFile,
-			CookiesFile:    resolved.CookiesFile,
-			CredentialsRef: resolved.Reference,
-			TimeoutSeconds: 60,
-		}, nil
+		return b.discoveryRequestFor(ctx, vault, site)
 	}
 
 	return collect.New(collect.Dependencies{

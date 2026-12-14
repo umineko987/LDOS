@@ -65,6 +65,16 @@ func New(deps Dependencies) *Service {
 	}
 }
 
+// SignMedia signs an allowlisted remote preview URL for the local media proxy.
+func (s *Service) SignMedia(site, raw string, crop *[4]int) string {
+	return s.signMedia(site, raw, crop)
+}
+
+// AllowedMediaURL validates and normalizes a remote preview URL for a site.
+func AllowedMediaURL(site, raw string) (string, bool) {
+	return allowedMediaURL(site, raw)
+}
+
 func (s *Service) signMedia(site, raw string, crop *[4]int) string {
 	normalized, ok := allowedMediaURL(site, raw)
 	if !ok {
