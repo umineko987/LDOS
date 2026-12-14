@@ -3233,6 +3233,7 @@
             "type": "string"
           },
           "kind": {
+            "description": "search | timeline | pool | favorite_group | favorites | eh_search | eh_gallery | single_work",
             "type": "string"
           },
           "label": {
@@ -11670,7 +11671,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | …",
+            "description": "tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | subscription.check | …",
             "maxLength": 64,
             "minLength": 1,
             "title": "Kind",
@@ -16995,6 +16996,819 @@
           "last_batch_id"
         ],
         "title": "StageTriageSummaryResponse",
+        "type": "object"
+      },
+      "SubscriptionBatchCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "skip_existing": {
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionCreateItem"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "title": "SubscriptionBatchCreateRequest",
+        "type": "object"
+      },
+      "SubscriptionBatchCreateResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionView"
+            },
+            "type": "array"
+          },
+          "skipped_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "created",
+          "skipped_keys"
+        ],
+        "title": "SubscriptionBatchCreateResponse",
+        "type": "object"
+      },
+      "SubscriptionCheckCancelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "SubscriptionCheckCancelRequest",
+        "type": "object"
+      },
+      "SubscriptionCheckCancelResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cancelled",
+          "job_id"
+        ],
+        "title": "SubscriptionCheckCancelResponse",
+        "type": "object"
+      },
+      "SubscriptionCheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "incremental",
+              "resume",
+              "rebaseline"
+            ],
+            "type": "string"
+          },
+          "subscription_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "SubscriptionCheckRequest",
+        "type": "object"
+      },
+      "SubscriptionCheckStartResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "subscription_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "subscription_ids"
+        ],
+        "title": "SubscriptionCheckStartResponse",
+        "type": "object"
+      },
+      "SubscriptionCreateItem": {
+        "additionalProperties": false,
+        "properties": {
+          "check_limit": {
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "entity_tag": {
+            "type": "string"
+          },
+          "init_baseline": {
+            "enum": [
+              "from_head",
+              "fetch_now",
+              "defer"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "seed_head_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "seed_member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "seed_updated_at": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "SubscriptionCreateItem",
+        "type": "object"
+      },
+      "SubscriptionInboxCollectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxCollectRequest",
+        "type": "object"
+      },
+      "SubscriptionInboxCollectResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "queued_count": {
+            "type": "integer"
+          },
+          "reused_count": {
+            "type": "integer"
+          },
+          "skipped_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch_id",
+          "queued_count",
+          "reused_count",
+          "skipped_count",
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxCollectResponse",
+        "type": "object"
+      },
+      "SubscriptionInboxCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "collected": {
+            "type": "integer"
+          },
+          "ignored": {
+            "type": "integer"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "queued",
+          "collected",
+          "ignored"
+        ],
+        "title": "SubscriptionInboxCounts",
+        "type": "object"
+      },
+      "SubscriptionInboxDecisionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "ignore",
+              "restore"
+            ],
+            "type": "string"
+          },
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "item_ids",
+          "action"
+        ],
+        "title": "SubscriptionInboxDecisionRequest",
+        "type": "object"
+      },
+      "SubscriptionInboxDecisionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_count": {
+            "type": "integer"
+          },
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "changed_count",
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxDecisionResponse",
+        "type": "object"
+      },
+      "SubscriptionInboxItem": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "canonical_url": {
+            "type": "string"
+          },
+          "crawl_batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discovered_at": {
+            "type": "number"
+          },
+          "downloadable": {
+            "type": "boolean"
+          },
+          "file_ext": {
+            "type": "string"
+          },
+          "file_size": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "local_asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "local_state": {
+            "enum": [
+              "none",
+              "in_library",
+              "in_dataset"
+            ],
+            "type": "string"
+          },
+          "media_count": {
+            "type": "integer"
+          },
+          "preview_url": {
+            "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rating": {
+            "type": "string"
+          },
+          "reused_asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "type": "integer"
+          },
+          "site": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "queued",
+              "collected",
+              "ignored"
+            ],
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "subscription_label": {
+            "type": "string"
+          },
+          "tags": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "number"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "subscription_id",
+          "subscription_label",
+          "site",
+          "kind",
+          "work_id",
+          "canonical_url",
+          "title",
+          "author",
+          "preview_url",
+          "width",
+          "height",
+          "file_ext",
+          "file_size",
+          "rating",
+          "score",
+          "media_count",
+          "downloadable",
+          "unavailable_reason",
+          "source_url",
+          "tags",
+          "published_at",
+          "status",
+          "local_state",
+          "local_asset_id",
+          "crawl_batch_id",
+          "reused_asset_id",
+          "discovered_at",
+          "decided_at",
+          "updated_at"
+        ],
+        "title": "SubscriptionInboxItem",
+        "type": "object"
+      },
+      "SubscriptionInboxResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/SubscriptionInboxCounts"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionInboxItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "total",
+          "counts"
+        ],
+        "title": "SubscriptionInboxResponse",
+        "type": "object"
+      },
+      "SubscriptionListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionView"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/SubscriptionSummary"
+          }
+        },
+        "required": [
+          "items",
+          "summary"
+        ],
+        "title": "SubscriptionListResponse",
+        "type": "object"
+      },
+      "SubscriptionPatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "check_limit": {
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          }
+        },
+        "title": "SubscriptionPatchRequest",
+        "type": "object"
+      },
+      "SubscriptionRunListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionRunView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SubscriptionRunListResponse",
+        "type": "object"
+      },
+      "SubscriptionRunView": {
+        "additionalProperties": false,
+        "properties": {
+          "already_in_dataset": {
+            "type": "integer"
+          },
+          "already_known_count": {
+            "type": "integer"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "new_pending_count": {
+            "type": "integer"
+          },
+          "scanned_count": {
+            "type": "integer"
+          },
+          "started_at": {
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "ok",
+              "partial",
+              "auth_required",
+              "rate_limited",
+              "cancelled",
+              "error"
+            ],
+            "type": "string"
+          },
+          "subscription_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "subscription_id",
+          "trigger",
+          "status",
+          "scanned_count",
+          "new_pending_count",
+          "already_in_dataset",
+          "already_known_count",
+          "error_code",
+          "error_message",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "SubscriptionRunView",
+        "type": "object"
+      },
+      "SubscriptionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "active_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "integer"
+          },
+          "pending_items": {
+            "type": "integer"
+          },
+          "queued_items": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "enabled",
+          "pending_items",
+          "queued_items",
+          "active_job_id"
+        ],
+        "title": "SubscriptionSummary",
+        "type": "object"
+      },
+      "SubscriptionView": {
+        "additionalProperties": false,
+        "properties": {
+          "badge": {
+            "type": "string"
+          },
+          "baseline_state": {
+            "enum": [
+              "uninitialized",
+              "ready",
+              "needs_rebaseline"
+            ],
+            "type": "string"
+          },
+          "canonical_key": {
+            "type": "string"
+          },
+          "check_limit": {
+            "type": "integer"
+          },
+          "collected_count": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entity_tag": {
+            "type": "string"
+          },
+          "has_resume_cursor": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ignored_count": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_check_status": {
+            "enum": [
+              "never",
+              "ok",
+              "partial",
+              "auth_required",
+              "rate_limited",
+              "error"
+            ],
+            "type": "string"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_error_code": {
+            "type": "string"
+          },
+          "last_error_message": {
+            "type": "string"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_count": {
+            "type": "integer"
+          },
+          "queued_count": {
+            "type": "integer"
+          },
+          "site": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "canonical_key",
+          "site",
+          "kind",
+          "label",
+          "badge",
+          "source",
+          "entity_tag",
+          "enabled",
+          "baseline_state",
+          "last_check_status",
+          "last_checked_at",
+          "last_success_at",
+          "last_error_code",
+          "last_error_message",
+          "has_resume_cursor",
+          "check_limit",
+          "pending_count",
+          "queued_count",
+          "collected_count",
+          "ignored_count",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SubscriptionView",
         "type": "object"
       },
       "TagStageRunRequest": {
@@ -24181,6 +24995,527 @@
           }
         },
         "summary": "Undo Dataset Stage Triage"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions": {
+      "get": {
+        "operationId": "list_dataset_subscriptions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "List dataset subscription sources and summary"
+      },
+      "post": {
+        "operationId": "create_dataset_subscriptions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionBatchCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionBatchCreateResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Create one or more dataset subscription sources"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/check": {
+      "post": {
+        "operationId": "start_dataset_subscription_check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCheckRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCheckStartResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Start asynchronous incremental check for dataset subscriptions"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/check/cancel": {
+      "post": {
+        "operationId": "cancel_dataset_subscription_check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCheckCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCheckCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Cancel an active dataset subscription check job"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox": {
+      "get": {
+        "operationId": "list_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pending",
+                "queued",
+                "collected",
+                "ignored"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscription_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "site",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "List paginated subscription inbox items for a dataset"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/collect": {
+      "post": {
+        "operationId": "collect_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInboxCollectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxCollectResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Collect selected subscription inbox items into the dataset"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/decision": {
+      "post": {
+        "operationId": "decide_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInboxDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxDecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Ignore or restore selected subscription inbox items"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}": {
+      "delete": {
+        "operationId": "delete_dataset_subscription",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Delete a dataset subscription source"
+      },
+      "patch": {
+        "operationId": "patch_dataset_subscription",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "Update a dataset subscription source"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}/runs": {
+      "get": {
+        "operationId": "list_dataset_subscription_runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionRunListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            },
+            "description": "API error"
+          }
+        },
+        "summary": "List recent check runs for a dataset subscription"
       }
     },
     "/api/v1/datasets/{dataset_id}/tagger/candidates": {

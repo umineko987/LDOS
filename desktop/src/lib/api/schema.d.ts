@@ -1276,6 +1276,144 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/datasets/{dataset_id}/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List dataset subscription sources and summary */
+        get: operations["list_dataset_subscriptions"];
+        put?: never;
+        /** Create one or more dataset subscription sources */
+        post: operations["create_dataset_subscriptions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start asynchronous incremental check for dataset subscriptions */
+        post: operations["start_dataset_subscription_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/check/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel an active dataset subscription check job */
+        post: operations["cancel_dataset_subscription_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List paginated subscription inbox items for a dataset */
+        get: operations["list_dataset_subscription_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/collect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Collect selected subscription inbox items into the dataset */
+        post: operations["collect_dataset_subscription_inbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ignore or restore selected subscription inbox items */
+        post: operations["decide_dataset_subscription_inbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a dataset subscription source */
+        delete: operations["delete_dataset_subscription"];
+        options?: never;
+        head?: never;
+        /** Update a dataset subscription source */
+        patch: operations["patch_dataset_subscription"];
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent check runs for a dataset subscription */
+        get: operations["list_dataset_subscription_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datasets/{dataset_id}/tagger/candidates": {
         parameters: {
             query?: never;
@@ -3851,6 +3989,7 @@ export interface components {
             default_mode: string;
             default_top_n?: number;
             id: string;
+            /** @description search | timeline | pool | favorite_group | favorites | eh_search | eh_gallery | single_work */
             kind: string;
             label: string;
             query?: string;
@@ -6407,7 +6546,7 @@ export interface components {
             id: string;
             /**
              * Kind
-             * @description tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | …
+             * @description tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | subscription.check | …
              */
             kind: string;
             /** Message */
@@ -7892,6 +8031,193 @@ export interface components {
             stage: "clean" | "dedup";
             /** Undo Depth */
             undo_depth: number;
+        };
+        /** SubscriptionBatchCreateRequest */
+        SubscriptionBatchCreateRequest: {
+            skip_existing?: boolean;
+            sources: components["schemas"]["SubscriptionCreateItem"][];
+        };
+        /** SubscriptionBatchCreateResponse */
+        SubscriptionBatchCreateResponse: {
+            created: components["schemas"]["SubscriptionView"][];
+            skipped_keys: string[];
+        };
+        /** SubscriptionCheckCancelRequest */
+        SubscriptionCheckCancelRequest: {
+            job_id: string;
+        };
+        /** SubscriptionCheckCancelResponse */
+        SubscriptionCheckCancelResponse: {
+            cancelled: boolean;
+            job_id: string;
+        };
+        /** SubscriptionCheckRequest */
+        SubscriptionCheckRequest: {
+            /** @enum {string} */
+            mode?: "incremental" | "resume" | "rebaseline";
+            subscription_ids?: string[];
+        };
+        /** SubscriptionCheckStartResponse */
+        SubscriptionCheckStartResponse: {
+            job_id: string;
+            subscription_ids: string[];
+        };
+        /** SubscriptionCreateItem */
+        SubscriptionCreateItem: {
+            check_limit?: number;
+            entity_tag?: string;
+            /** @enum {string} */
+            init_baseline?: "from_head" | "fetch_now" | "defer";
+            label?: string;
+            seed_head_ids?: string[];
+            seed_member_ids?: string[];
+            seed_updated_at?: string;
+            source: components["schemas"]["CollectSourceSpec"];
+        };
+        /** SubscriptionInboxCollectRequest */
+        SubscriptionInboxCollectRequest: {
+            item_ids: string[];
+        };
+        /** SubscriptionInboxCollectResponse */
+        SubscriptionInboxCollectResponse: {
+            batch_id: string | null;
+            item_ids: string[];
+            queued_count: number;
+            reused_count: number;
+            skipped_count: number;
+        };
+        /** SubscriptionInboxCounts */
+        SubscriptionInboxCounts: {
+            collected: number;
+            ignored: number;
+            pending: number;
+            queued: number;
+        };
+        /** SubscriptionInboxDecisionRequest */
+        SubscriptionInboxDecisionRequest: {
+            /** @enum {string} */
+            action: "ignore" | "restore";
+            item_ids: string[];
+        };
+        /** SubscriptionInboxDecisionResponse */
+        SubscriptionInboxDecisionResponse: {
+            changed_count: number;
+            item_ids: string[];
+        };
+        /** SubscriptionInboxItem */
+        SubscriptionInboxItem: {
+            author: string;
+            canonical_url: string;
+            crawl_batch_id: string | null;
+            dataset_id: string;
+            decided_at: number | null;
+            discovered_at: number;
+            downloadable: boolean;
+            file_ext: string;
+            file_size: number;
+            height: number;
+            id: string;
+            kind: string;
+            local_asset_id: string | null;
+            /** @enum {string} */
+            local_state: "none" | "in_library" | "in_dataset";
+            media_count: number;
+            preview_url: string;
+            published_at: number | null;
+            rating: string;
+            reused_asset_id: string | null;
+            score: number;
+            site: string;
+            source_url: string;
+            /** @enum {string} */
+            status: "pending" | "queued" | "collected" | "ignored";
+            subscription_id: string;
+            subscription_label: string;
+            tags: {
+                [key: string]: string[];
+            };
+            title: string;
+            unavailable_reason: string;
+            updated_at: number;
+            width: number;
+            work_id: string;
+        };
+        /** SubscriptionInboxResponse */
+        SubscriptionInboxResponse: {
+            counts: components["schemas"]["SubscriptionInboxCounts"];
+            items: components["schemas"]["SubscriptionInboxItem"][];
+            next_cursor: string;
+            total: number;
+        };
+        /** SubscriptionListResponse */
+        SubscriptionListResponse: {
+            items: components["schemas"]["SubscriptionView"][];
+            summary: components["schemas"]["SubscriptionSummary"];
+        };
+        /** SubscriptionPatchRequest */
+        SubscriptionPatchRequest: {
+            check_limit?: number;
+            enabled?: boolean;
+            label?: string;
+            source?: components["schemas"]["CollectSourceSpec"];
+        };
+        /** SubscriptionRunListResponse */
+        SubscriptionRunListResponse: {
+            items: components["schemas"]["SubscriptionRunView"][];
+        };
+        /** SubscriptionRunView */
+        SubscriptionRunView: {
+            already_in_dataset: number;
+            already_known_count: number;
+            dataset_id: string;
+            error_code: string;
+            error_message: string;
+            finished_at: number | null;
+            id: string;
+            new_pending_count: number;
+            scanned_count: number;
+            started_at: number;
+            /** @enum {string} */
+            status: "running" | "ok" | "partial" | "auth_required" | "rate_limited" | "cancelled" | "error";
+            subscription_id: string | null;
+            trigger: string;
+        };
+        /** SubscriptionSummary */
+        SubscriptionSummary: {
+            active_job_id: string | null;
+            enabled: number;
+            pending_items: number;
+            queued_items: number;
+            total: number;
+        };
+        /** SubscriptionView */
+        SubscriptionView: {
+            badge: string;
+            /** @enum {string} */
+            baseline_state: "uninitialized" | "ready" | "needs_rebaseline";
+            canonical_key: string;
+            check_limit: number;
+            collected_count: number;
+            created_at: number;
+            dataset_id: string;
+            enabled: boolean;
+            entity_tag: string;
+            has_resume_cursor: boolean;
+            id: string;
+            ignored_count: number;
+            kind: string;
+            label: string;
+            /** @enum {string} */
+            last_check_status: "never" | "ok" | "partial" | "auth_required" | "rate_limited" | "error";
+            last_checked_at: number | null;
+            last_error_code: string;
+            last_error_message: string;
+            last_success_at: number | null;
+            pending_count: number;
+            queued_count: number;
+            site: string;
+            source: components["schemas"]["CollectSourceSpec"];
+            updated_at: number;
         };
         /** TagStageRunRequest */
         TagStageRunRequest: {
@@ -11496,6 +11822,351 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dataset_subscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionListResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    create_dataset_subscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionBatchCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionBatchCreateResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    start_dataset_subscription_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionCheckStartResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    cancel_dataset_subscription_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionCheckCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionCheckCancelResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    list_dataset_subscription_inbox: {
+        parameters: {
+            query?: {
+                status?: "pending" | "queued" | "collected" | "ignored";
+                subscription_id?: string;
+                site?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInboxResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    collect_dataset_subscription_inbox: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionInboxCollectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInboxCollectResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    decide_dataset_subscription_inbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionInboxDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInboxDecisionResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_dataset_subscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    patch_dataset_subscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionView"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    list_dataset_subscription_runs: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionRunListResponse"];
+                };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
                 };
             };
         };
