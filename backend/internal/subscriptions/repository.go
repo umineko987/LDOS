@@ -474,6 +474,9 @@ func (s *Service) updateSubscriptionRow(ctx context.Context, datasetID, subID st
 func (s *Service) deleteSubscriptionRow(ctx context.Context, datasetID, subID string) error {
 	var affected int64
 	err := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if err := checkInboxClaims(ctx, tx, datasetID, subID, nil); err != nil {
+			return err
+		}
 		res, e := tx.ExecContext(ctx, `DELETE FROM dataset_subscriptions WHERE dataset_id=? AND id=?`, datasetID, subID)
 		if e != nil {
 			return e
@@ -769,21 +772,14 @@ func (s *Service) listInboxRows(ctx context.Context, datasetID string, q InboxQu
 	return items, nextCursor, total, counts, nil
 }
 
-func (s *Service) getInboxItemsByIDs(ctx context.Context, datasetID string, itemIDs []string) ([]InboxItem, error) {
-	if len(itemIDs) == 0 {
-		return nil, nil
-	}
-	args := make([]any, 0, len(itemIDs)+1)
-	args = append(args, datasetID)
-	for _, id := range itemIDs {
-		args = append(args, id)
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(itemIDs)), ",")
-	rows, err := s.deps.Store.QueryRows(ctx, `SELECT i.*, COALESCE(s.label,'') AS subscription_label
-		FROM dataset_subscription_items i
-		LEFT JOIN dataset_subscriptions s ON s.id=i.subscription_id
-		WHERE i.dataset_id=? AND i.id IN (`+placeholders+`)
-		ORDER BY i.discovered_at DESC, i.id DESC`, args...)
+// Include pending duplicates in the initial snapshot, never expand a claim
+// after its external effects have started.
+func (s *Service) pendingInboxItems(ctx context.Context, datasetID string, itemIDs []string) ([]InboxItem, error) {
+	rows, err := s.deps.Store.QueryRows(ctx, `SELECT i.* FROM dataset_subscription_items i
+		WHERE i.dataset_id=? AND i.status='pending' AND (i.site,i.work_id) IN (
+			SELECT site,work_id FROM dataset_subscription_items
+			WHERE dataset_id=? AND status='pending' AND id IN (SELECT value FROM json_each(?)))
+		ORDER BY i.discovered_at DESC, i.id DESC`, datasetID, datasetID, encodeJSONText(itemIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -795,135 +791,39 @@ func (s *Service) getInboxItemsByIDs(ctx context.Context, datasetID string, item
 }
 
 func (s *Service) applyInboxDecision(ctx context.Context, datasetID string, itemIDs []string, action string) (int, []string, error) {
-	targetStatus := "ignored"
-	fromStatus := "pending"
-	if action == "restore" {
-		targetStatus = "pending"
-		fromStatus = "ignored"
-	}
-	now := nowTS()
-	var changedIDs []string
+	changed := []string{}
 	err := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		args := make([]any, 0, len(itemIDs)+2)
-		args = append(args, datasetID, fromStatus)
-		for _, id := range itemIDs {
-			args = append(args, id)
+		if err := checkInboxClaims(ctx, tx, datasetID, "", itemIDs); err != nil {
+			return err
 		}
-		placeholders := strings.TrimRight(strings.Repeat("?,", len(itemIDs)), ",")
-		rows, err := store.QueryRowsTx(ctx, tx, `SELECT id,site,work_id FROM dataset_subscription_items WHERE dataset_id=? AND status=? AND id IN (`+placeholders+`)`, args...)
+		now := nowTS()
+		var rows []map[string]any
+		var err error
+		if action == "ignore" {
+			rows, err = store.QueryRowsTx(ctx, tx, `UPDATE dataset_subscription_items
+				SET status='ignored', decided_at=?, updated_at=?
+				WHERE dataset_id=? AND status='pending' AND (site,work_id) IN (
+					SELECT site,work_id FROM dataset_subscription_items
+					WHERE dataset_id=? AND status='pending' AND id IN (SELECT value FROM json_each(?)))
+				RETURNING id`, now, now, datasetID, datasetID, encodeJSONText(itemIDs))
+		} else {
+			rows, err = store.QueryRowsTx(ctx, tx, `UPDATE dataset_subscription_items
+				SET status='pending', decided_at=NULL, updated_at=?
+				WHERE dataset_id=? AND status='ignored' AND id IN (SELECT value FROM json_each(?))
+				RETURNING id`, now, datasetID, encodeJSONText(itemIDs))
+		}
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			return nil
-		}
-		works := map[workKey]bool{}
-		idSet := map[string]bool{}
-		for _, r := range rows {
-			id := rowStr(r, "id")
-			idSet[id] = true
-			works[workKey{Site: rowStr(r, "site"), WorkID: rowStr(r, "work_id")}] = true
-		}
-		// Propagate ignore across duplicate pending items for the same (site, work_id) in this dataset.
-		if action == "ignore" {
-			for wk := range works {
-				dups, err := store.QueryRowsTx(ctx, tx, `SELECT id FROM dataset_subscription_items WHERE dataset_id=? AND status='pending' AND site=? AND work_id=?`, datasetID, wk.Site, wk.WorkID)
-				if err != nil {
-					return err
-				}
-				for _, d := range dups {
-					idSet[rowStr(d, "id")] = true
-				}
-			}
-		}
-		changedIDs = make([]string, 0, len(idSet))
-		for id := range idSet {
-			changedIDs = append(changedIDs, id)
-			var decided any = now
-			if action == "restore" {
-				decided = nil
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status=?, decided_at=?, updated_at=? WHERE id=? AND dataset_id=? AND status=?`,
-				targetStatus, decided, now, id, datasetID, fromStatus); err != nil {
-				return err
-			}
+		for _, row := range rows {
+			changed = append(changed, rowStr(row, "id"))
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, nil, err
 	}
-	if changedIDs == nil {
-		changedIDs = []string{}
-	}
-	return len(changedIDs), changedIDs, nil
-}
-
-func (s *Service) markInboxItemsAfterCollect(
-	ctx context.Context,
-	datasetID string,
-	reusedWorks map[workKey]string,
-	alreadyInDatasetWorks map[workKey]bool,
-	queuedWorks map[workKey]bool,
-	batchID *string,
-) ([]string, error) {
-	now := nowTS()
-	affectedSet := map[string]bool{}
-	err := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		for wk, assetID := range reusedWorks {
-			rows, err := store.QueryRowsTx(ctx, tx, `SELECT id FROM dataset_subscription_items WHERE dataset_id=? AND status='pending' AND site=? AND work_id=?`, datasetID, wk.Site, wk.WorkID)
-			if err != nil {
-				return err
-			}
-			for _, r := range rows {
-				id := rowStr(r, "id")
-				affectedSet[id] = true
-				if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='collected', reused_asset_id=?, decided_at=?, updated_at=? WHERE id=?`,
-					assetID, now, now, id); err != nil {
-					return err
-				}
-			}
-		}
-		for wk := range alreadyInDatasetWorks {
-			rows, err := store.QueryRowsTx(ctx, tx, `SELECT id FROM dataset_subscription_items WHERE dataset_id=? AND status='pending' AND site=? AND work_id=?`, datasetID, wk.Site, wk.WorkID)
-			if err != nil {
-				return err
-			}
-			for _, r := range rows {
-				id := rowStr(r, "id")
-				affectedSet[id] = true
-				if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='collected', decided_at=?, updated_at=? WHERE id=?`,
-					now, now, id); err != nil {
-					return err
-				}
-			}
-		}
-		if batchID != nil && *batchID != "" {
-			for wk := range queuedWorks {
-				rows, err := store.QueryRowsTx(ctx, tx, `SELECT id FROM dataset_subscription_items WHERE dataset_id=? AND status='pending' AND site=? AND work_id=?`, datasetID, wk.Site, wk.WorkID)
-				if err != nil {
-					return err
-				}
-				for _, r := range rows {
-					id := rowStr(r, "id")
-					affectedSet[id] = true
-					if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='queued', crawl_batch_id=?, decided_at=?, updated_at=? WHERE id=?`,
-						*batchID, now, now, id); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(affectedSet))
-	for id := range affectedSet {
-		out = append(out, id)
-	}
-	return out, nil
+	return len(changed), changed, nil
 }
 
 func (s *Service) listQueuedItemsForBatch(ctx context.Context, batchID string) ([]InboxItem, error) {
@@ -955,19 +855,27 @@ func (s *Service) listAllQueuedBatches(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (s *Service) reconcileQueuedItems(ctx context.Context, collectedIDs, revertedIDs []string) error {
-	if len(collectedIDs) == 0 && len(revertedIDs) == 0 {
-		return nil
-	}
-	now := nowTS()
+func (s *Service) reconcileQueuedItems(ctx context.Context, batchID string, batch map[string]any, collectedIDs, revertedIDs []string) error {
 	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		for _, id := range collectedIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='collected', updated_at=? WHERE id=? AND status='queued'`, now, id); err != nil {
+		// A retry can reopen the same batch while we inspect files. A delayed
+		// callback must also never change an item queued into a different batch.
+		current, err := store.QueryRowTx(ctx, tx, `SELECT status,finished_at FROM crawl_batches WHERE id=?`, batchID)
+		if err != nil || current["status"] != batch["status"] || current["finished_at"] != batch["finished_at"] {
+			return err
+		}
+		now := nowTS()
+		if len(collectedIDs) != 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='collected', updated_at=?
+				WHERE status='queued' AND crawl_batch_id=? AND id IN (SELECT value FROM json_each(?))`,
+				now, batchID, encodeJSONText(collectedIDs)); err != nil {
 				return err
 			}
 		}
-		for _, id := range revertedIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items SET status='pending', crawl_batch_id=NULL, decided_at=NULL, updated_at=? WHERE id=? AND status='queued'`, now, id); err != nil {
+		if len(revertedIDs) != 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE dataset_subscription_items
+				SET status='pending', crawl_batch_id=NULL, decided_at=NULL, updated_at=?
+				WHERE status='queued' AND crawl_batch_id=? AND id IN (SELECT value FROM json_each(?))`,
+				now, batchID, encodeJSONText(revertedIDs)); err != nil {
 				return err
 			}
 		}

@@ -19,6 +19,7 @@ import (
 	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/reviews"
 	"ldos/backend/internal/store"
+	"ldos/backend/internal/subscriptions"
 )
 
 func nativeBusinessFixture(t *testing.T, reviewEnabled bool) (*businessRuntime, string) {
@@ -353,5 +354,62 @@ func TestNativeCompletedCrawlRegistersGalleryAndDatasetOnce(t *testing.T) {
 	nativeOK(t, err)
 	if len(sources) != 1 || len(roots) != 1 {
 		t.Fatal(sources, roots)
+	}
+}
+
+// Exercise the real gallery scan, dataset attachment, subscription callbacks and
+// native file verification together, including an output under an existing root.
+func TestSubscriptionBatchScanHandoff(t *testing.T) {
+	for _, layout := range []string{"dedicated", "nested"} {
+		t.Run(layout, func(t *testing.T) {
+			b, root := nativeBusinessFixture(t, false)
+			ctx := b.ctx
+			parent := filepath.Join(root, "downloads")
+			output := filepath.Join(parent, "batch")
+			if layout == "nested" {
+				nativePicture(t, filepath.Join(parent, "sibling.png"), 10)
+				src, err := b.gallery.ImportSource(ctx, parent, "Parent")
+				nativeOK(t, err)
+				_, err = b.gallery.Scan(ctx, valueString(src["source_id"]))
+				nativeOK(t, err)
+			}
+			dataset, err := b.datasets.Create(ctx, datasets.CreateOptions{Name: "Inbox", Kind: "character"})
+			nativeOK(t, err)
+			id := valueString(dataset["dataset_id"])
+			for _, work := range []string{"100", "101"} {
+				file := filepath.Join(output, "exhentai", "work-"+work, "page-000001", "first.png")
+				nativePicture(t, file, work[2])
+				sidecar, err := json.Marshal(gallerycatalog.NativeImageKey{Site: "exhentai", WorkID: work, Page: 1})
+				nativeOK(t, err)
+				nativeOK(t, os.WriteFile(file+".json", sidecar, 0600))
+			}
+			nativeOK(t, b.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `INSERT INTO crawl_batches(id,status,output_dir,concurrency,max_tasks,task_count,created_at,updated_at,finished_at)
+					VALUES('batch','completed_with_errors',:output,1,100,2,1,1,:finished);
+					INSERT INTO dataset_crawls(dataset_id,batch_id,state,created_at,updated_at) VALUES(:dataset,'batch','pending',1,1);
+					INSERT INTO dataset_subscriptions(id,dataset_id,canonical_key,site,kind,label,source_spec_json,created_at,updated_at)
+					VALUES('sub',:dataset,'eh','exhentai','eh_search','fixture','{}',1,1);
+					INSERT INTO dataset_subscription_items(id,dataset_id,subscription_id,site,work_id,canonical_url,media_count,status,crawl_batch_id,discovered_at,updated_at)
+					VALUES('a',:dataset,'sub','exhentai','100','https://e-hentai.org/g/100/0123456789/',1,'queued','batch',1,1),
+					      ('b',:dataset,'sub','exhentai','101','https://e-hentai.org/g/101/0123456789/',10,'queued','batch',1,1)`,
+					sql.Named("output", output), sql.Named("finished", float64(time.Now().UnixNano())/1e9), sql.Named("dataset", id))
+				return err
+			}))
+			batch, err := b.crawls.Get(ctx, "batch")
+			nativeOK(t, err)
+			nativeOK(t, b.batchFinished(ctx, batch))
+			nativeWait(t, func() bool {
+				inbox, err := b.subscriptions.ListInbox(ctx, id, subscriptions.InboxQuery{Status: "queued"})
+				nativeOK(t, err)
+				return len(inbox.Items) == 0
+			})
+			for status, want := range map[string]string{"collected": "100", "pending": "101"} {
+				inbox, err := b.subscriptions.ListInbox(ctx, id, subscriptions.InboxQuery{Status: status})
+				nativeOK(t, err)
+				if len(inbox.Items) != 1 || inbox.Items[0].WorkID != want || (inbox.Items[0].LocalState == "in_dataset") != (status == "collected") {
+					t.Fatalf("%s: %+v", status, inbox)
+				}
+			}
+		})
 	}
 }

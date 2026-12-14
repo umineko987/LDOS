@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -37,11 +38,25 @@ var sitePriority = map[string]int{
 }
 
 func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitRequest, key string) (*SubmitResponse, error) {
-	if len(req.Sources) < 1 || len(req.Sources) > 50 {
-		return nil, problem(422, "invalid_collect_submit", "请选择 1 到 50 个采集图源")
-	}
+	return s.submit(ctx, datasetID, req, key, false)
+}
+
+// SubmitInbox accepts one source per selected gallery. The compiler still groups
+// addresses by site into a single crawl, independent of the public 50-source API.
+func (s *Service) SubmitInbox(ctx context.Context, datasetID string, req SubmitRequest, key string) (*SubmitResponse, error) {
+	return s.submit(ctx, datasetID, req, key, true)
+}
+
+func (s *Service) submit(ctx context.Context, datasetID string, req SubmitRequest, key string, inbox bool) (*SubmitResponse, error) {
 	key = strings.TrimSpace(key)
-	if len(key) < 1 || len(key) > 200 {
+	limit, namespace, keyLen := 50, "collect_v2:", len(key)
+	if inbox {
+		limit, namespace, keyLen = 500, "collect_inbox:", utf8.RuneCountInString(key)
+	}
+	if len(req.Sources) < 1 || len(req.Sources) > limit {
+		return nil, problem(422, "invalid_collect_submit", fmt.Sprintf("请选择 1 到 %d 个采集图源", limit))
+	}
+	if keyLen < 1 || keyLen > 200 {
 		return nil, problem(422, "invalid_idempotency_key", "请提供有效的 Idempotency-Key")
 	}
 	if err := s.deps.RequireDataset(ctx, datasetID); err != nil {
@@ -51,8 +66,11 @@ func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitReques
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
 
-	dbKey := "collect_v2:" + key
-	encodedReq, _ := json.Marshal(req)
+	dbKey := namespace + key
+	encodedReq, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
 	saved, err := s.deps.Store.QueryRow(ctx, `SELECT tokens_json,plan_json,result_json FROM danbooru_collect_requests WHERE dataset_id=? AND request_key=?`, datasetID, dbKey)
 	if err != nil {
 		return nil, err
@@ -74,11 +92,19 @@ func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitReques
 			return nil, err
 		}
 	} else {
-		plan, err = s.compilePlan(ctx, datasetID, req)
+		plan, err = s.compilePlan(ctx, datasetID, req, inbox)
 		if err != nil {
 			return nil, err
 		}
-		encodedPlan, _ := json.Marshal(plan)
+		if inbox && len(plan.CrawlBody) != 0 {
+			if _, err := crawls.DecodeRequest(plan.CrawlBody); err != nil {
+				return nil, err
+			}
+		}
+		encodedPlan, err := json.Marshal(plan)
+		if err != nil {
+			return nil, err
+		}
 		err = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
 			_, e := tx.ExecContext(ctx, `INSERT INTO danbooru_collect_requests(dataset_id,request_key,tokens_json,plan_json,result_json) VALUES(?,?,?,?,'')`, datasetID, dbKey, string(encodedReq), string(encodedPlan))
 			return e
@@ -88,12 +114,7 @@ func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitReques
 		}
 	}
 
-	result := &SubmitResponse{
-		QueuedSources: plan.QueuedSources,
-		QueuedCount:   plan.QueuedCount,
-		ReusedCount:   len(plan.ReuseAssetIDs),
-		SkippedCount:  plan.SkippedCount,
-	}
+	result := plan.response()
 
 	if len(plan.ReuseAssetIDs) > 0 && s.deps.AttachAssets != nil {
 		for start := 0; start < len(plan.ReuseAssetIDs); start += 1000 {
@@ -110,37 +131,84 @@ func (s *Service) Submit(ctx context.Context, datasetID string, req SubmitReques
 			return nil, err
 		}
 		result.BatchID = &batchID
-		if len(plan.DanbooruPosts) > 0 {
-			err = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-				for i, post := range plan.DanbooruPosts {
-					fileName := fmt.Sprintf("ldos-danbooru-%04d-%s.%s", i+1, post.ID, post.FileExt)
-					if _, e := tx.ExecContext(ctx, `INSERT INTO danbooru_import_items(batch_id,post_id,file_name) VALUES(?,?,?) ON CONFLICT(batch_id,post_id) DO NOTHING`, batchID, post.ID, fileName); e != nil {
-						return e
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
-
-	encodedResult, _ := json.Marshal(result)
-	err = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `UPDATE danbooru_collect_requests SET result_json=? WHERE dataset_id=? AND request_key=?`, string(encodedResult), datasetID, dbKey)
-		return e
-	})
-	if err != nil {
+	if err := s.persistSubmission(ctx, datasetID, dbKey, plan, result); err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
+func (p submitPlan) response() *SubmitResponse {
+	return &SubmitResponse{
+		QueuedSources: p.QueuedSources,
+		QueuedCount:   p.QueuedCount,
+		ReusedCount:   len(p.ReuseAssetIDs),
+		SkippedCount:  p.SkippedCount,
+	}
+}
+
+func (s *Service) persistSubmission(ctx context.Context, datasetID, dbKey string, plan submitPlan, result *SubmitResponse) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if result.BatchID != nil {
+			for i, post := range plan.DanbooruPosts {
+				fileName := fmt.Sprintf("ldos-danbooru-%04d-%s.%s", i+1, post.ID, post.FileExt)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO danbooru_import_items(batch_id,post_id,file_name) VALUES(?,?,?) ON CONFLICT(batch_id,post_id) DO NOTHING`, *result.BatchID, post.ID, fileName); err != nil {
+					return err
+				}
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE danbooru_collect_requests SET result_json=? WHERE dataset_id=? AND request_key=?`, string(raw), datasetID, dbKey)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n != 1 {
+			return fmt.Errorf("collect: expected one persisted receipt, updated %d", n)
+		}
+		return err
+	})
+}
+
+// RecoverInboxSubmission returns only a committed receipt or a crawl that was
+// already created. Recovery must not start a new download or contact a site.
+func (s *Service) RecoverInboxSubmission(ctx context.Context, datasetID, key string) (*SubmitResponse, error) {
+	dbKey := "collect_inbox:" + key
+	row, err := s.deps.Store.QueryRow(ctx, `SELECT r.plan_json,r.result_json,b.id AS batch_id
+		FROM danbooru_collect_requests r LEFT JOIN crawl_batches b
+		 ON b.idempotency_key='collect:'||json_extract(r.plan_json,'$.batch_key')
+		WHERE r.dataset_id=? AND r.request_key=?`, datasetID, dbKey)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	if raw, _ := row["result_json"].(string); raw != "" {
+		var result SubmitResponse
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
+	batchID, _ := row["batch_id"].(string)
+	if batchID == "" {
+		return nil, nil
+	}
+	var plan submitPlan
+	if err := json.Unmarshal([]byte(fmt.Sprint(row["plan_json"])), &plan); err != nil {
+		return nil, err
+	}
+	result := plan.response()
+	result.BatchID = &batchID
+	return result, s.persistSubmission(ctx, datasetID, dbKey, plan, result)
+}
+
 func (s *Service) nativeCollection() bool {
 	return s.deps.Transport != nil && s.deps.Transport.Native != nil
 }
-func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitRequest) (submitPlan, error) {
+
+func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitRequest, inbox bool) (submitPlan, error) {
 	ordered := slices.Clone(req.Sources)
 	slices.SortStableFunc(ordered, func(a, b SubmitSource) int {
 		pa, okA := sitePriority[a.Source.Site]
@@ -192,7 +260,13 @@ func (s *Service) compilePlan(ctx context.Context, datasetID string, req SubmitR
 				return submitPlan{}, err
 			}
 		case "pixiv", "twitter", "pawchive":
-			if err := s.compileTimelineSource(src, rng, datasetKeys, plannedSourceKeys, &plan, appendAddr); err != nil {
+			// The inbox has already checked the exact native page set. A legacy
+			// work-level match must not suppress a request to fill missing pages.
+			existing, planned := datasetKeys, plannedSourceKeys
+			if inbox {
+				existing, planned = nil, nil
+			}
+			if err := s.compileTimelineSource(src, rng, existing, planned, &plan, appendAddr); err != nil {
 				return submitPlan{}, err
 			}
 		case "exhentai":

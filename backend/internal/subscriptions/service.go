@@ -269,7 +269,7 @@ func (s *Service) submitCollect(ctx context.Context, datasetID string, req colle
 	if s.deps.Collect == nil {
 		return nil, problem(503, "collect_unavailable", "采集服务尚未就绪")
 	}
-	return s.deps.Collect.Submit(ctx, datasetID, req, key)
+	return s.deps.Collect.SubmitInbox(ctx, datasetID, req, key)
 }
 
 // --- CRUD API ---
@@ -857,13 +857,12 @@ func (s *Service) overlayLocalState(ctx context.Context, datasetID string, items
 	if len(items) == 0 {
 		return nil
 	}
-	resolved, err := s.resolveLocalStates(ctx, datasetID, items)
+	resolved, err := s.resolveLocalStates(ctx, datasetID, items, true)
 	if err != nil {
 		return err
 	}
 	for i := range items {
-		wk := workKey{Site: items[i].Site, WorkID: items[i].WorkID}
-		if res, ok := resolved[wk]; ok {
+		if res, ok := resolved[items[i].ID]; ok {
 			items[i].LocalState = res.state
 			if res.primaryAsset != "" {
 				assetCopy := res.primaryAsset
@@ -874,8 +873,10 @@ func (s *Service) overlayLocalState(ctx context.Context, datasetID string, items
 	return nil
 }
 
-func (s *Service) resolveLocalStates(ctx context.Context, datasetID string, items []InboxItem) (map[workKey]localResolution, error) {
-	out := make(map[workKey]localResolution, len(items))
+// Resolve each row against its own page requirements, even when multiple
+// subscriptions discovered the same work at different times.
+func (s *Service) resolveLocalStates(ctx context.Context, datasetID string, items []InboxItem, includeLibrary bool) (map[string]localResolution, error) {
+	out := make(map[string]localResolution, len(items))
 	if len(items) == 0 {
 		return out, nil
 	}
@@ -902,15 +903,14 @@ func (s *Service) resolveLocalStates(ctx context.Context, datasetID string, item
 			return nil, err
 		}
 		for _, it := range danItems {
-			wk := workKey{Site: "danbooru", WorkID: it.WorkID}
 			if asset := local[it.WorkID]; asset != "" {
 				if members[asset] {
-					out[wk] = localResolution{state: "in_dataset", primaryAsset: asset}
+					out[it.ID] = localResolution{state: "in_dataset", primaryAsset: asset}
 				} else {
-					out[wk] = localResolution{state: "in_library", primaryAsset: asset, libraryAssets: []string{asset}}
+					out[it.ID] = localResolution{state: "in_library", primaryAsset: asset, libraryAssets: []string{asset}}
 				}
 			} else if key := crawls.SourceKeyFromURL(it.SourceURL); key != nil && sourceKeys[*key] {
-				out[wk] = localResolution{state: "in_dataset"}
+				out[it.ID] = localResolution{state: "in_dataset"}
 			}
 		}
 	}
@@ -932,78 +932,82 @@ func (s *Service) resolveLocalStates(ctx context.Context, datasetID string, item
 		if err != nil {
 			return nil, err
 		}
-		pagesByWork := map[string]map[int]string{}
-		for k, assetID := range nativeAssets {
-			if k.Site != site {
-				continue
-			}
-			if pagesByWork[k.WorkID] == nil {
-				pagesByWork[k.WorkID] = map[int]string{}
-			}
-			pagesByWork[k.WorkID][k.Page] = assetID
-		}
-
-		missingForLib := make([]string, 0)
+		pagesByWork := collect.NativeAssetsByWork(site, nativeAssets)
+		var missingForLib []string
 		for _, it := range siteItems {
-			wk := workKey{Site: site, WorkID: it.WorkID}
 			pages := pagesByWork[it.WorkID]
-			wanted := max(1, it.MediaCount)
-			if len(pages) >= wanted {
-				out[wk] = localResolution{state: "in_dataset", primaryAsset: firstPageAsset(pages)}
+			if nativePagesComplete(it.MediaCount, it.imagePages, pages) {
+				out[it.ID] = localResolution{state: "in_dataset", primaryAsset: pages[firstImagePage(it)]}
 				continue
 			}
-			if key := crawls.CandidateSourceKey(site, it.WorkID, it.CanonicalURL); key != nil && sourceKeys[*key] {
-				out[wk] = localResolution{state: "in_dataset"}
-				continue
+			if it.MediaCount == 1 && (it.imagePages == nil || slices.Equal(it.imagePages, []int{1})) {
+				if key := crawls.CandidateSourceKey(site, it.WorkID, it.CanonicalURL); key != nil && sourceKeys[*key] {
+					out[it.ID] = localResolution{state: "in_dataset"}
+					continue
+				}
 			}
 			missingForLib = append(missingForLib, it.WorkID)
 		}
-
-		if len(missingForLib) > 0 {
-			libAssets, err := s.libraryProvenanceAssets(ctx, site, missingForLib)
-			if err != nil {
-				return nil, err
+		if !includeLibrary || len(missingForLib) == 0 {
+			continue
+		}
+		libAssets, err := s.libraryProvenanceAssets(ctx, site, missingForLib)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range siteItems {
+			if _, exists := out[it.ID]; exists {
+				continue
 			}
-			for _, it := range siteItems {
-				wk := workKey{Site: site, WorkID: it.WorkID}
-				if _, exists := out[wk]; exists {
-					continue
-				}
-				pages := libAssets[it.WorkID]
-				wanted := max(1, it.MediaCount)
-				if len(pages) >= wanted {
-					ordered := orderedPageAssets(pages)
-					out[wk] = localResolution{
-						state:         "in_library",
-						primaryAsset:  ordered[0],
-						libraryAssets: ordered,
-					}
-				}
+			if res, ok := resolveLibraryPages(it, pagesByWork[it.WorkID], libAssets[it.WorkID]); ok {
+				out[it.ID] = res
 			}
 		}
 	}
 	return out, nil
 }
 
-func firstPageAsset(pages map[int]string) string {
-	ordered := orderedPageAssets(pages)
-	if len(ordered) == 0 {
-		return ""
+func firstImagePage(it InboxItem) int {
+	if len(it.imagePages) > 0 {
+		return it.imagePages[0]
 	}
-	return ordered[0]
+	return 1
 }
 
-func orderedPageAssets(pages map[int]string) []string {
-	keys := make([]int, 0, len(pages))
-	for p := range pages {
-		keys = append(keys, p)
+// A partially collected work can be completed from the library. Do not pin
+// unrelated pages, duplicates of existing pages, or non-image media.
+func resolveLibraryPages(it InboxItem, present, library map[int]string) (localResolution, bool) {
+	if len(library) == 0 {
+		return localResolution{}, false
 	}
-	slices.Sort(keys)
-	out := make([]string, 0, len(keys))
-	for _, p := range keys {
-		out = append(out, pages[p])
+	available := make(map[int]string, len(library)+len(present))
+	for page, asset := range library {
+		available[page] = asset
 	}
-	return out
+	for page, asset := range present {
+		available[page] = asset
+	}
+	if !nativePagesComplete(it.MediaCount, it.imagePages, available) {
+		return localResolution{}, false
+	}
+	var assets []string
+	if it.imagePages == nil {
+		for page := 1; page <= it.MediaCount; page++ {
+			if present[page] == "" {
+				assets = append(assets, library[page])
+			}
+		}
+	} else {
+		for _, page := range it.imagePages {
+			if present[page] == "" {
+				assets = append(assets, library[page])
+			}
+		}
+	}
+	if len(assets) == 0 {
+		return localResolution{}, false
+	}
+	return localResolution{state: "in_library", primaryAsset: assets[0], libraryAssets: assets}, true
 }
 
 func (s *Service) libraryProvenanceAssets(ctx context.Context, site string, workIDs []string) (map[string]map[int]string, error) {
@@ -1033,9 +1037,15 @@ func (s *Service) libraryProvenanceAssets(ctx context.Context, site string, work
 	for _, r := range rows {
 		assetIDs = append(assetIDs, rowStr(r, "asset_id"))
 	}
-	live, err := datasets.LiveCollectionAssets(ctx, s.deps.Store, assetIDs)
-	if err != nil {
-		return nil, err
+	live := map[string]bool{}
+	for chunk := range slices.Chunk(assetIDs, 1000) {
+		valid, err := datasets.LiveCollectionAssets(ctx, s.deps.Store, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for id, ok := range valid {
+			live[id] = ok
+		}
 	}
 	for _, r := range rows {
 		aid := rowStr(r, "asset_id")
@@ -1043,7 +1053,10 @@ func (s *Service) libraryProvenanceAssets(ctx context.Context, site string, work
 			continue
 		}
 		wid := rowStr(r, "work_id")
-		page := max(1, rowInt(r, "page"))
+		page := rowInt(r, "page")
+		if page < 1 {
+			continue
+		}
 		if out[wid] == nil {
 			out[wid] = map[int]string{}
 		}
@@ -1056,15 +1069,14 @@ func (s *Service) libraryProvenanceAssets(ctx context.Context, site string, work
 
 // --- Inbox Actions: Collect & Decision ---
 
-// CollectInbox collects selected pending inbox items into the dataset.
-// Requires an Idempotency-Key. Reuses in_library assets directly via AttachAssets
-// and submits downloadable works via collect.Service.Submit.
+// CollectInbox durably reserves pending works before any downstream mutation.
+// Replaying a request resumes its original plan rather than reclassifying assets.
 func (s *Service) CollectInbox(ctx context.Context, datasetID string, req CollectInboxRequest, idempotencyKey string) (CollectInboxResponse, error) {
 	if err := s.requireDataset(ctx, datasetID); err != nil {
 		return CollectInboxResponse{}, err
 	}
 	key := strings.TrimSpace(idempotencyKey)
-	if len(key) < 1 || len(key) > 200 {
+	if key == "" || utf8.RuneCountInString(key) > 200 {
 		return CollectInboxResponse{}, problem(422, "invalid_idempotency_key", "请提供有效的 Idempotency-Key")
 	}
 	itemIDs := cleanIDList(req.ItemIDs, MaxCollectInboxItems+1)
@@ -1075,9 +1087,12 @@ func (s *Service) CollectInbox(ctx context.Context, datasetID string, req Collec
 	s.collectMu.Lock()
 	defer s.collectMu.Unlock()
 
-	dbKey := "sub_inbox:" + key
-	encodedReq, _ := json.Marshal(CollectInboxRequest{ItemIDs: itemIDs})
-	saved, err := s.deps.Store.QueryRow(ctx, `SELECT tokens_json,result_json FROM danbooru_collect_requests WHERE dataset_id=? AND request_key=?`, datasetID, dbKey)
+	dbKey := inboxKeyPrefix + key
+	encodedReq, err := json.Marshal(CollectInboxRequest{ItemIDs: itemIDs})
+	if err != nil {
+		return CollectInboxResponse{}, err
+	}
+	saved, err := s.deps.Store.QueryRow(ctx, `SELECT tokens_json,plan_json,result_json FROM danbooru_collect_requests WHERE dataset_id=? AND request_key=?`, datasetID, dbKey)
 	if err != nil {
 		return CollectInboxResponse{}, err
 	}
@@ -1087,175 +1102,31 @@ func (s *Service) CollectInbox(ctx context.Context, datasetID string, req Collec
 		}
 		if raw := rowStr(saved, "result_json"); raw != "" {
 			var cached CollectInboxResponse
-			if err := json.Unmarshal([]byte(raw), &cached); err == nil {
-				if cached.ItemIDs == nil {
-					cached.ItemIDs = []string{}
-				}
-				return cached, nil
-			}
-		}
-	}
-
-	loaded, err := s.getInboxItemsByIDs(ctx, datasetID, itemIDs)
-	if err != nil {
-		return CollectInboxResponse{}, err
-	}
-
-	// Deduplicate pending items by (site, work_id) across subscriptions in the same dataset.
-	pendingWorks := make([]InboxItem, 0, len(loaded))
-	seenWorks := map[workKey]bool{}
-	skippedCount := 0
-	for _, it := range loaded {
-		if it.Status != "pending" {
-			skippedCount++
-			continue
-		}
-		wk := workKey{Site: it.Site, WorkID: it.WorkID}
-		if seenWorks[wk] {
-			continue
-		}
-		seenWorks[wk] = true
-		pendingWorks = append(pendingWorks, it)
-	}
-
-	resolved, err := s.resolveLocalStates(ctx, datasetID, pendingWorks)
-	if err != nil {
-		return CollectInboxResponse{}, err
-	}
-
-	reusedWorks := map[workKey]string{}
-	reuseAssetIDs := []string{}
-	reuseSeen := map[string]bool{}
-	alreadyInDatasetWorks := map[workKey]bool{}
-	downloadableWorks := []InboxItem{}
-
-	for _, it := range pendingWorks {
-		wk := workKey{Site: it.Site, WorkID: it.WorkID}
-		if res, ok := resolved[wk]; ok {
-			switch res.state {
-			case "in_dataset":
-				alreadyInDatasetWorks[wk] = true
-				skippedCount++
-				continue
-			case "in_library":
-				if res.primaryAsset != "" && s.deps.AttachAssets != nil {
-					reusedWorks[wk] = res.primaryAsset
-					for _, aid := range res.libraryAssets {
-						if !reuseSeen[aid] {
-							reuseSeen[aid] = true
-							reuseAssetIDs = append(reuseAssetIDs, aid)
-						}
-					}
-					continue
-				}
-			}
-		}
-		if !it.Downloadable {
-			skippedCount++
-			continue
-		}
-		downloadableWorks = append(downloadableWorks, it)
-	}
-
-	// Record idempotency key intent before mutating external state.
-	if saved == nil {
-		if err := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-			_, e := tx.ExecContext(ctx, `INSERT INTO danbooru_collect_requests(dataset_id,request_key,tokens_json,plan_json,result_json) VALUES(?,?,?,'{}','')`,
-				datasetID, dbKey, string(encodedReq))
-			return e
-		}); err != nil {
-			return CollectInboxResponse{}, err
-		}
-	}
-
-	// 1. Directly reuse local library assets via AttachAssets (zero network download).
-	reusedCount := len(reusedWorks)
-	if len(reuseAssetIDs) > 0 && s.deps.AttachAssets != nil {
-		for start := 0; start < len(reuseAssetIDs); start += 1000 {
-			chunk := reuseAssetIDs[start:min(start+1000, len(reuseAssetIDs))]
-			if _, err := s.deps.AttachAssets(ctx, datasetID, chunk); err != nil {
+			if err := json.Unmarshal([]byte(raw), &cached); err != nil {
 				return CollectInboxResponse{}, err
 			}
+			return cached, s.reconcileSubmittedBatch(ctx, cached.BatchID)
+		}
+		if raw := rowStr(saved, "plan_json"); raw != "{}" {
+			return s.resumeInboxPlan(ctx, datasetID, dbKey, raw)
 		}
 	}
-
-	// 2. Submit downloadable works through collect.Service.Submit.
-	var batchID *string
-	queuedWorks := map[workKey]bool{}
-	queuedCount := 0
-	if len(downloadableWorks) > 0 {
-		submitReq := buildCollectSubmitRequest(downloadableWorks)
-		submitRes, err := s.submitCollect(ctx, datasetID, submitReq, "sub-inbox:"+key)
-		if err != nil {
-			return CollectInboxResponse{}, err
-		}
-		if submitRes != nil {
-			batchID = submitRes.BatchID
-			if batchID != nil && *batchID != "" {
-				for _, it := range downloadableWorks {
-					queuedWorks[workKey{Site: it.Site, WorkID: it.WorkID}] = true
-				}
-				queuedCount = len(queuedWorks)
-			} else {
-				reusedCount += submitRes.ReusedCount
-				skippedCount += submitRes.SkippedCount
-				if submitRes.ReusedCount > 0 || submitRes.SkippedCount > 0 {
-					postResolved, rErr := s.resolveLocalStates(ctx, datasetID, downloadableWorks)
-					if rErr == nil {
-						for _, it := range downloadableWorks {
-							wk := workKey{Site: it.Site, WorkID: it.WorkID}
-							if res, ok := postResolved[wk]; ok && res.state == "in_dataset" {
-								if submitRes.ReusedCount > 0 && res.primaryAsset != "" {
-									reusedWorks[wk] = res.primaryAsset
-								} else {
-									alreadyInDatasetWorks[wk] = true
-								}
-							}
-						}
-					}
-					// If Submit reported all downloadable works were reused directly without
-					// creating a batch, ensure none stay stuck in pending.
-					if submitRes.ReusedCount > 0 && submitRes.SkippedCount == 0 {
-						for _, it := range downloadableWorks {
-							wk := workKey{Site: it.Site, WorkID: it.WorkID}
-							if reusedWorks[wk] == "" && !alreadyInDatasetWorks[wk] {
-								alreadyInDatasetWorks[wk] = true
-							}
-						}
-					}
-				}
-			}
-		}
+	// A restarted client may have lost its request key. Finish any previous
+	// receipt before deciding which of its works are still pending.
+	if err := s.recoverInboxPlans(ctx, datasetID); err != nil {
+		return CollectInboxResponse{}, err
 	}
-
-	affectedIDs, err := s.markInboxItemsAfterCollect(ctx, datasetID, reusedWorks, alreadyInDatasetWorks, queuedWorks, batchID)
+	plan, err := s.prepareInboxPlan(ctx, datasetID, itemIDs)
 	if err != nil {
 		return CollectInboxResponse{}, err
 	}
-	if affectedIDs == nil {
-		affectedIDs = []string{}
-	}
-
-	resp := CollectInboxResponse{
-		BatchID:      batchID,
-		QueuedCount:  queuedCount,
-		ReusedCount:  reusedCount,
-		SkippedCount: skippedCount,
-		ItemIDs:      affectedIDs,
-	}
-
-	encodedRes, _ := json.Marshal(resp)
-	_ = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `UPDATE danbooru_collect_requests SET result_json=? WHERE dataset_id=? AND request_key=?`,
-			string(encodedRes), datasetID, dbKey)
-		return e
+	err = s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		return claimInboxPlan(ctx, tx, datasetID, dbKey, string(encodedReq), plan)
 	})
-
-	s.publishSubscriptionsUpdated(datasetID, "", "inbox_changed")
-	if reusedCount > 0 && s.deps.PublishDataset != nil {
-		s.deps.PublishDataset(datasetID, "roots")
+	if err != nil {
+		return CollectInboxResponse{}, err
 	}
-	return resp, nil
+	return s.executeInboxPlan(ctx, datasetID, dbKey, plan)
 }
 
 func buildCollectSubmitRequest(items []InboxItem) collect.SubmitRequest {
@@ -1339,8 +1210,16 @@ func (s *Service) DecideInbox(ctx context.Context, datasetID string, req InboxDe
 
 // --- Crawl Batch Settlement & Scan Reconciliation ---
 
-// OnBatchSettled reconciles queued inbox items linked to batchID once the crawl
-// batch has reached a terminal state and any associated gallery scan has settled.
+// Completion can race ahead of the queue linkage. Recheck after committing it;
+// never hold a transaction or acquire collectMu in a batch/scan callback.
+func (s *Service) reconcileSubmittedBatch(ctx context.Context, batchID *string) error {
+	if batchID == nil {
+		return nil
+	}
+	return s.OnBatchSettled(ctx, *batchID)
+}
+
+// OnBatchSettled waits for both terminal crawl state and a covering scan.
 func (s *Service) OnBatchSettled(ctx context.Context, batchID string) error {
 	if strings.TrimSpace(batchID) == "" {
 		return nil
@@ -1349,86 +1228,90 @@ func (s *Service) OnBatchSettled(ctx context.Context, batchID string) error {
 	if err != nil || len(items) == 0 {
 		return err
 	}
-
-	batchRow, err := s.deps.Store.QueryRow(ctx, `SELECT status, finished_at FROM crawl_batches WHERE id=?`, batchID)
-	if err != nil {
-		return err
+	byDataset := map[string][]InboxItem{}
+	for _, it := range items {
+		byDataset[it.DatasetID] = append(byDataset[it.DatasetID], it)
 	}
-	if batchRow == nil {
-		// Batch no longer exists: revert queued items to pending so they are never stuck.
-		ids := make([]string, len(items))
-		datasetsAffected := map[string]bool{}
-		for i, it := range items {
-			ids[i] = it.ID
-			datasetsAffected[it.DatasetID] = true
-		}
-		if err := s.reconcileQueuedItems(ctx, nil, ids); err != nil {
-			return err
-		}
-		for dsID := range datasetsAffected {
-			s.publishSubscriptionsUpdated(dsID, "", "inbox_changed")
-		}
-		return nil
-	}
-	status := rowStr(batchRow, "status")
-	switch status {
-	case "succeeded", "completed_with_errors", "cancelled":
-	default:
-		return nil // still running
-	}
-
-	// If a gallery_sources row exists for this batch and hasn't finished scanning
-	// after the batch finished, defer reconciliation until OnScanCommitted fires
-	// (unless the dataset_crawl link explicitly failed with no images).
-	srcRow, err := s.deps.Store.QueryRow(ctx, `SELECT id, last_scanned_at FROM gallery_sources WHERE batch_id=?`, batchID)
-	if err != nil {
-		return err
-	}
-	if srcRow != nil {
-		crawlRow, err := s.deps.Store.QueryRow(ctx, `SELECT state FROM dataset_crawls WHERE batch_id=? LIMIT 1`, batchID)
+	for datasetID, group := range byDataset {
+		batch, err := s.deps.Store.QueryRow(ctx, `SELECT b.status,b.finished_at,dc.state,
+			s.id AS source_id,s.last_scanned_at
+			FROM crawl_batches b
+			LEFT JOIN dataset_crawls dc ON dc.batch_id=b.id AND dc.dataset_id=?
+			LEFT JOIN dataset_roots r ON r.id=dc.root_id AND r.dataset_id=dc.dataset_id
+			LEFT JOIN gallery_sources dedicated ON dedicated.batch_id=b.id
+			LEFT JOIN gallery_sources s ON s.id=COALESCE(r.source_id,dedicated.id)
+			WHERE b.id=?`, datasetID, batchID)
 		if err != nil {
 			return err
 		}
-		crawlFailed := crawlRow != nil && rowStr(crawlRow, "state") == "failed"
-		lastScanned := rowOptFloat(srcRow, "last_scanned_at")
-		finishedAt := rowFloat(batchRow, "finished_at")
-		if !crawlFailed && status != "cancelled" && (lastScanned == nil || (finishedAt > 0 && *lastScanned+1.0 < finishedAt)) {
-			return nil
+		if batch != nil {
+			switch rowStr(batch, "status") {
+			case "succeeded", "completed_with_errors", "cancelled":
+			default:
+				continue
+			}
+			// Pending means the output root has not been resolved yet. The scan
+			// timestamp denotes the filesystem snapshot, not commit time.
+			if rowStr(batch, "state") == "pending" {
+				continue
+			}
+			if rowStr(batch, "state") != "failed" && rowStr(batch, "source_id") != "" {
+				last := rowOptFloat(batch, "last_scanned_at")
+				if last == nil || *last < rowFloat(batch, "finished_at") {
+					continue
+				}
+			}
 		}
+		resolved, err := s.resolveLocalStates(ctx, datasetID, group, false)
+		if err != nil {
+			return err
+		}
+		var collected, reverted []string
+		for _, it := range group {
+			if resolved[it.ID].state == "in_dataset" {
+				collected = append(collected, it.ID)
+			} else {
+				reverted = append(reverted, it.ID)
+			}
+		}
+		if err := s.reconcileQueuedItems(ctx, batchID, batch, collected, reverted); err != nil {
+			return err
+		}
+		s.publishSubscriptionsUpdated(datasetID, "", "inbox_changed")
 	}
-
-	return s.reconcileBatchItems(ctx, items)
+	return nil
 }
 
-// OnScanCommitted triggers reconciliation for any queued inbox items associated
-// with a gallery source that just finished scanning.
+// OnScanCommitted checks both dedicated batch galleries and nested crawl roots.
 func (s *Service) OnScanCommitted(ctx context.Context, sourceID string) error {
 	if strings.TrimSpace(sourceID) == "" {
 		return nil
 	}
 	rows, err := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT i.crawl_batch_id
 		FROM dataset_subscription_items i
-		WHERE i.status='queued' AND i.crawl_batch_id IS NOT NULL AND i.crawl_batch_id != ''
-		  AND (
-			i.crawl_batch_id IN (SELECT batch_id FROM gallery_sources WHERE id=? AND batch_id IS NOT NULL)
-			OR i.dataset_id IN (SELECT dataset_id FROM dataset_roots WHERE source_id=?)
-		  )`, sourceID, sourceID)
+		LEFT JOIN dataset_crawls c ON c.dataset_id=i.dataset_id AND c.batch_id=i.crawl_batch_id
+		LEFT JOIN dataset_roots r ON r.id=c.root_id AND r.dataset_id=c.dataset_id
+		WHERE i.status='queued' AND (r.source_id=?
+		 OR i.crawl_batch_id IN (SELECT batch_id FROM gallery_sources WHERE id=?))`, sourceID, sourceID)
 	if err != nil {
 		return err
 	}
 	for _, r := range rows {
-		if bid := rowStr(r, "crawl_batch_id"); bid != "" {
-			if err := s.OnBatchSettled(ctx, bid); err != nil {
-				return err
-			}
+		if err := s.OnBatchSettled(ctx, rowStr(r, "crawl_batch_id")); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// ReconcileAllQueued scans all queued inbox items and settles any belonging to
-// terminal crawl batches.
+// ReconcileAllQueued recovers interrupted submissions before settling batches.
 func (s *Service) ReconcileAllQueued(ctx context.Context) error {
+	s.collectMu.Lock()
+	err := s.recoverInboxPlans(ctx, "")
+	s.collectMu.Unlock()
+	if err != nil {
+		return err
+	}
 	batches, err := s.listAllQueuedBatches(ctx)
 	if err != nil {
 		return err
@@ -1437,94 +1320,6 @@ func (s *Service) ReconcileAllQueued(ctx context.Context) error {
 		if err := s.OnBatchSettled(ctx, bid); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func (s *Service) reconcileBatchItems(ctx context.Context, items []InboxItem) error {
-	byDataset := map[string][]InboxItem{}
-	for _, it := range items {
-		byDataset[it.DatasetID] = append(byDataset[it.DatasetID], it)
-	}
-	var collectedIDs, revertedIDs []string
-	datasetsChanged := map[string]bool{}
-
-	for datasetID, dsItems := range byDataset {
-		bySite := map[string][]InboxItem{}
-		for _, it := range dsItems {
-			bySite[it.Site] = append(bySite[it.Site], it)
-		}
-		sourceKeys, err := s.datasetSourceKeys(ctx, datasetID)
-		if err != nil {
-			return err
-		}
-
-		if danItems := bySite["danbooru"]; len(danItems) > 0 {
-			ids := make([]string, len(danItems))
-			for i, it := range danItems {
-				ids[i] = it.WorkID
-			}
-			local, members, err := s.danbooruLocalAssets(ctx, datasetID, ids)
-			if err != nil {
-				return err
-			}
-			for _, it := range danItems {
-				inDS := false
-				if asset := local[it.WorkID]; asset != "" && members[asset] {
-					inDS = true
-				} else if key := crawls.SourceKeyFromURL(it.SourceURL); key != nil && sourceKeys[*key] {
-					inDS = true
-				}
-				if inDS {
-					collectedIDs = append(collectedIDs, it.ID)
-				} else {
-					revertedIDs = append(revertedIDs, it.ID)
-				}
-				datasetsChanged[datasetID] = true
-			}
-		}
-
-		for _, site := range []string{"pixiv", "twitter", "pawchive", "exhentai"} {
-			siteItems := bySite[site]
-			if len(siteItems) == 0 {
-				continue
-			}
-			ids := make([]string, len(siteItems))
-			for i, it := range siteItems {
-				ids[i] = it.WorkID
-			}
-			assets, err := s.nativeImageAssets(ctx, datasetID, site, ids)
-			if err != nil {
-				return err
-			}
-			hasWork := map[string]bool{}
-			for k := range assets {
-				if k.Site == site {
-					hasWork[k.WorkID] = true
-				}
-			}
-			for _, it := range siteItems {
-				inDS := hasWork[it.WorkID]
-				if !inDS {
-					if key := crawls.CandidateSourceKey(site, it.WorkID, it.CanonicalURL); key != nil && sourceKeys[*key] {
-						inDS = true
-					}
-				}
-				if inDS {
-					collectedIDs = append(collectedIDs, it.ID)
-				} else {
-					revertedIDs = append(revertedIDs, it.ID)
-				}
-				datasetsChanged[datasetID] = true
-			}
-		}
-	}
-
-	if err := s.reconcileQueuedItems(ctx, collectedIDs, revertedIDs); err != nil {
-		return err
-	}
-	for dsID := range datasetsChanged {
-		s.publishSubscriptionsUpdated(dsID, "", "inbox_changed")
 	}
 	return nil
 }

@@ -44,18 +44,18 @@ func (s *liveSettings) snapshot() config.Settings { s.mu.RLock(); defer s.mu.RUn
 func (s *liveSettings) enableDedup()              { s.mu.Lock(); s.value.Dedup.Enabled = true; s.mu.Unlock() }
 
 type businessRuntime struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	db        *store.Store
-	settings  *liveSettings
-	pipeline  *pipelineRuntime
-	gallery   *gallerycatalog.Service
-	reviews   *reviews.Service
-	datasets  *datasets.Service
-	crawls    *crawls.Service
-	discovery *discovery.Service
-	danbooru  *danboorucollect.Service
-	workbench *workbench.Service
+	ctx           context.Context
+	cancel        context.CancelFunc
+	db            *store.Store
+	settings      *liveSettings
+	pipeline      *pipelineRuntime
+	gallery       *gallerycatalog.Service
+	reviews       *reviews.Service
+	datasets      *datasets.Service
+	crawls        *crawls.Service
+	discovery     *discovery.Service
+	danbooru      *danboorucollect.Service
+	workbench     *workbench.Service
 	knowledge     *knowledge.Service
 	collect       *collect.Service
 	subscriptions *subscriptions.Service

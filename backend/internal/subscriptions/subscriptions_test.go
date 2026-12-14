@@ -549,6 +549,9 @@ func TestInboxCollectIdempotencyReuseDedupAndSettlementRevert(t *testing.T) {
 		DanbooruLocal: func(_ context.Context, _ string, postIDs []string) (map[string]string, map[string]bool, error) {
 			local := map[string]string{"201": "asset-lib-201"}
 			members := map[string]bool{}
+			if slices.Contains(attachedAssets, local["201"]) {
+				members[local["201"]] = true
+			}
 			if inDatasetWorks["danbooru:202"] {
 				local["202"] = "asset-ds-202"
 				members["asset-ds-202"] = true
@@ -570,6 +573,7 @@ func TestInboxCollectIdempotencyReuseDedupAndSettlementRevert(t *testing.T) {
 		},
 		SubmitCollect: func(_ context.Context, _ string, req collect.SubmitRequest, _ string) (*collect.SubmitResponse, error) {
 			submittedReqs = append(submittedReqs, req)
+			env.inboxBatch(batchID, "", "running")
 			return &collect.SubmitResponse{BatchID: &batchID, QueuedSources: len(req.Sources), QueuedCount: 2}, nil
 		},
 	})
@@ -650,14 +654,7 @@ func TestInboxCollectIdempotencyReuseDedupAndSettlementRevert(t *testing.T) {
 
 	// Simulate batch settlement: danbooru:202 landed in dataset, exhentai:9001 failed to download!
 	inDatasetWorks["danbooru:202"] = true
-	err = env.db.WriteTransaction(context.Background(), func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO crawl_batches(id,status,output_dir,concurrency,max_tasks,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,?,?,?)`,
-			batchID, "completed_with_errors", "/tmp/out", 4, 100, now, now, now)
-		return e
-	})
-	if err != nil {
-		t.Fatalf("insert crawl_batch: %v", err)
-	}
+	env.inboxExec("UPDATE crawl_batches SET status='completed_with_errors', finished_at=? WHERE id=?", now, batchID)
 	if err := svc.OnBatchSettled(context.Background(), batchID); err != nil {
 		t.Fatalf("OnBatchSettled: %v", err)
 	}
