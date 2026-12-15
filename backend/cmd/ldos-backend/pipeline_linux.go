@@ -220,7 +220,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 				return filepath.Join(settings.RuntimeDir, "gallery-thumbnails", strings.Trim(etag, "\"")+".jpg"), nil
 			},
 			Captions: func(ctx context.Context, ids []string) (map[string]string, error) {
-				rows, err := b.readAnnotations(ctx, ids)
+				rows, err := b.readAnnotations(ctx, ids, "tags")
 				if err != nil {
 					return nil, err
 				}
@@ -289,22 +289,13 @@ func annotationSnapshot(row map[string]any) captions.Annotation {
 	a.BOM, _ = row["bom"].(bool)
 	return a
 }
-func (b *businessRuntime) readAnnotations(ctx context.Context, ids []string) (map[string]captions.Annotation, error) {
-	result := map[string]captions.Annotation{}
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		row, err := b.gallery.GetAnnotationSnapshot(ctx, id)
-		if err != nil {
-			code := "annotation_unavailable"
-			var e *gallerycatalog.Error
-			if errors.As(err, &e) {
-				code = e.Code
-			}
-			result[id] = captions.Annotation{AssetID: id, Error: code}
-			continue
-		}
+func (b *businessRuntime) readAnnotations(ctx context.Context, ids []string, track string) (map[string]captions.Annotation, error) {
+	rows, err := b.gallery.ReadTrackAnnotations(ctx, ids, track)
+	if err != nil {
+		return nil, pipelinePeerError(err)
+	}
+	result := make(map[string]captions.Annotation, len(rows))
+	for id, row := range rows {
 		result[id] = annotationSnapshot(row)
 	}
 	return result, nil
@@ -318,7 +309,7 @@ func (b *businessRuntime) writeAnnotation(ctx context.Context, id string, conten
 		}
 		text = &v
 	}
-	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
+	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{Track: version.Track, ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
 	if err != nil {
 		return captions.Annotation{}, pipelinePeerError(err)
 	}

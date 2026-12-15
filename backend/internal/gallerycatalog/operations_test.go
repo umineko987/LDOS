@@ -202,6 +202,7 @@ func TestRecoverImageMovedBeforeCaptionAndJournalUpdate(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("fox"))
+	put(t, root, "a.caption", []byte("A fox, running."))
 	sid := importScan(t, s, root)
 	aid := assetIDAt(t, s, sid, "a.png")
 	op, items, roots, close := plannedTrash(t, s, sid, aid)
@@ -214,7 +215,7 @@ func TestRecoverImageMovedBeforeCaptionAndJournalUpdate(t *testing.T) {
 	if len(recovered) != 1 || str(recovered[0], "outcome") != "committed" {
 		t.Fatal(recovered)
 	}
-	if exists(t, root, "a.txt") || !exists(t, root, CaptionRelativePath(it.Target)) {
+	if exists(t, root, "a.txt") || !exists(t, root, CaptionRelativePath(it.Target)) || exists(t, root, "a.caption") || !exists(t, root, proseTrack.relativePath(it.Target)) {
 		t.Fatal("pair gap not completed")
 	}
 	if str(imageAt(t, s, sid, "a.png"), "lifecycle_state") != "trashed" {
@@ -264,12 +265,14 @@ func TestTrashRollbackOnDatabaseCommitFailure(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("caption"))
+	put(t, root, "a.caption", []byte("A fox, running."))
 	sid := importScan(t, s, root)
 	must(t, s.exec(ctx, `CREATE TRIGGER fail_trash BEFORE UPDATE OF lifecycle_state ON gallery_assets WHEN NEW.lifecycle_state='trashed' BEGIN SELECT RAISE(ABORT,'test failure'); END`))
 	_, e := s.Trash(ctx, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "a.png")}})
 	if e == nil {
 		t.Fatal("trash reported success on failed transaction")
 	}
+	checkDiskText(t, root, "a.caption", "A fox, running.")
 	if !exists(t, root, "a.png") || !exists(t, root, "a.txt") {
 		t.Fatal("rollback lost pair")
 	}
@@ -287,6 +290,7 @@ func TestRecoverPurgeAfterOneFileDeleted(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "a.png")
 	put(t, root, "a.txt", []byte("caption"))
+	put(t, root, "a.caption", []byte("A fox, running."))
 	sid := importScan(t, s, root)
 	aid := assetIDAt(t, s, sid, "a.png")
 	trash, e := s.Trash(ctx, Selection{AssetIDs: []string{aid}})
@@ -307,7 +311,7 @@ func TestRecoverPurgeAfterOneFileDeleted(t *testing.T) {
 	}
 	_, e = s.GetImage(ctx, aid)
 	wantError(t, e, "asset_not_found")
-	if exists(t, root, CaptionRelativePath(items[0].Origin)) {
+	if exists(t, root, CaptionRelativePath(items[0].Origin)) || exists(t, root, proseTrack.relativePath(items[0].Origin)) {
 		t.Fatal("purge caption gap remains")
 	}
 }
@@ -318,6 +322,7 @@ func TestCopyPublishCrashGapRecovery(t *testing.T) {
 	from, to := t.TempDir(), t.TempDir()
 	picture(t, from, "a.png")
 	put(t, from, "a.txt", []byte("caption"))
+	put(t, from, "a.caption", []byte("A fox, running."))
 	sid := importScan(t, s, from)
 	tid := importScan(t, s, to)
 	items, _, e := s.selection(ctx, Selection{AssetIDs: []string{assetIDAt(t, s, sid, "a.png")}})
@@ -349,6 +354,7 @@ func TestCopyPublishCrashGapRecovery(t *testing.T) {
 	if str(result[0], "outcome") != "committed" {
 		t.Fatal(result)
 	}
+	checkDiskText(t, to, "a.caption", "A fox, running.")
 	if !exists(t, to, "a.txt") || exists(t, to, it.Native.Stage) {
 		t.Fatal("copy pair publication gap")
 	}

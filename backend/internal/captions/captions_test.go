@@ -130,7 +130,7 @@ func (f *fixture) annotation(id string) Annotation {
 	}
 	return a
 }
-func (f *fixture) read(ctx context.Context, ids []string) (map[string]Annotation, error) {
+func (f *fixture) read(ctx context.Context, ids []string, track string) (map[string]Annotation, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -594,6 +594,23 @@ func TestHTTPETagValidationAndConcurrentEdits(t *testing.T) {
 	}
 }
 
+func TestSyncRejectsChangedOverlayBeforeWritingAnyFile(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("original"))
+	f.put("b", ptr("original"))
+	_, err := f.ops([]string{"a", "b"}, []Op{{Op: "add", Tags: []string{"first"}}}, false)
+	must(t, err)
+	preview, err := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{DryRun: true, SampleLimit: 1})
+	must(t, err)
+	_, err = f.ops([]string{"b"}, []Op{{Op: "add", Tags: []string{"later"}}}, false)
+	must(t, err)
+	for _, token := range []string{"", Text(preview["preview_token"])} {
+		w := f.request("POST", "/api/v1/datasets/d/captions/sync-to-gallery", encode(Row{"dry_run": false, "preview_token": token}))
+		if w.Code != 409 || f.value("a") != "original" || f.value("b") != "original" {
+			t.Fatalf("stale sync: %d %s, disk=%q %q", w.Code, w.Body.String(), f.value("a"), f.value("b"))
+		}
+	}
+}
 func TestDatasetOverlayIsolationAndSyncToGallery(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("shared_base"))
@@ -628,7 +645,7 @@ func TestDatasetOverlayIsolationAndSyncToGallery(t *testing.T) {
 		t.Fatalf("dry-run sync unexpected: %v disk=%q", dryRes, f.value("a"))
 	}
 	// Explicit apply sync-to-gallery writes back to raw gallery disk.
-	w = f.request("POST", "/api/v1/datasets/d/captions/sync-to-gallery", `{"dry_run":false}`)
+	w = f.request("POST", "/api/v1/datasets/d/captions/sync-to-gallery", encode(Row{"dry_run": false, "preview_token": dryRes["preview_token"]}))
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}

@@ -96,8 +96,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Undo(r.Context(), r.PathValue("batch_id"))
 		Respond(w, 200, v, e)
 	})
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/captions/import-prose", func(w http.ResponseWriter, r *http.Request) {
+		var o ProseImportOptions
+		if e := Decode(w, r, &o, false); e != nil {
+			Respond(w, 200, nil, e)
+			return
+		}
+		v, e := s.ImportProse(r.Context(), r.PathValue("dataset_id"), o)
+		Respond(w, 200, v, e)
+	})
 	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/captions/sync-to-gallery", func(w http.ResponseWriter, r *http.Request) {
-		o := SyncToGalleryOptions{SampleLimit: 20}
+		track, ok := requestTrack(w, r)
+		if !ok {
+			return
+		}
+		o := SyncToGalleryOptions{SampleLimit: 20, Track: track}
 		if e := Decode(w, r, &o, true); e != nil {
 			Respond(w, 200, nil, e)
 			return
@@ -107,6 +120,17 @@ func (s *Service) Register(mux *http.ServeMux) {
 	})
 }
 
+func requestTrack(w http.ResponseWriter, r *http.Request) (string, bool) {
+	values, present := r.URL.Query()["track"]
+	if !present {
+		return "tags", true
+	}
+	if len(values) != 1 || (values[0] != "tags" && values[0] != "prose") {
+		Respond(w, 200, nil, Fail(422, "validation_error", "请选择标签或自然语言描述"))
+		return "", false
+	}
+	return values[0], true
+}
 func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 	owner := func(r *http.Request) captionOwner {
 		o := captionOwner{source: source}
@@ -114,6 +138,12 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 		return o
 	}
 	mux.HandleFunc("GET "+base+"/captions", func(w http.ResponseWriter, r *http.Request) {
+		track, ok := requestTrack(w, r)
+		if !ok {
+			return
+		}
+		scope := owner(r)
+		scope.prose = track == "prose"
 		var etag string
 		var body []byte
 		var e error
@@ -124,9 +154,9 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 				Respond(w, 200, nil, Fail(422, "validation_error", "directory_id 无效"))
 				return
 			}
-			etag, body, e = s.sourceListing(r.Context(), owner(r).id, directory)
+			etag, body, e = s.sourceListing(r.Context(), scope, directory)
 		} else {
-			etag, body, e = s.Listing(r.Context(), owner(r).id)
+			etag, body, e = s.datasetListing(r.Context(), scope)
 		}
 		if e != nil {
 			Respond(w, 200, nil, e)
@@ -135,6 +165,12 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 		CachedJSON(w, r, etag, body)
 	})
 	mux.HandleFunc("PUT "+base+"/captions/{asset_id}", func(w http.ResponseWriter, r *http.Request) {
+		track, ok := requestTrack(w, r)
+		if !ok {
+			return
+		}
+		scope := owner(r)
+		scope.prose = track == "prose"
 		var o struct {
 			Text    *string `json:"text"`
 			Version string  `json:"expected_version"`
@@ -147,10 +183,29 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 			Respond(w, 200, nil, e)
 			return
 		}
-		v, e := s.edit(r.Context(), owner(r), r.PathValue("asset_id"), *o.Text, o.Version)
+		v, e := s.edit(r.Context(), scope, r.PathValue("asset_id"), *o.Text, o.Version)
+		Respond(w, 200, v, e)
+	})
+	mux.HandleFunc("POST "+base+"/captions/prose-ops", func(w http.ResponseWriter, r *http.Request) {
+		var o ProseOpsOptions
+		if e := Decode(w, r, &o, false); e != nil {
+			Respond(w, 200, nil, e)
+			return
+		}
+		scope := owner(r)
+		scope.prose = true
+		v, e := s.runProseOps(r.Context(), scope, o)
 		Respond(w, 200, v, e)
 	})
 	mux.HandleFunc("POST "+base+"/captions/ops", func(w http.ResponseWriter, r *http.Request) {
+		track, ok := requestTrack(w, r)
+		if !ok {
+			return
+		}
+		if track != "tags" {
+			Respond(w, 200, nil, Fail(422, "validation_error", "标签操作只适用于标签"))
+			return
+		}
 		o := OpsOptions{SampleLimit: 20}
 		if e := Decode(w, r, &o, false); e != nil {
 			Respond(w, 200, nil, e)
@@ -160,6 +215,12 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 		Respond(w, 200, v, e)
 	})
 	mux.HandleFunc("GET "+base+"/caption-batches", func(w http.ResponseWriter, r *http.Request) {
+		track, ok := requestTrack(w, r)
+		if !ok {
+			return
+		}
+		scope := owner(r)
+		scope.prose = track == "prose"
 		limit := 50
 		var e error
 		if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -169,12 +230,7 @@ func (s *Service) registerScope(mux *http.ServeMux, base string, source bool) {
 			Respond(w, 200, nil, Fail(422, "validation_error", "limit 无效"))
 			return
 		}
-		var rows []Row
-		if source {
-			rows, e = s.sourceHistory(r.Context(), owner(r).id, limit)
-		} else {
-			rows, e = s.History(r.Context(), owner(r).id, limit)
-		}
+		rows, e := s.ownerHistory(r.Context(), scope, limit)
 		Respond(w, 200, Row{"items": rows}, e)
 	})
 }

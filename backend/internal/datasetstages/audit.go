@@ -679,7 +679,7 @@ func (s *Service) inferAnchorCaptionScores(ctx context.Context, datasetID string
 			}
 		}
 	}
-	if ovRows, err := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id=?", datasetID); err == nil {
+	if ovRows, err := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id=? AND track='tags'", datasetID); err == nil {
 		for _, r := range ovRows {
 			captionByAsset[text(r["asset_id"])] = text(r["caption_text"])
 		}

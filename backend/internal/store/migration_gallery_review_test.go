@@ -91,6 +91,10 @@ INSERT INTO dataset_decisions(dataset_id,stage,asset_id,decision,reason,previous
 			t.Fatalf("legacy batch assigned to a source: %v", b)
 		}
 		delete(b, "source_id")
+		if b["track"] != "tags" {
+			t.Fatalf("legacy batch assigned to wrong track: %v", b)
+		}
+		delete(b, "track")
 	}
 	equal(batches, beforeBatches)
 	items, err := s.QueryRows(ctx, "SELECT rowid,* FROM caption_batch_items ORDER BY rowid")

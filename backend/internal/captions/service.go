@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +32,7 @@ type Annotation struct {
 	Error       string
 }
 type AnnotationWrite struct {
+	Track       string
 	TXTVersion  int64
 	DiskVersion string
 	BOM         bool
@@ -43,7 +43,7 @@ type Dependencies struct {
 	Jobs            *activity.Registry
 	GetDataset      func(context.Context, string) (Row, error)
 	StageInput      func(context.Context, string, string) ([]Row, error)
-	ReadAnnotations func(context.Context, []string) (map[string]Annotation, error)
+	ReadAnnotations func(context.Context, []string, string) (map[string]Annotation, error)
 	WriteAnnotation func(context.Context, string, *string, AnnotationWrite) (Annotation, error)
 	WithSources     func(context.Context, []string, func(context.Context) error) error
 	Publish         func(string, Row)
@@ -154,18 +154,18 @@ func (s *Service) dataset(ctx context.Context, id string) (Row, error) {
 	}
 	return r, nil
 }
-func (s *Service) readOverlayRows(ctx context.Context, datasetID string, ids []string) (map[string]Row, error) {
+func (s *Service) readOverlayRows(ctx context.Context, owner captionOwner, ids []string) (map[string]Row, error) {
 	out := map[string]Row{}
 	for start := 0; start < len(ids); start += 2000 {
 		end := min(start+2000, len(ids))
 		batch := ids[start:end]
-		args := make([]any, 0, len(batch)+1)
-		args = append(args, datasetID)
+		args := make([]any, 0, len(batch)+2)
+		args = append(args, owner.id, owner.track())
 		for _, id := range batch {
 			args = append(args, id)
 		}
 		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
-		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at FROM dataset_captions WHERE dataset_id=? AND asset_id IN ("+placeholders+")", args...)
+		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at FROM dataset_captions WHERE dataset_id=? AND track=? AND asset_id IN ("+placeholders+")", args...)
 		if e != nil {
 			return nil, e
 		}
@@ -176,11 +176,11 @@ func (s *Service) readOverlayRows(ctx context.Context, datasetID string, ids []s
 	return out, nil
 }
 func (s *Service) readForOwner(ctx context.Context, owner captionOwner, ids []string) (map[string]Annotation, error) {
-	base, e := s.read(ctx, ids)
+	base, e := s.read(ctx, ids, owner.track())
 	if e != nil || owner.source {
 		return base, e
 	}
-	overlays, e := s.readOverlayRows(ctx, owner.id, ids)
+	overlays, e := s.readOverlayRows(ctx, owner, ids)
 	if e != nil {
 		return nil, e
 	}
@@ -195,7 +195,7 @@ func (s *Service) readForOwner(ctx context.Context, owner captionOwner, ids []st
 				a.State = "normal"
 			}
 			a.Error = ""
-			a.DiskVersion = "ov:" + strconv.FormatInt(Number(ov["row_version"]), 10)
+			a.DiskVersion = owner.overlayVersion(Number(ov["row_version"]))
 			a.Overlay = true
 		} else {
 			a.Overlay = false
@@ -209,11 +209,11 @@ func (s *Service) readForOwner(ctx context.Context, owner captionOwner, ids []st
 	}
 	return base, nil
 }
-func (s *Service) read(ctx context.Context, ids []string) (map[string]Annotation, error) {
+func (s *Service) read(ctx context.Context, ids []string, track string) (map[string]Annotation, error) {
 	all := map[string]Annotation{}
 	for start := 0; start < len(ids); start += 2000 {
 		end := min(start+2000, len(ids))
-		rows, e := s.deps.ReadAnnotations(ctx, ids[start:end])
+		rows, e := s.deps.ReadAnnotations(ctx, ids[start:end], track)
 		if e != nil {
 			return nil, e
 		}
@@ -279,7 +279,7 @@ func (s *Service) write(ctx context.Context, q string, args ...any) error {
 }
 func (s *Service) publish(owner captionOwner, batch, reason string, n int) {
 	if s.deps.Publish != nil {
-		s.deps.Publish("captions.updated", owner.project(Row{"batch_id": batch, "reason": reason, "changed": n}))
+		s.deps.Publish("captions.updated", owner.project(Row{"batch_id": batch, "track": owner.track(), "reason": reason, "changed": n}))
 	}
 	if !owner.source && s.deps.DatasetUpdated != nil {
 		s.deps.DatasetUpdated(owner.id, "captions")

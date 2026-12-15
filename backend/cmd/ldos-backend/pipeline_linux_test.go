@@ -54,7 +54,7 @@ func TestNativeCaptionBOMUndoAndExternalConflict(t *testing.T) {
 	nativeOK(t, os.WriteFile(path, []byte(original), 0600))
 	did, sid := attachNativeDataset(t, b, images)
 	id := nativeAssetID(t, b, sid, "a.png")
-	annotations, err := b.readAnnotations(b.ctx, []string{id})
+	annotations, err := b.readAnnotations(b.ctx, []string{id}, "tags")
 	nativeOK(t, err)
 	if !annotations[id].BOM {
 		t.Fatal("BOM omitted from caption snapshot")
@@ -94,7 +94,7 @@ func TestNativeCaptionBOMUndoAndExternalConflict(t *testing.T) {
 	if string(content) != original {
 		t.Fatalf("undo did not restore caption: %q", content)
 	}
-	annotations, err = b.readAnnotations(b.ctx, []string{id})
+	annotations, err = b.readAnnotations(b.ctx, []string{id}, "tags")
 	nativeOK(t, err)
 	nativeOK(t, os.WriteFile(path, []byte("external edit"), 0600))
 	w = putSource("overwrite", annotations[id].DiskVersion)

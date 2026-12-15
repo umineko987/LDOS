@@ -504,6 +504,11 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	for _, add := range []struct{ table, column string }{
 		{"gallery_reviews", "non_destructive"},
 		{"datasets", "lifecycle_state"},
+		{"datasets", "caption_revision"},
+		{"gallery_assets", "prose_relative_path"}, {"gallery_assets", "prose_size_bytes"},
+		{"gallery_assets", "prose_modified_ns"}, {"gallery_assets", "prose_sha256"},
+		{"gallery_assets", "prose_version"}, {"gallery_assets", "prose_state"},
+		{"gallery_file_operation_items", "has_prose"}, {"gallery_file_operation_items", "expected_prose_version"},
 	} {
 		if tbl, ok := layout[add.table].(map[string]any); ok {
 			cols, _ := tbl["columns"].([]map[string]any)

@@ -73,7 +73,7 @@ func (s *Service) settle(ctx context.Context, owner captionOwner, batch string) 
 	if e != nil {
 		return 0, e
 	}
-	entries, e := s.read(ctx, ids)
+	entries, e := s.read(ctx, ids, owner.track())
 	if e != nil {
 		return 0, e
 	}
@@ -97,7 +97,7 @@ func (s *Service) settle(ctx context.Context, owner captionOwner, batch string) 
 	return claimed, nil
 }
 func (s *Service) Recover(ctx context.Context) (int, error) {
-	rows, e := s.deps.Store.QueryRows(ctx, "SELECT id,dataset_id,source_id FROM caption_batches WHERE state='writing' ORDER BY created_at,rowid")
+	rows, e := s.deps.Store.QueryRows(ctx, "SELECT id,dataset_id,source_id,track FROM caption_batches WHERE state='writing' ORDER BY created_at,rowid")
 	if e != nil {
 		return 0, e
 	}
@@ -140,21 +140,25 @@ func (s *Service) recoverBatch(ctx context.Context, owner captionOwner, id strin
 	return e == nil, e
 }
 func (s *Service) History(ctx context.Context, id string, limit int) ([]Row, error) {
-	if _, e := s.dataset(ctx, id); e != nil {
-		return nil, e
-	}
-	return s.history(ctx, captionOwner{id: id}, limit)
+	return s.ownerHistory(ctx, captionOwner{id: id}, limit)
 }
 
 func (s *Service) sourceHistory(ctx context.Context, id string, limit int) ([]Row, error) {
-	if e := s.ensureSource(ctx, id); e != nil {
+	return s.ownerHistory(ctx, captionOwner{id: id, source: true}, limit)
+}
+func (s *Service) ownerHistory(ctx context.Context, owner captionOwner, limit int) ([]Row, error) {
+	if owner.source {
+		if e := s.ensureSource(ctx, owner.id); e != nil {
+			return nil, e
+		}
+	} else if _, e := s.dataset(ctx, owner.id); e != nil {
 		return nil, e
 	}
-	return s.history(ctx, captionOwner{id: id, source: true}, limit)
+	return s.history(ctx, owner, limit)
 }
 
 func (s *Service) history(ctx context.Context, owner captionOwner, limit int) ([]Row, error) {
-	rows, e := s.deps.Store.QueryRows(ctx, "SELECT "+batchColumns+" FROM caption_batches b WHERE b."+owner.field()+"=? ORDER BY b.created_at DESC,b.rowid DESC LIMIT ?", owner.id, max(1, min(500, limit)))
+	rows, e := s.deps.Store.QueryRows(ctx, "SELECT "+batchColumns+" FROM caption_batches b WHERE b."+owner.field()+"=? AND b.track=? ORDER BY b.created_at DESC,b.rowid DESC LIMIT ?", owner.id, owner.track(), max(1, min(500, limit)))
 	if e != nil {
 		return nil, e
 	}
@@ -227,7 +231,7 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 	if e != nil {
 		return nil, e
 	}
-	entries, e := s.read(ctx, ids)
+	entries, e := s.read(ctx, ids, owner.track())
 	if e != nil {
 		return nil, e
 	}
@@ -264,7 +268,7 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 			before = &v
 		}
 		e = s.withJournalItem(ctx, owner, id, aid, "written", func() error {
-			_, err := s.deps.WriteAnnotation(ctx, aid, before, AnnotationWrite{TXTVersion: a.TXTVersion, DiskVersion: a.DiskVersion, BOM: Number(r["before_bom"]) != 0})
+			_, err := s.deps.WriteAnnotation(ctx, aid, before, AnnotationWrite{Track: owner.track(), TXTVersion: a.TXTVersion, DiskVersion: a.DiskVersion, BOM: Number(r["before_bom"]) != 0})
 			if err == nil {
 				if err = s.write(ctx, "UPDATE caption_batch_items SET undo_state='restored' WHERE batch_id=? AND asset_id=? AND undo_state IS NULL", id, aid); err != nil {
 					return err
@@ -327,7 +331,7 @@ func (s *Service) undoDatasetOverlay(ctx context.Context, owner captionOwner, ba
 			if e := ctx.Err(); e != nil {
 				return e
 			}
-			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
+			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id,caption_revision FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
 			if e != nil {
 				return e
 			}
@@ -345,9 +349,10 @@ func (s *Service) undoDatasetOverlay(ctx context.Context, owner captionOwner, ba
 				return Fail(409, "caption_batch_already_undone", "这个批次已经撤销过了")
 			}
 			t := now()
+			nextVer := Number(dsRow["caption_revision"]) + 1
 			for _, r := range items {
 				aid := Text(r["asset_id"])
-				cur, e := store.QueryRowTx(ctx, tx, "SELECT caption_text,row_version FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, aid)
+				cur, e := store.QueryRowTx(ctx, tx, "SELECT caption_text,row_version FROM dataset_captions WHERE dataset_id=? AND asset_id=? AND track=?", datasetID, aid, owner.track())
 				if e != nil {
 					return e
 				}
@@ -356,11 +361,11 @@ func (s *Service) undoDatasetOverlay(ctx context.Context, owner captionOwner, ba
 					continue
 				}
 				if strings.HasPrefix(Text(r["before_version"]), "base:") {
-					if _, e := tx.ExecContext(ctx, "DELETE FROM dataset_captions WHERE dataset_id=? AND asset_id=?", datasetID, aid); e != nil {
+					if _, e := tx.ExecContext(ctx, "DELETE FROM dataset_captions WHERE dataset_id=? AND asset_id=? AND track=?", datasetID, aid, owner.track()); e != nil {
 						return e
 					}
 				} else {
-					if _, e := tx.ExecContext(ctx, "UPDATE dataset_captions SET caption_text=?,row_version=row_version+1,updated_at=? WHERE dataset_id=? AND asset_id=?", Text(r["before_text"]), t, datasetID, aid); e != nil {
+					if _, e := tx.ExecContext(ctx, "UPDATE dataset_captions SET caption_text=?,row_version=?,updated_at=? WHERE dataset_id=? AND asset_id=? AND track=?", Text(r["before_text"]), nextVer, t, datasetID, aid, owner.track()); e != nil {
 						return e
 					}
 				}
@@ -381,7 +386,7 @@ func (s *Service) undoDatasetOverlay(ctx context.Context, owner captionOwner, ba
 				}
 			}
 			if restored > 0 {
-				if _, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", t, datasetID); e != nil {
+				if _, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=?,caption_revision=? WHERE id=?", t, nextVer, datasetID); e != nil {
 					return e
 				}
 			}

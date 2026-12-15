@@ -29,7 +29,66 @@ func SupportedImage(name string) bool {
 	return len(name) > len(ext) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp")
 }
 func CaptionRelativePath(image string) string {
-	return strings.TrimSuffix(image, path.Ext(image)) + ".txt"
+	return tagsTrack.relativePath(image)
+}
+
+func imageStemCounts(entries []os.DirEntry) map[string]int {
+	counts := make(map[string]int)
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && SupportedImage(entry.Name()) {
+			counts[imageStem(entry.Name())]++
+		}
+	}
+	return counts
+}
+
+func imageStem(image string) string {
+	return strings.TrimSuffix(image, path.Ext(image))
+}
+
+func (track annotationTrack) relativePath(image string) string {
+	return imageStem(image) + track.extension
+}
+
+// AnnotationPairs is local to one sequential read batch. Cache only the last
+// directory, and recheck its identity and change time for every image.
+// Writes and file operations always check the live directory independently.
+type AnnotationPairs struct {
+	dir     fileIdentity
+	changed unix.Timespec
+	images  map[string]string
+}
+
+func (p *AnnotationPairs) Unique(root *SafeRoot, image string) (bool, error) {
+	f, err := root.openDirectory(parentRelative(image))
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return false, err
+	}
+	if !p.dir.sameSnapshot(identity(&st)) || p.changed != st.Ctim {
+		entries, err := f.ReadDir(-1)
+		if err != nil {
+			return false, err
+		}
+		p.dir, p.changed = identity(&st), st.Ctim
+		p.images = make(map[string]string, len(entries))
+		for _, entry := range entries {
+			if entry.Type().IsRegular() && SupportedImage(entry.Name()) {
+				stem := imageStem(entry.Name())
+				if _, taken := p.images[stem]; taken {
+					p.images[stem] = ""
+				} else {
+					p.images[stem] = entry.Name()
+				}
+			}
+		}
+	}
+	name := path.Base(image)
+	return p.images[imageStem(name)] == name, nil
 }
 
 // hasCaptionPeer checks the live directory, including files not yet indexed.
@@ -38,10 +97,10 @@ func (r *SafeRoot) hasCaptionPeer(image string) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	name, caption := path.Base(image), CaptionRelativePath(path.Base(image))
+	name, stem := path.Base(image), imageStem(path.Base(image))
 	for _, entry := range entries {
 		other := entry.Name()
-		if other != name && entry.Type().IsRegular() && SupportedImage(other) && CaptionRelativePath(other) == caption {
+		if other != name && entry.Type().IsRegular() && SupportedImage(other) && imageStem(other) == stem {
 			return true, nil
 		}
 	}
@@ -508,7 +567,7 @@ func (r *SafeRoot) AtomicWrite(relative string, payload []byte, expected string)
 	_, version, st, e := r.ReadVersion(relative, 8<<20)
 	return version, st, e
 }
-func (r *SafeRoot) ReadDir(relative string) ([]os.DirEntry, error) {
+func (r *SafeRoot) openDirectory(relative string) (*os.File, error) {
 	var fd int
 	var e error
 	if relative == "" {
@@ -520,7 +579,13 @@ func (r *SafeRoot) ReadDir(relative string) ([]os.DirEntry, error) {
 	if e != nil {
 		return nil, e
 	}
-	f := os.NewFile(uintptr(fd), relative)
+	return os.NewFile(uintptr(fd), relative), nil
+}
+func (r *SafeRoot) ReadDir(relative string) ([]os.DirEntry, error) {
+	f, e := r.openDirectory(relative)
+	if e != nil {
+		return nil, e
+	}
 	defer f.Close()
 	entries, e := f.ReadDir(-1)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })

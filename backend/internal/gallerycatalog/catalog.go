@@ -404,7 +404,7 @@ func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles
 func projectAsset(r Row) Row { r = clone(r); r["asset_id"] = r["id"]; delete(r, "id"); return r }
 func publicAsset(r Row) Row {
 	r = clone(r)
-	for _, k := range []string{"sort_key", "file_version", "txt_sha256", "created_at", "txt_content"} {
+	for _, k := range []string{"sort_key", "file_version", "txt_sha256", "prose_sha256", "prose_size_bytes", "prose_modified_ns", "prose_relative_path", "prose_version", "prose_state", "created_at", "txt_content"} {
 		delete(r, k)
 	}
 	if str(r, "txt_relative_path") == "" {

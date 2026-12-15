@@ -250,7 +250,7 @@ func (s *Service) build(ctx context.Context, id, rawLens string, full bool, cond
 		captionWritable[aid] = true
 	}
 	overlayVersions := map[string]string{}
-	if ovRows, ovErr := s.deps.Store.QueryRows(ctx, "SELECT asset_id,row_version FROM dataset_captions WHERE dataset_id=?", id); ovErr == nil {
+	if ovRows, ovErr := s.deps.Store.QueryRows(ctx, "SELECT asset_id,row_version FROM dataset_captions WHERE dataset_id=? AND track='tags'", id); ovErr == nil {
 		for _, r := range ovRows {
 			overlayVersions[text(r["asset_id"])] = scalar(r["row_version"])
 		}
@@ -447,7 +447,7 @@ func (s *Service) captions(ctx context.Context, datasetID string, items []Record
 		}
 	}
 	if len(ids) > 0 {
-		ovRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id=?", datasetID)
+		ovRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id=? AND track='tags'", datasetID)
 		if e != nil {
 			return nil, e
 		}

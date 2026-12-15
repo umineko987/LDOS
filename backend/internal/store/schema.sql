@@ -171,8 +171,11 @@ CREATE TABLE IF NOT EXISTS gallery_assets (
  format TEXT NOT NULL DEFAULT '', width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
  read_state TEXT NOT NULL DEFAULT 'pending', error_code TEXT NOT NULL DEFAULT '', txt_relative_path TEXT NOT NULL DEFAULT '',
  txt_size_bytes INTEGER NOT NULL DEFAULT 0, txt_modified_ns INTEGER NOT NULL DEFAULT 0, txt_sha256 TEXT NOT NULL DEFAULT '',
- txt_version INTEGER NOT NULL DEFAULT 1, txt_state TEXT NOT NULL DEFAULT 'missing', dedup_visibility TEXT NOT NULL DEFAULT 'candidate',
- lifecycle_state TEXT NOT NULL DEFAULT 'active', created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(source_id, relative_path)
+ txt_version INTEGER NOT NULL DEFAULT 1, txt_state TEXT NOT NULL DEFAULT 'missing',
+ dedup_visibility TEXT NOT NULL DEFAULT 'candidate',
+ lifecycle_state TEXT NOT NULL DEFAULT 'active', created_at REAL NOT NULL, updated_at REAL NOT NULL,
+ prose_relative_path TEXT NOT NULL DEFAULT '', prose_size_bytes INTEGER NOT NULL DEFAULT 0, prose_modified_ns INTEGER NOT NULL DEFAULT 0,
+ prose_sha256 TEXT NOT NULL DEFAULT '', prose_version INTEGER NOT NULL DEFAULT 1, prose_state TEXT NOT NULL DEFAULT 'missing', UNIQUE(source_id, relative_path)
 );
 CREATE INDEX IF NOT EXISTS idx_gallery_assets_directory ON gallery_assets(directory_id, sort_key, name);
 CREATE INDEX IF NOT EXISTS idx_gallery_assets_lifecycle ON gallery_assets(source_id, lifecycle_state, dedup_visibility);
@@ -201,7 +204,9 @@ CREATE TABLE IF NOT EXISTS gallery_file_operation_items (
  source_id TEXT NOT NULL, item_type TEXT NOT NULL DEFAULT 'asset', directory_id TEXT NOT NULL DEFAULT '', asset_id TEXT NOT NULL,
  origin_relative_path TEXT NOT NULL, target_relative_path TEXT NOT NULL DEFAULT '', has_txt INTEGER NOT NULL DEFAULT 0,
  expected_asset_version INTEGER NOT NULL DEFAULT 1, expected_txt_version INTEGER NOT NULL DEFAULT 1,
- status TEXT NOT NULL DEFAULT 'planned', error_code TEXT NOT NULL DEFAULT '', PRIMARY KEY(operation_id, ordinal)
+ status TEXT NOT NULL DEFAULT 'planned', error_code TEXT NOT NULL DEFAULT '',
+ review_snapshot_json TEXT NOT NULL DEFAULT '{}',
+ has_prose INTEGER NOT NULL DEFAULT 0, expected_prose_version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(operation_id, ordinal)
 );
 CREATE INDEX IF NOT EXISTS idx_gallery_file_operation_items_asset ON gallery_file_operation_items(asset_id, status);
 CREATE TABLE IF NOT EXISTS dataset_export_jobs (
@@ -236,7 +241,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS gallery_search_index USING fts5(asset_id UNIN
 
 CREATE TABLE IF NOT EXISTS datasets (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, trigger_word TEXT NOT NULL DEFAULT '', config_json TEXT NOT NULL DEFAULT '{}',
- cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, lifecycle_state TEXT NOT NULL DEFAULT 'active'
+ cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, lifecycle_state TEXT NOT NULL DEFAULT 'active',
+ caption_revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_datasets_updated ON datasets(updated_at);
 CREATE TABLE IF NOT EXISTS dataset_roots (
@@ -274,9 +280,10 @@ CREATE TABLE IF NOT EXISTS dataset_run_findings (
 CREATE INDEX IF NOT EXISTS idx_dataset_run_findings_run ON dataset_run_findings(run_id, finding_kind);
 CREATE TABLE IF NOT EXISTS dataset_captions (
  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
+ track TEXT NOT NULL DEFAULT 'tags' CHECK(track IN ('tags','prose')),
  caption_text TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1,
  last_tagger_contrib_json TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL,
- PRIMARY KEY(dataset_id, asset_id)
+ PRIMARY KEY(dataset_id, asset_id, track)
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_captions_asset ON dataset_captions(asset_id);
 CREATE TABLE IF NOT EXISTS dataset_crawls (

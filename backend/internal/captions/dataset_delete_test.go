@@ -44,9 +44,11 @@ func TestDatasetDeleteCutsOffSyncToGallery(t *testing.T) {
 			}
 			return f.write(ctx, id, text, opts)
 		}
+		preview, err := f.s.SyncToGallery(ctx, "d", SyncToGalleryOptions{AssetIDs: []string{"a", "b"}, DryRun: true})
+		must(t, err)
 		finished := make(chan error, 1)
 		go func() {
-			_, err := f.s.SyncToGallery(ctx, "d", SyncToGalleryOptions{AssetIDs: []string{"a", "b"}})
+			_, err := f.s.SyncToGallery(ctx, "d", SyncToGalleryOptions{AssetIDs: []string{"a", "b"}, PreviewToken: Text(preview["preview_token"])})
 			finished <- err
 		}()
 		<-started
@@ -125,8 +127,8 @@ func TestDatasetDeleteBeforeCaptionFinalUpdate(t *testing.T) {
 				return
 			}
 			// Delete dataset while RunOps is reading base annotations, before overlay transaction executes.
-			f.s.deps.ReadAnnotations = func(ctx context.Context, ids []string) (map[string]Annotation, error) {
-				rows, err := f.read(ctx, ids)
+			f.s.deps.ReadAnnotations = func(ctx context.Context, ids []string, track string) (map[string]Annotation, error) {
+				rows, err := f.read(ctx, ids, track)
 				if err != nil {
 					return nil, err
 				}

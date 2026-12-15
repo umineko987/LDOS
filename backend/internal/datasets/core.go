@@ -243,7 +243,7 @@ func (s *Service) summary(ctx context.Context, d Record, detail bool) (Record, e
 	return d, nil
 }
 
-const memberColumns = `a.id AS asset_id,a.source_id,a.directory_id,a.relative_path,a.name,a.extension,a.sort_key,a.size_bytes,a.modified_ns,a.content_sha256,a.content_version,a.format,a.width,a.height,a.txt_relative_path,a.txt_size_bytes,a.txt_modified_ns,a.txt_version,a.txt_state,a.dedup_visibility,a.lifecycle_state`
+const memberColumns = `a.id AS asset_id,a.source_id,a.directory_id,a.relative_path,a.name,a.extension,a.sort_key,a.size_bytes,a.modified_ns,a.content_sha256,a.content_version,a.format,a.width,a.height,a.txt_relative_path,a.txt_size_bytes,a.txt_modified_ns,a.txt_version,a.txt_state,a.txt_sha256,a.prose_relative_path,a.prose_size_bytes,a.prose_modified_ns,a.prose_version,a.prose_state,a.prose_sha256,a.dedup_visibility,a.lifecycle_state`
 
 func memberPredicate() string {
 	p := `(EXISTS(SELECT 1 FROM dataset_roots r WHERE r.dataset_id=? AND r.source_id=a.source_id AND (r.relative_path='' OR a.relative_path=r.relative_path OR substr(a.relative_path,1,length(r.relative_path)+1)=r.relative_path||'/')) OR EXISTS(SELECT 1 FROM dataset_pinned_assets p WHERE p.dataset_id=? AND p.asset_id=a.id)) AND ((a.lifecycle_state='active' AND a.dedup_visibility!='excluded') OR (a.lifecycle_state IN ('active','trashed') AND (EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id AND d.stage!='review' AND d.decision='exclude') OR EXISTS(SELECT 1 FROM dataset_stage_state s JOIN dataset_run_findings f ON f.run_id=s.active_run_id WHERE s.dataset_id=? AND s.active_run_id!='' AND s.stage!='review' AND f.asset_id=a.id AND f.recommended=0 AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=s.dataset_id AND d.stage=s.stage AND d.asset_id=a.id)))))`
@@ -330,9 +330,8 @@ func InputDigest(stage string, members []Record) string {
 	for _, m := range members {
 		line := fmt.Sprintf("%s:%d:%d", str(m["asset_id"]), num(m["size_bytes"]), num(m["modified_ns"]))
 		if stage == "export" {
-			line += fmt.Sprintf(":%s:%d:%d", str(m["txt_state"]), num(m["txt_size_bytes"]), num(m["txt_modified_ns"]))
-			if ov := num(m["overlay_version"]); ov > 0 {
-				line += fmt.Sprintf(":ov:%d", ov)
+			for _, track := range []string{"txt", "prose"} {
+				line += fmt.Sprintf(":%s:%d:%d:%d:%d", str(m[track+"_state"]), num(m[track+"_size_bytes"]), num(m[track+"_modified_ns"]), num(m[track+"_version"]), num(m[track+"_overlay_version"]))
 			}
 		}
 		lines = append(lines, line)
@@ -349,20 +348,22 @@ func (s *Service) attachOverlayVersions(ctx context.Context, id string, rows []R
 	if len(rows) == 0 {
 		return nil
 	}
-	ovRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,row_version FROM dataset_captions WHERE dataset_id=?", id)
+	ovRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,track,row_version FROM dataset_captions WHERE dataset_id=? AND track IN ('tags','prose')", id)
 	if e != nil {
 		return e
 	}
-	if len(ovRows) == 0 {
-		return nil
-	}
-	versions := make(map[string]int64, len(ovRows))
-	for _, r := range ovRows {
-		versions[str(r["asset_id"])] = num(r["row_version"])
-	}
+	byAsset := make(map[string]Record, len(rows))
 	for _, m := range rows {
-		if v, ok := versions[str(m["asset_id"])]; ok {
-			m["overlay_version"] = v
+		m["txt_overlay_version"], m["prose_overlay_version"] = int64(0), int64(0)
+		byAsset[str(m["asset_id"])] = m
+	}
+	for _, r := range ovRows {
+		if m := byAsset[str(r["asset_id"])]; m != nil {
+			if r["track"] == "tags" {
+				m["txt_overlay_version"] = r["row_version"]
+			} else {
+				m["prose_overlay_version"] = r["row_version"]
+			}
 		}
 	}
 	return nil

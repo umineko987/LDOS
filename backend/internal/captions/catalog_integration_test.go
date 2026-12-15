@@ -20,8 +20,8 @@ func catalogCaptionDeps(deps Dependencies, cat *gallerycatalog.Service) Dependen
 		}
 		return a
 	}
-	deps.ReadAnnotations = func(ctx context.Context, ids []string) (map[string]Annotation, error) {
-		rows, e := cat.ReadAnnotations(ctx, ids)
+	deps.ReadAnnotations = func(ctx context.Context, ids []string, track string) (map[string]Annotation, error) {
+		rows, e := cat.ReadTrackAnnotations(ctx, ids, track)
 		out := map[string]Annotation{}
 		for k, r := range rows {
 			out[k] = convert(r)
@@ -29,7 +29,7 @@ func catalogCaptionDeps(deps Dependencies, cat *gallerycatalog.Service) Dependen
 		return out, e
 	}
 	deps.WriteAnnotation = func(ctx context.Context, id string, v *string, o AnnotationWrite) (Annotation, error) {
-		r, e := cat.WriteAnnotation(ctx, id, v, gallerycatalog.AnnotationWrite{ExpectedTxtVersion: o.TXTVersion, ExpectedDiskVersion: o.DiskVersion, PreserveBOM: o.BOM})
+		r, e := cat.WriteAnnotation(ctx, id, v, gallerycatalog.AnnotationWrite{Track: o.Track, ExpectedTxtVersion: o.TXTVersion, ExpectedDiskVersion: o.DiskVersion, PreserveBOM: o.BOM})
 		var ge *gallerycatalog.Error
 		if errors.As(e, &ge) {
 			e = &Error{Status: ge.Status, Code: ge.Code, Message: ge.Error()}
@@ -54,7 +54,7 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 	f.s, e = New(context.Background(), deps)
 	must(t, e)
 	srcOwner := captionOwner{id: "source", source: true}
-	a, e := f.s.read(context.Background(), []string{"a"})
+	a, e := f.s.read(context.Background(), []string{"a"}, "tags")
 	must(t, e)
 	// Direct gallery-source edit updates raw disk & search index.
 	r, e := f.s.edit(context.Background(), srcOwner, "a", "searchable, caption", a["a"].DiskVersion)
@@ -75,7 +75,9 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 	if f.value("a") != "original" {
 		t.Fatalf("dataset edit mutated raw disk: %q", f.value("a"))
 	}
-	syncRes, e := f.s.SyncToGallery(context.Background(), "d", SyncToGalleryOptions{SampleLimit: 10})
+	preview, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{DryRun: true, SampleLimit: 10})
+	must(t, e)
+	syncRes, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{PreviewToken: Text(preview["preview_token"])})
 	must(t, e)
 	if syncRes["stats"].(map[string]int)["written"] != 1 || f.value("a") != "overlay, caption" {
 		t.Fatalf("sync-to-gallery failed: %v disk=%q", syncRes, f.value("a"))
@@ -86,7 +88,7 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 		t.Fatal(indexed)
 	}
 	// Restore original disk state and test raw disk guards on source owner.
-	a, e = f.s.read(context.Background(), []string{"a"})
+	a, e = f.s.read(context.Background(), []string{"a"}, "tags")
 	must(t, e)
 	must(t, os.WriteFile(filepath.Join(f.root, "a.txt"), []byte("external"), 0600))
 	_, e = f.s.edit(context.Background(), srcOwner, "a", "clobber", a["a"].DiskVersion)

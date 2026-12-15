@@ -115,6 +115,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 			}
 			picture(t, root, "one.png")
 			put(t, root, "one.txt", []byte("kitten"))
+			put(t, root, "one.caption", []byte("A kitten."))
 			sid := importScan(t, s, root)
 			aid := assetIDAt(t, s, sid, "one.png")
 			_, e := s.HashImage(ctx, aid)
@@ -124,7 +125,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 			_, items, e := s.operation(ctx, op.OperationID)
 			must(t, e)
 			it := items[0]
-			for _, st := range []*fileIdentity{&it.Native.SourceRoot, &it.Native.TargetRoot, &it.Native.Image, &it.Native.Caption} {
+			for _, st := range []*fileIdentity{&it.Native.SourceRoot, &it.Native.TargetRoot, &it.Native.Image, &it.Native.Caption, &it.Native.Prose} {
 				st.Device++ // simulate the persisted st_dev from before a remount
 			}
 			if scenario == "legacy purge" || scenario == "changed content" {
@@ -149,7 +150,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 			if scenario == "restore" {
 				_, e = s.Restore(ctx, op.OperationID)
 				must(t, e)
-				if !exists(t, root, "one.png") || !exists(t, root, "one.txt") {
+				if !exists(t, root, "one.png") || !exists(t, root, "one.txt") || !exists(t, root, "one.caption") {
 					t.Fatal("restore did not move the pair")
 				}
 				return
@@ -157,7 +158,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 			result, e := s.PurgeAllTrash(ctx)
 			if scenario == "legacy purge" {
 				must(t, e)
-				if num(result, "purged_items") != 1 || exists(t, root, it.Target) || exists(t, root, CaptionRelativePath(it.Target)) {
+				if num(result, "purged_items") != 1 || exists(t, root, it.Target) || exists(t, root, CaptionRelativePath(it.Target)) || exists(t, root, proseTrack.relativePath(it.Target)) {
 					t.Fatal("purge did not remove the pair", result)
 				}
 				return
@@ -167,7 +168,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 				code = "target_path_changed"
 			}
 			wantError(t, e, code)
-			if !exists(t, root, it.Target) || !exists(t, root, CaptionRelativePath(it.Target)) {
+			if !exists(t, root, it.Target) || !exists(t, root, CaptionRelativePath(it.Target)) || !exists(t, root, proseTrack.relativePath(it.Target)) {
 				t.Fatal("refusal removed a file")
 			}
 			row, e := s.db.QueryRow(ctx, "SELECT count(*) AS n FROM gallery_file_operations WHERE kind='purge'")

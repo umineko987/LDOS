@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 24
+const CurrentSchemaVersion = 25
 const captionOwnerSchemaVersion = 19
 const redesignV21SchemaVersion = 21
 const provenanceV22SchemaVersion = 22
@@ -48,6 +48,16 @@ var additiveColumns = []struct{ table, name, definition string }{
 	{"dataset_decisions", "previous_decision", "TEXT"},
 	{"dataset_decisions", "previous_reason", "TEXT NOT NULL DEFAULT ''"},
 	{"datasets", "lifecycle_state", "TEXT NOT NULL DEFAULT 'active'"},
+	{"datasets", "caption_revision", "INTEGER NOT NULL DEFAULT 0"},
+	{"gallery_assets", "prose_relative_path", "TEXT NOT NULL DEFAULT ''"},
+	{"gallery_assets", "prose_size_bytes", "INTEGER NOT NULL DEFAULT 0"},
+	{"gallery_assets", "prose_modified_ns", "INTEGER NOT NULL DEFAULT 0"},
+	{"gallery_assets", "prose_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"gallery_assets", "prose_version", "INTEGER NOT NULL DEFAULT 1"},
+	{"gallery_assets", "prose_state", "TEXT NOT NULL DEFAULT 'missing'"},
+	{"gallery_file_operation_items", "has_prose", "INTEGER NOT NULL DEFAULT 0"},
+	{"gallery_file_operation_items", "expected_prose_version", "INTEGER NOT NULL DEFAULT 1"},
+	{"caption_batches", "track", "TEXT NOT NULL DEFAULT 'tags' CHECK(track IN ('tags','prose'))"},
 	{"dataset_subscriptions", "check_revision", "INTEGER NOT NULL DEFAULT 0"},
 }
 
@@ -78,8 +88,28 @@ func (s *Store) initialize(ctx context.Context) error {
 				return err
 			}
 		}
+		// The private overlay key now includes the track. Reuse the schema DDL
+		// and copy the original tag rows in the same startup transaction.
+		var oldCaptions bool
+		if version < 25 {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*)>0 AND count(*) FILTER (WHERE name='track')=0 FROM pragma_table_info('dataset_captions')`).Scan(&oldCaptions); err != nil {
+				return err
+			}
+			if oldCaptions {
+				if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS idx_dataset_captions_asset; ALTER TABLE dataset_captions RENAME TO dataset_captions_v24"); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return fmt.Errorf("create complete SQLite schema (FTS5 required): %w", err)
+		}
+		if oldCaptions {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at)
+				SELECT dataset_id,asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at FROM dataset_captions_v24;
+				DROP TABLE dataset_captions_v24;`); err != nil {
+				return err
+			}
 		}
 		if rebuildInbox {
 			if err := migrateSubscriptionItemsV24(ctx, tx); err != nil {
@@ -109,6 +139,11 @@ func (s *Store) initialize(ctx context.Context) error {
 				if _, err = tx.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.definition); err != nil {
 					return err
 				}
+			}
+		}
+		if oldCaptions {
+			if _, err := tx.ExecContext(ctx, "UPDATE datasets SET caption_revision=coalesce((SELECT max(row_version) FROM dataset_captions WHERE dataset_id=datasets.id),0)"); err != nil {
+				return err
 			}
 		}
 		if version < captionOwnerSchemaVersion {
