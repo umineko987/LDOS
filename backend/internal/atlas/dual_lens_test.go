@@ -84,12 +84,16 @@ func TestDualLensStyleAtlasProvenanceEraDriftAndTFIDF(t *testing.T) {
 
 	// 3. Swap worker script to emit a realistic style-lens atlas.json with era_drift & style_summary.
 	kaloscopeInstalled = true
+	model := filepath.Join(s.deps.Settings.Dedup.ModelDir, "kaloscope", "kaloscope_2-0.onnx")
+	must(t, os.MkdirAll(filepath.Dir(model), 0700))
+	must(t, os.WriteFile(model, []byte("abc"), 0600))
 	styleWorker := filepath.Join(t.TempDir(), "style_worker.py")
 	workerCode := `import json, sys, pathlib
 args = sys.argv[1:]
 job_path = args[args.index("--job") + 1]
 job = json.loads(pathlib.Path(job_path).read_text())
 assert job["options"].get("lens") == "style", f"expected style lens, got {job['options']}"
+assert job["options"]["repr_id"] == "kaloscope:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad:centered_rad1536_int8:v1"
 assert all("published_ts" in it and "site" in it for it in job["items"]), f"missing provenance in job items: {job['items']}"
 out = pathlib.Path(job["output_dir"])
 (out / "sprites").mkdir(parents=True, exist_ok=True)

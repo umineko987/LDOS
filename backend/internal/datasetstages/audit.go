@@ -407,7 +407,7 @@ func (s *Service) GetSameFaceAudit(ctx context.Context, datasetID string) (Row, 
 			"total_count":        0,
 		}, nil
 	}
-	stale := text(cached["input_digest"]) != currentDigest
+	stale := text(cached["input_digest"]) != currentDigest || object(cached["options_signature"])["match_threshold"] == nil
 	status := "ready"
 	if stale {
 		status = "stale"
@@ -431,7 +431,8 @@ func (s *Service) RunSameFaceAudit(ctx context.Context, datasetID string, req Sa
 	if err := s.require(ctx, datasetID); err != nil {
 		return nil, err
 	}
-	opts := Row{}
+	// Include the effective default in the cache identity, just like explicit overrides.
+	opts := Row{"match_threshold": 0.165}
 	if req.MaxSample != nil {
 		if *req.MaxSample < 10 || *req.MaxSample > 5000 {
 			return nil, fail(422, "validation_error", "max_sample 必须在 10..5000 之间")
@@ -696,9 +697,11 @@ func (s *Service) inferAnchorCaptionScores(ctx context.Context, datasetID string
 			}
 		}
 		switch {
-		case tags["2girls"] || tags["3girls"] || tags["multiple_girls"] || tags["2boys"] || tags["multiple_boys"] || tags["group"]:
+		case tags["group"] || tags["multiple_girls"] || tags["multiple_boys"] || tags["1girl"] && tags["1boy"] ||
+			tags["2girls"] || tags["3girls"] || tags["4girls"] || tags["5girls"] || tags["6+girls"] ||
+			tags["2boys"] || tags["3boys"] || tags["4boys"] || tags["5boys"] || tags["6+boys"]:
 			soloScores[aid] = 0.15
-		case tags["solo"] || tags["solo_focus"]:
+		case tags["solo"] || tags["solo_focus"] || tags["1girl"] || tags["1boy"]:
 			soloScores[aid] = 0.95
 		}
 		switch {

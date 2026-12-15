@@ -18,6 +18,27 @@ _spec.loader.exec_module(worker)
 
 
 class StyleAuditWorkerAnchorGuardTests(unittest.TestCase):
+    def test_unavailable_caption_signals_are_removed_from_the_denominator(self) -> None:
+        record = {"asset_id": "a", "width": 768, "height": 1024}
+        for hints, expected in [({}, 1.0), ({"solo_score": 0.0}, 0.65 / 0.85),
+                                ({"front_score": 0.0}, 0.65 / 0.80),
+                                ({"solo_score": 1.0, "front_score": 0.0}, 0.85)]:
+            with self.subTest(hints=hints):
+                result = worker.analyze_recommend_ccip_anchors(
+                    [{**record, **hints}], np.zeros((1, 1)), worker.DEFAULT_OPTIONS,
+                )["recommendations"][0]
+                self.assertAlmostEqual(result["score"], expected, places=5)
+                for key in ("solo", "front"):
+                    self.assertEqual(result["components"].get(key), hints.get(f"{key}_score"))
+
+    def test_same_face_cutoff_does_not_merge_borderline_distinct_characters(self) -> None:
+        records = [{"asset_id": "a"}, {"asset_id": "b"}]
+        distances = np.array([[0, 0.1765], [0.1765, 0]])
+        result = worker.analyze_same_face_audit(records, distances, worker.DEFAULT_OPTIONS)
+        self.assertEqual(result["clusters"], [])
+        self.assertEqual(result["concentration_risk"], "low")
+        override = {**worker.DEFAULT_OPTIONS, "match_threshold": 0.18}
+        self.assertEqual(worker.analyze_same_face_audit(records, distances, override)["recurring_cluster_count"], 1)
     def test_resolution_quality_and_strip_gate_penalize_extreme_comic_aspect_ratios(self) -> None:
         portrait = worker._resolution_quality(768, 1024)
         moderate_wide = worker._resolution_quality(768, 1840)  # aspect ~2.40 (<= 2.5)

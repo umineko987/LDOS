@@ -89,6 +89,11 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 	}
 	var provByAsset map[string]gallerycatalog.AssetProvenance
 	if lens == LensStyle {
+		repr, err := s.styleReprID()
+		if err != nil {
+			return nil, failureWithDetails(409, "model_unavailable", "无法读取画风特征模型，请在模型管理中检查该模型", Record{"model_key": modelservice.KaloscopeStyleKey})
+		}
+		opts["repr_id"] = repr
 		provByAsset, _ = gallerycatalog.QueryAssetProvenance(ctx, s.deps.Store, memberAssetIDs(members))
 	}
 	complete := true
@@ -102,7 +107,7 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 		if cachedRun == "" {
 			cachedRun = s.latestForLens(id, lens)
 		}
-		if cached, ok := s.loadRun(id, cachedRun); ok && text(cached.meta["input_digest"]) == Digest(inputsForLens(members, provByAsset, lens), opts) {
+		if cached, ok := s.loadRun(id, cachedRun); ok && cached.matchesInputs(inputsForLens(members, provByAsset, lens), opts) {
 			s.mu.Lock()
 			delete(s.failures, key)
 			s.mu.Unlock()
@@ -262,17 +267,16 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 	}
 	provByAsset, _ := gallerycatalog.QueryAssetProvenance(ctx, s.deps.Store, memberAssetIDs(members))
 	in := inputsForLens(members, provByAsset, active.lens)
-	digest := Digest(in, active.options)
 	if !active.force {
 		cachedRun := s.currentForLens(active.dataset, active.lens)
 		if cachedRun == "" {
 			cachedRun = s.latestForLens(active.dataset, active.lens)
 		}
-		if old, ok := s.loadRun(active.dataset, cachedRun); ok && text(old.meta["input_digest"]) == digest {
+		if old, ok := s.loadRun(active.dataset, cachedRun); ok && old.matchesInputs(in, active.options) {
 			return nil, nil
 		}
 	}
-	p := &prepared{dir: s.runDir(active.dataset, active.id), digest: digest, inputs: in, skipped: []Record{}}
+	p := &prepared{dir: s.runDir(active.dataset, active.id), digest: Digest(in, active.options), inputs: in, skipped: []Record{}}
 	p.job = filepath.Join(p.dir, "job.json")
 	items := []Record{}
 	for _, m := range members {
@@ -309,16 +313,23 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 			return nil, e
 		}
 		item := Record{"asset_id": id, "path": path, "sha256": hash}
+		// Pass the indexed snapshot paired with the hash, never a fresh stat of a possibly changed file.
+		size, sizeOK := m["size_bytes"].(int64)
+		mtime, timeOK := m["modified_ns"].(int64)
+		if sizeOK && timeOK {
+			item["size_bytes"], item["mtime_ns"] = size, mtime
+		}
 		if prov, ok := provByAsset[id]; ok {
 			if prov.PublishedAt != nil && *prov.PublishedAt > 0 {
 				item["published_ts"] = float64(*prov.PublishedAt)
+				item["published_confidence"] = prov.PublishedConfidence
 			}
 			if prov.Site != "" {
 				item["site"] = prov.Site
 			}
 		}
 		if s.deps.Gallery.Thumbnail != nil {
-			thumb, e := s.deps.Gallery.Thumbnail(id, int64(number(m["modified_ns"])), 256)
+			thumb, e := s.deps.Gallery.Thumbnail(id, mtime, 256)
 			if e == nil && thumb != "" && safePath(thumb) == nil && regularFile(thumb) {
 				item["thumbnail_path"] = thumb
 			}
@@ -421,6 +432,19 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 			if !sheetName.MatchString(text(sheet)) {
 				return failure(500, "atlas_output_invalid", "atlas.json 的雪碧图列表无效")
 			}
+		}
+	}
+	if active.lens == LensStyle {
+		actual := text(payload["repr_id"])
+		if actual == "" {
+			actual = text(object(payload["params"])["repr_id"])
+		}
+		if actual != "" && actual != text(active.options["repr_id"]) {
+			if !validStyleRepr(text(active.options["repr_id"]), actual) {
+				return failure(500, "atlas_output_invalid", "画风特征与当前模型不匹配")
+			}
+			active.options["repr_id"] = actual
+			p.digest = Digest(p.inputs, active.options)
 		}
 	}
 	previousCurrent := s.currentForLens(active.dataset, active.lens)

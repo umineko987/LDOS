@@ -205,10 +205,18 @@ func (s *Service) build(ctx context.Context, id, rawLens string, full bool, cond
 	current := inputsForLens(members, provByAsset, lens)
 	old := object(loaded.meta["inputs"])
 	options := object(loaded.meta["options"])
-	if lens == LensStyle && !ok {
-		options = Record{"lens": LensStyle}
+	currentOptions := options
+	reprChanged := false
+	if lens == LensStyle {
+		repr, err := s.styleReprID()
+		if err != nil || !validStyleRepr(repr, text(options["repr_id"])) {
+			reprChanged = true
+			currentOptions = clone(options)
+			currentOptions["lens"] = LensStyle
+			currentOptions["repr_id"] = repr
+		}
 	}
-	digest := Digest(current, options)
+	digest := Digest(current, currentOptions)
 	added, changed := 0, 0
 	for aid, v := range current {
 		previous, exists := old[aid]
@@ -225,7 +233,7 @@ func (s *Service) build(ctx context.Context, id, rawLens string, full bool, cond
 			removed = append(removed, text(item["asset_id"]))
 		}
 	}
-	stale := ok && (added > 0 || changed > 0)
+	stale := ok && (reprChanged || added > 0 || changed > 0)
 	status := "none"
 	if snapshot["running"] == true {
 		status = "running"

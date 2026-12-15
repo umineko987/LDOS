@@ -42,6 +42,7 @@
     "dedup/atlas_worker.py",
     "dedup/dedup_core.py",
     "dedup/dedup_models.py",
+    "dedup/kaloscope_projection.py",
     "dedup/dedup_resources.py",
     "dedup/dedup_review_worker.py",
     "dedup/review_filters.py",

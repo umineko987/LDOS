@@ -161,24 +161,21 @@ def write_png(path: Path, color: tuple[int, ...], size: tuple[int, int] = (32, 3
 
 
 class FakeCCIPModels:
-    """Deterministic CCIP test runtime implementing the exact FilterModels feature/distances API."""
+    """Deterministic CCIP test runtime implementing the exact FilterModels feature_batch/distance_matrix API."""
 
     def __init__(self, feature_map: dict[tuple[int, int, int], np.ndarray], distance_fn) -> None:
         self.feature_map = feature_map
         self.distance_fn = distance_fn
-        self.feature_calls = 0
+        self.batch_sizes = []
         self.distance_calls = 0
 
-    def feature(self, image: Image.Image) -> np.ndarray:
-        self.feature_calls += 1
-        pixel = image.convert("RGB").getpixel((0, 0))
-        if pixel not in self.feature_map:
-            raise RuntimeError(f"unexpected pixel {pixel}")
-        return np.asarray(self.feature_map[pixel], dtype=np.float32)
+    def feature_batch(self, images: list[Image.Image]) -> np.ndarray:
+        self.batch_sizes.append(len(images))
+        return np.asarray([self.feature_map[image.getpixel((0, 0))] for image in images], dtype=np.float32)
 
-    def distances(self, feature: np.ndarray, references: list[np.ndarray]) -> np.ndarray:
+    def distance_matrix(self, features: list[np.ndarray]) -> np.ndarray:
         self.distance_calls += 1
-        return np.asarray([float(self.distance_fn(feature, ref)) for ref in references], dtype=np.float64)
+        return np.asarray([[self.distance_fn(a, b) for b in features] for a in features], dtype=np.float64)
 
 
 # ---- 1. Kaloscope Style Extractor Tests ----
@@ -223,7 +220,7 @@ class KaloscopeStyleExtractorTests(unittest.TestCase):
             self.assertEqual(extractor.input_size, 16)
             self.assertEqual(extractor.class_mapping[0], "'o'ne")
             vectors, preds = extractor.encode_with_predictions(infos, top_k=3)
-            self.assertEqual(vectors.shape, (3, 8))
+            self.assertEqual(vectors.shape, (3, 1536))
             self.assertEqual(vectors.dtype, np.float32)
             norms = np.linalg.norm(vectors, axis=1)
             np.testing.assert_allclose(norms, np.ones(3), atol=1e-5)
@@ -246,11 +243,11 @@ class KaloscopeStyleExtractorTests(unittest.TestCase):
             self.assertEqual(cached_preds, preds)
             # Distinct cache key must never collide with DINOv2 cache key.
             self.assertIsNone(second.cache.get(dedup_models.DINO_CACHE_KEY, infos[0]["file_hash"]))
-            self.assertIsNotNone(second.cache.get(dedup_models.KALOSCOPE_CACHE_KEY, infos[0]["file_hash"]))
+            self.assertIsNotNone(second.cache.get(second.cache_key, infos[0]["file_hash"]))
         finally:
             second.close()
 
-    def test_real_ort_dual_output_checkpoint_uses_penultimate_embedding_and_logits(self) -> None:
+    def test_unpinned_dual_output_checkpoint_uses_centered_logits_and_predictions(self) -> None:
         write_kaloscope_fixture(self.model_dir, dual_output=True, with_mapping=True, img_size=16, num_classes=8)
         img_path = self.root / "img" / "dual.png"
         file_hash = write_png(img_path, (180, 90, 40))
@@ -261,13 +258,55 @@ class KaloscopeStyleExtractorTests(unittest.TestCase):
             self.assertEqual(extractor.embedding_output_name, "embedding")
             self.assertEqual(extractor.logits_output_name, "output")
             vectors, preds = extractor.encode_with_predictions([{"path": str(img_path), "file_hash": file_hash}], top_k=2)
-            # Penultimate embedding has dim 6 (not num_classes=8) and is L2-normalized.
-            self.assertEqual(vectors.shape, (1, 6))
+            self.assertEqual(vectors.shape, (1, 1536))
+            self.assertIn("centered_rad1536_int8", extractor.cache_key)
             np.testing.assert_allclose(np.linalg.norm(vectors, axis=1), [1.0], atol=1e-5)
             self.assertEqual(len(preds[file_hash]), 2)
         finally:
             extractor.close()
 
+    def test_projection_cache_is_bound_to_metadata_and_recovers_from_truncation(self) -> None:
+        import kaloscope_projection as projection
+
+        weights = np.random.default_rng(7).normal(size=(12, 5))
+        bias = np.arange(12, dtype=np.float32)
+        meta = {"model_sha256": "first", "repr_id": "a"}
+        with mock.patch.object(projection, "DIM", 3):
+            matrix, offset = projection._projection(self.root, meta, weights, bias)
+            with mock.patch.object(projection, "_derive", side_effect=AssertionError("unexpected rebuild")):
+                cached = projection._projection(self.root, meta, weights, bias)
+                np.testing.assert_array_equal(cached[0], matrix)
+            path = self.root / "kaloscope_2-0.svd1024.npz"
+            meta["model_sha256"] = "second"
+            rebuilt = projection._projection(self.root, meta, weights, -bias)
+            np.testing.assert_allclose(rebuilt[1], -offset)
+            path.write_bytes(b"truncated")
+            restored = projection._projection(self.root, meta, weights, bias)
+            np.testing.assert_allclose(restored[1], offset)
+            path.unlink()
+            sentinel = self.root / "sentinel"
+            sentinel.write_bytes(b"untouched")
+            path.symlink_to(sentinel)
+            with self.assertRaises(OSError):
+                projection._projection(self.root, meta, weights, bias)
+            self.assertEqual(sentinel.read_bytes(), b"untouched")
+
+    def test_quantized_cache_separates_representations_and_models(self) -> None:
+        cache = dedup_models.EmbeddingCache(self.root / "embeddings.sqlite3")
+        self.addCleanup(cache.close)
+        sha = dedup_models.KALOSCOPE_ONNX_SHA256
+        key = dedup_models.kaloscope_repr_id(sha)
+        other = dedup_models.kaloscope_repr_id(sha, fallback=True)
+        v = np.linspace(-1, 1, 1024, dtype=np.float32)
+        v /= np.linalg.norm(v)
+        cache.put_many("kaloscope_style_v1", [("file", v)])
+        self.assertIsNone(cache.get(key, "file"))
+        cache.put_many(key, [("file", v)])
+        self.assertIsNone(cache.get(other, "file"))
+        self.assertIsNone(cache.get(dedup_models.kaloscope_repr_id("other"), "file"))
+        self.assertGreater(np.dot(v, cache.get(key, "file")), 0.999)
+        length, = cache.connection.execute("SELECT length(vector) FROM embeddings WHERE model_key=?", (key,)).fetchone()
+        self.assertEqual(length, 1028)
     def test_high_dim_39261_logits_projection_preserves_artist_style_geometry(self) -> None:
         rng = np.random.default_rng(7)
         num_classes = 39_261
@@ -283,7 +322,10 @@ class KaloscopeStyleExtractorTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(emb, axis=1), np.ones(3), atol=1e-5)
         same_style_sim = float(np.dot(emb[0], emb[1]))
         diff_style_sim = float(np.dot(emb[0], emb[2]))
-        self.assertGreater(same_style_sim, 0.90)
+        # Unlike PPMI, the centered geometry includes the noisy tail of all 39,261 logits.
+        exact = atlas_worker.normalize_rows(logits - logits.mean(axis=1, keepdims=True))
+        np.testing.assert_allclose(emb @ emb.T, exact @ exact.T, atol=0.06)
+        self.assertGreater(same_style_sim, diff_style_sim)
         self.assertLess(diff_style_sim, 0.20)
         # Deterministic across calls.
         np.testing.assert_array_equal(emb, dedup_models.kaloscope_logits_to_embedding(logits))
@@ -407,7 +449,8 @@ class DualLensAtlasTests(unittest.TestCase):
 
     def test_style_lens_era_drift_detects_sharp_inflection_and_stays_quiet_when_stationary(self) -> None:
         rng = np.random.default_rng(101)
-        dims = 64
+        write_kaloscope_fixture(self.model_dir, dual_output=False, with_mapping=True, img_size=16, num_classes=8)
+        dims = dedup_models.KALOSCOPE_PROJECTED_DIM
         era_a_center = atlas_worker.normalize_rows(rng.normal(size=(1, dims)))[0]
         era_b_center = rng.normal(size=(dims,))
         # Make Era B orthogonal to Era A for a clear style shift.
@@ -430,14 +473,14 @@ class DualLensAtlasTests(unittest.TestCase):
         for idx, (year, month, center) in enumerate(schedule):
             p = self.root / "era" / f"{idx:02d}.png"
             sha = write_png(p, ((idx * 11) % 255, 80, 120))
-            vec = center + 0.04 * rng.normal(size=dims)
+            vec = center + 0.32 * rng.normal(size=dims) / np.sqrt(dims)
             vec = (vec / np.linalg.norm(vec)).astype(np.float32)
             items.append({"asset_id": f"e-{idx:02d}", "path": str(p), "sha256": sha, "published_ts": utc_ts(year, month)})
             cache_pairs.append((sha, vec))
 
         cache = dedup_models.EmbeddingCache(dedup_models.model_root(self.model_dir) / "embeddings.sqlite3")
         try:
-            cache.put_many(dedup_models.KALOSCOPE_CACHE_KEY, cache_pairs)
+            cache.put_many(dedup_models.kaloscope_cache_key(self.model_dir), cache_pairs)
         finally:
             cache.close()
 
@@ -455,7 +498,7 @@ class DualLensAtlasTests(unittest.TestCase):
         self.assertEqual(era["dated_items"], 20)
         self.assertEqual(era["coverage"], 1.0)
         self.assertEqual([b["bucket"] for b in era["buckets"]], [
-            "2021-H1", "2021-H2", "2022-H1", "2022-H2", "2023-H1", "2023-H2", "2024-H1", "2024-H2",
+            "2021-H1", "2022-H1", "2023-H1", "2024-H1",
         ])
         inflection_buckets = [pt["bucket"] for pt in era["inflection_points"]]
         self.assertEqual(inflection_buckets, ["2023-H1"])
@@ -468,12 +511,23 @@ class DualLensAtlasTests(unittest.TestCase):
             for i in range(12)
         ]
         stationary_vecs = atlas_worker.normalize_rows(
-            np.repeat(era_a_center[None, :], 12, axis=0) + 0.02 * rng.normal(size=(12, dims))
+            np.repeat(era_a_center[None, :], 12, axis=0) + 0.16 * rng.normal(size=(12, dims)) / np.sqrt(dims)
         )
         stationary_drift = atlas_worker.compute_era_drift(stationary_records, stationary_vecs)
         self.assertIsNotNone(stationary_drift)
         self.assertEqual(stationary_drift["granularity"], "quarter")
         self.assertEqual(stationary_drift["inflection_points"], [])
+
+        # A late single-image bucket is merged. Reuploads never enter the timeline.
+        records = stationary_records + [
+            {"asset_id": "tail", "published_ts": utc_ts(2026, 2)},
+            {"asset_id": "unreliable", "published_ts": utc_ts(2010, 2), "published_confidence": "reupload"},
+        ]
+        merged = atlas_worker.compute_era_drift(records, np.vstack([stationary_vecs, era_a_center, era_b_center]))
+        self.assertEqual(merged["dated_items"], 13)
+        self.assertTrue(all(bucket["count"] >= 5 for bucket in merged["buckets"]))
+        self.assertIn("tail", merged["buckets"][-1]["asset_ids"])
+        self.assertNotIn("unreliable", [aid for bucket in merged["buckets"] for aid in bucket["asset_ids"]])
         self.assertLess(stationary_drift["max_step_drift"], 0.05)
 
     def test_style_lens_missing_model_reports_model_unavailable(self) -> None:
@@ -566,6 +620,31 @@ class StyleAuditWorkerTests(unittest.TestCase):
             feature_map[color] = vec
         return items, feature_map
 
+    def test_ccip_metric_blocks_preserve_cross_block_order_and_singleton_tail(self) -> None:
+        runtime = FakeCCIPModels({}, lambda a, b: abs(a - b))
+        features = list(range(129))
+        matrix = style_audit_worker.compute_pairwise_ccip_distances(runtime, features)
+        np.testing.assert_array_equal(matrix, np.abs(np.subtract.outer(features, features)))
+        self.assertEqual(runtime.distance_calls, 5)
+
+    def test_ccip_provider_selection_and_interleaved_cache_hits(self) -> None:
+        specs = [(str(i), (i, 1, 2), {"_vec": np.array([i * 0.1])}) for i in range(4)]
+        items, fmap = self._make_dataset(specs)
+        runtime = FakeCCIPModels(fmap, lambda a, b: float(np.linalg.norm(a - b)))
+        cuda = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        with mock.patch("onnxruntime.get_available_providers", return_value=cuda), \
+             mock.patch("review_filter_models.FilterModels", return_value=runtime) as load:
+            style_audit_worker.run_job(style_audit_worker.parse_job({
+                "mode": "same_face_audit", "items": items[1::2],
+            }), model_dir=self.model_dir)
+            load.assert_called_once_with(self.model_dir, ["ccip"], providers=cuda)
+        job = style_audit_worker.parse_job({"mode": "same_face_audit", "items": items})
+        partial = style_audit_worker.run_job(job, model_dir=self.model_dir, models=runtime)
+        cached = style_audit_worker.run_job(job, model_dir=self.model_dir, models=runtime)
+        self.assertEqual(runtime.batch_sizes, [2, 2])
+        fresh = style_audit_worker.run_job(job, model_dir=self.model_dir, models=runtime, use_cache=False)
+        self.assertEqual(partial["clusters"], fresh["clusters"])
+        self.assertEqual(cached["clusters"], fresh["clusters"])
     def test_same_face_audit_concentration_risk_levels_and_medoid(self) -> None:
         # 8 images of OC_A (40%), 4 images of OC_B (20%), 8 unique characters -> high risk.
         specs = []
@@ -590,6 +669,9 @@ class StyleAuditWorkerTests(unittest.TestCase):
         result = style_audit_worker.run_job(job, model_dir=self.model_dir, models=runtime, use_cache=False)
 
         self.assertEqual(result["mode"], "same_face_audit")
+        self.assertEqual(runtime.batch_sizes, [8, 8, 4])
+        self.assertEqual(runtime.distance_calls, 1)
+        self.assertEqual(result["match_threshold"], 0.165)
         self.assertEqual(result["analyzed_items"], 20)
         self.assertEqual(result["concentration_risk"], "high")
         self.assertAlmostEqual(result["max_cluster_share"], 0.4, places=5)

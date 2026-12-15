@@ -41,7 +41,9 @@ func TestSameFaceAuditAndRecommendAnchorsHTTP(t *testing.T) {
 		if _, e := tx.Exec(`INSERT INTO gallery_sources(id,kind,display_name,root_path,canonical_root_key,created_at,updated_at) VALUES('src1','imported','S',?,'k',1,1)`, imgDir); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`INSERT INTO gallery_search_index(asset_id,source_id,file_name,relative_path,txt_content) VALUES('a','src1','a.png','a.png','1girl, solo, looking_at_viewer')`); e != nil {
+		if _, e := tx.Exec(`INSERT INTO gallery_search_index(asset_id,source_id,file_name,relative_path,txt_content) VALUES
+			('a','src1','a.png','a.png','1girl, looking_at_viewer'),
+			('b','src1','b.png','b.png','1girl, 1boy, solo_focus')`); e != nil {
 			return e
 		}
 		return nil
@@ -70,7 +72,7 @@ if mode == "same_face_audit":
         "sampled_items": len(ids),
         "total_input_items": len(ids),
         "sampled": False,
-        "match_threshold": 0.178475,
+        "match_threshold": job["options"]["match_threshold"],
         "clusters": [{"cluster_id": 0, "asset_ids": ids[:2], "size": 2, "share": 0.66667, "mean_internal_distance": 0.08, "representative_asset_id": ids[0]}],
         "recurring_cluster_count": 1,
         "singleton_count": max(0, len(ids) - 2),
@@ -84,6 +86,9 @@ else:
     by_id = {it["asset_id"]: it for it in job["items"]}
     assert by_id["a"].get("solo_score", 0) > 0.9, f"expected inferred solo_score: {by_id['a']}"
     assert by_id["a"].get("front_score", 0) > 0.85, f"expected inferred front_score: {by_id['a']}"
+    assert by_id["b"]["solo_score"] < 0.2
+    assert "front_score" not in by_id["b"]
+    assert "solo_score" not in by_id["c"] and "front_score" not in by_id["c"]
     result = {
         "schema_version": 1,
         "mode": "recommend_ccip_anchors",
@@ -166,7 +171,7 @@ print(json.dumps({"type": "done", "mode": mode, "result": result}))
 	}
 	var runRes Row
 	_ = json.Unmarshal(w.Body.Bytes(), &runRes)
-	if text(runRes["concentration_risk"]) != "high" || int(number(runRes["sampled_count"])) != 3 || int(number(runRes["total_count"])) != 3 || runRes["cached"] != false {
+	if float(runRes["match_threshold"]) != 0.165 || text(runRes["concentration_risk"]) != "high" || int(number(runRes["sampled_count"])) != 3 || int(number(runRes["total_count"])) != 3 || runRes["cached"] != false {
 		t.Fatalf("unexpected same-face result: %+v", runRes)
 	}
 
@@ -181,6 +186,14 @@ print(json.dumps({"type": "done", "mode": mode, "result": result}))
 		t.Fatalf("expected worker to run once (cached second time), got %q", string(rawCount))
 	}
 
+	// Changing the requested threshold must invalidate the cached analysis.
+	custom := 0.20
+	for _, req := range []SameFaceAuditRequest{{MatchThreshold: &custom}, {}} {
+		result, err := svc.RunSameFaceAudit(ctx, "ds1", req)
+		if err != nil || result["cached"] != false {
+			t.Fatalf("unexpected threshold cache hit: %+v %v", result, err)
+		}
+	}
 	// 4. Changing input_digest makes GET return status="stale".
 	digest = "digest-v2"
 	w = httptest.NewRecorder()

@@ -17,6 +17,7 @@
     "items": [
       {"asset_id": "a1", "path": "/abs/img.png",
        "sha256": "<64 位小写十六进制>" | null,   # null 时由 worker 计算
+       "size_bytes": 1234, "mtime_ns": 123456789, # 可选，与 sha256 同次索引的文件信息
        "thumbnail_path": "/abs/thumb.webp"}     # 可选，只用来做雪碧图
     ],
     "options": {                               # 全部可选，缺省见 DEFAULT_OPTIONS
@@ -91,6 +92,7 @@ OUTLIER_THRESHOLD = round(1.0 - math.exp(-OUTLIER_Z / 3.0), 4)
 
 DEFAULT_OPTIONS: dict[str, Any] = {
     "lens": "content",
+    "repr_id": None,
     "perplexity": 30.0,
     "iterations": 750,
     "exact_max": 1000,
@@ -198,8 +200,11 @@ def parse_job(payload: Any, *, output_dir: str | os.PathLike[str] | None = None)
             "asset_id": asset_id,
             "path": _absolute_path(raw.get("path"), "path"),
             "sha256": sha256,
+            "size_bytes": raw.get("size_bytes"),
+            "mtime_ns": raw.get("mtime_ns"),
             "thumbnail_path": None if thumbnail is None else _absolute_path(thumbnail, "thumbnail_path"),
             "published_ts": published_ts,
+            "published_confidence": raw.get("published_confidence"),
             "site": site,
         })
 
@@ -241,6 +246,8 @@ def input_digest(job: dict[str, Any]) -> str:
         line = f"{item['asset_id']}\0{item['sha256'] or ''}"
         if item.get("published_ts") is not None:
             line += f"\0ts={float(item['published_ts'])}"
+            if item.get("published_confidence") == "reupload":
+                line += "\0reupload"
         if item.get("site"):
             line += f"\0site={item['site']}"
         digest.update((line + "\n").encode("utf-8"))
@@ -374,35 +381,57 @@ class SpriteWriter:
         }
 
 
+def _open_regular(path: str, flags: int) -> int:
+    descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("非普通文件")
+    except OSError:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 def _read_item(item: dict[str, Any], need_hash: bool, sprites: bool) -> dict[str, Any]:
     path = item["path"]
-    flags = os.O_RDONLY | int(getattr(os, "O_NOFOLLOW", 0))
-    try:
-        descriptor = os.open(path, flags)
-    except OSError:
-        return {"status": "missing"}
-    try:
-        info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
-            os.close(descriptor)
-            return {"status": "missing"}
-        with os.fdopen(descriptor, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return {"status": "missing"}
-    # Always verify actual disk bytes against the expected index digest so cached
-    # vectors and sprite thumbnails are guaranteed to describe the exact same image.
-    actual = hashlib.sha256(data).hexdigest()
     sha256 = item["sha256"]
-    if sha256 is not None and sha256 != actual:
-        return {"status": "changed"}
-    sha256 = actual
-    cell = None
-    if sprites:
-        try:
-            cell = make_cell(io.BytesIO(data))
-        except Exception:
-            return {"status": "unreadable"}
+    try:
+        with open(path, "rb", opener=_open_regular) as handle:
+            info = os.fstat(handle.fileno())
+            # 恢复旧 mtime 的同尺寸改写会更新 ctime，不能直接复用索引哈希。
+            trusted = (
+                not need_hash and sha256 is not None
+                and type(item.get("size_bytes")) is int and item["size_bytes"] == info.st_size
+                and type(item.get("mtime_ns")) is int
+                and item["mtime_ns"] == info.st_mtime_ns == info.st_ctime_ns
+            )
+            data = None
+            if not trusted:
+                data = handle.read()
+                actual = hashlib.sha256(data).hexdigest()
+                if sha256 is not None and sha256 != actual:
+                    return {"status": "changed"}
+                sha256 = actual
+
+            cell = None
+            if sprites and item.get("thumbnail_path"):
+                try:
+                    with open(item["thumbnail_path"], "rb", opener=_open_regular) as thumbnail:
+                        cell = make_cell(thumbnail)
+                except Exception:
+                    # 缩略图可能已被清理或损坏，回退到已打开的原图。
+                    cell = None
+            if sprites and cell is None:
+                try:
+                    cell = make_cell(handle if data is None else io.BytesIO(data))
+                except Exception:
+                    return {"status": "unreadable"}
+
+            current = os.stat(path, follow_symlinks=False)
+            if not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns:
+                return {"status": "changed"}
+    except OSError:
+        return {"status": "missing"}
     return {"status": "ok", "sha256": sha256, "cell": cell}
 
 
@@ -827,6 +856,10 @@ def outlier_scores(neighbor_squared: np.ndarray, knn: int) -> np.ndarray:
     if count < 3 or neighbor_squared.shape[1] == 0:
         return np.zeros(count)
     distance = np.sqrt(neighbor_squared[:, :knn]).mean(axis=1)
+    return _relative_outliers(distance)
+
+
+def _relative_outliers(distance: np.ndarray) -> np.ndarray:
     median = np.median(distance)
     spread = 1.4826 * np.median(np.abs(distance - median))
     if spread <= 1e-12:
@@ -922,6 +955,34 @@ def _era_bucket_for_timestamp(ts: float, granularity: str) -> tuple[tuple[int, i
     return (year, period), label, start_ts, end_ts
 
 
+def _era_change(rows: np.ndarray, lengths: list[int]) -> tuple[int, float] | None:
+    """Compare the best chronological split with the best split under shuffled dates."""
+    rng = np.random.default_rng(2026)
+    cuts = np.cumsum(lengths)[:-1]
+    if len(rows) > 512:
+        sample = np.sort(rng.choice(len(rows), 512, replace=False))
+        rows = rows[sample]
+        cuts = np.searchsorted(sample, cuts)
+    valid = np.flatnonzero((cuts >= 5) & (len(rows) - cuts >= 5))
+    if not len(valid):
+        return None
+    cuts = cuts[valid]
+    centered = rows - rows.mean(axis=0)
+    weights = len(rows) / (cuts * (len(rows) - cuts))
+
+    def gains(values: np.ndarray) -> np.ndarray:
+        # Reduction in within-group squared error using two means instead of one.
+        sums = np.cumsum(values, axis=0)[cuts - 1]
+        return np.einsum("ij,ij->i", sums, sums) * weights
+
+    actual = gains(centered)
+    best = int(np.argmax(actual))
+    null = np.array([gains(rng.permutation(centered)).max() for _ in range(99)])
+    if np.count_nonzero(null >= actual[best]) >= 5:
+        return None
+    z = (actual[best] - null.mean()) / max(float(null.std()), 1e-12)
+    return int(valid[best]) + 1, float(z)
+
 def compute_era_drift(
     records: list[dict[str, Any]],
     vectors: np.ndarray,
@@ -933,6 +994,8 @@ def compute_era_drift(
 
     dated: list[tuple[int, float]] = []
     for index, record in enumerate(records):
+        if record.get("published_confidence") == "reupload":
+            continue
         ts = record.get("published_ts")
         if ts is not None and math.isfinite(float(ts)):
             dated.append((index, float(ts)))
@@ -960,11 +1023,22 @@ def compute_era_drift(
             grouped[key] = entry
         entry["indices"].append(index)
 
-    ordered_keys = sorted(grouped)
+    # Accumulate adjacent periods, folding any short tail into the last complete one.
+    periods: list[dict[str, Any]] = []
+    for key in sorted(grouped):
+        entry = grouped[key]
+        if periods and len(periods[-1]["indices"]) < 5:
+            periods[-1]["indices"].extend(entry["indices"])
+            periods[-1]["end_ts"] = entry["end_ts"]
+        else:
+            periods.append(entry)
+    if len(periods) > 1 and len(periods[-1]["indices"]) < 5:
+        tail = periods.pop()
+        periods[-1]["indices"].extend(tail["indices"])
+        periods[-1]["end_ts"] = tail["end_ts"]
     buckets: list[dict[str, Any]] = []
     centroids: list[np.ndarray] = []
-    for key in ordered_keys:
-        entry = grouped[key]
+    for entry in periods:
         members = np.asarray(entry["indices"], dtype=np.int64)
         centroid = spherical_geometric_median(arr[members])
         dispersion = float(np.clip(1.0 - arr[members] @ centroid, 0.0, 2.0).mean())
@@ -995,29 +1069,18 @@ def compute_era_drift(
     ]
     inflection_points: list[dict[str, Any]] = []
     if transitions:
-        step_values = np.asarray([value for _idx, value in transitions], dtype=np.float64)
-        median_step = float(np.median(step_values))
-        mad_step = float(1.4826 * np.median(np.abs(step_values - median_step)))
-        scale = max(mad_step, 0.025)
-        for pos, (bucket_idx, drift_val) in enumerate(transitions):
-            z_score = (drift_val - median_step) / scale
-            if drift_val < 0.08:
-                continue
-            left_ok = pos == 0 or drift_val >= transitions[pos - 1][1]
-            right_ok = pos == len(transitions) - 1 or drift_val >= transitions[pos + 1][1]
-            is_peak = left_ok and right_ok
-            if len(transitions) >= 3:
-                flagged = (drift_val > median_step + max(1.5 * mad_step, 0.04) and is_peak) or drift_val >= 0.25
-            else:
-                flagged = drift_val >= 0.12
-            if flagged:
-                inflection_points.append({
-                    "bucket": buckets[bucket_idx]["bucket"],
-                    "previous_bucket": buckets[bucket_idx - 1]["bucket"],
-                    "boundary_ts": buckets[bucket_idx]["start_ts"],
-                    "drift": round(drift_val, 5),
-                    "z_score": round(float(z_score), 3),
-                })
+        indices = [idx for period in periods for idx in period["indices"]]
+        lengths = [len(period["indices"]) for period in periods]
+        change = _era_change(arr[indices], lengths)
+        if change is not None:
+            bucket_idx, z_score = change
+            inflection_points.append({
+                "bucket": buckets[bucket_idx]["bucket"],
+                "previous_bucket": buckets[bucket_idx - 1]["bucket"],
+                "boundary_ts": buckets[bucket_idx]["start_ts"],
+                "drift": buckets[bucket_idx]["drift_from_prev"],
+                "z_score": round(z_score, 3),
+            })
 
     max_step_drift = round(max((val for _i, val in transitions), default=0.0), 5)
     cumulative_drift = buckets[-1]["drift_from_first"] if buckets else 0.0
@@ -1049,6 +1112,7 @@ def aggregate_top_artists(
     max_scores: dict[str, float] = {}
     top1_counts: dict[str, int] = {}
     predicted_items = 0
+    top1_scores: list[float] = []
 
     for record in records:
         preds = artist_predictions.get(record["sha256"])
@@ -1064,9 +1128,15 @@ def aggregate_top_artists(
             score_totals[artist] = score_totals.get(artist, 0.0) + value
             max_scores[artist] = max(max_scores.get(artist, 0.0), value)
             if rank == 0:
+                top1_scores.append(value)
                 top1_counts[artist] = top1_counts.get(artist, 0) + 1
 
     if predicted_items == 0:
+        return []
+    # Kaloscope 的分数保留六位小数，累加时消除恰好落在门槛上的浮点误差。
+    mean_top1 = math.fsum(top1_scores) / predicted_items
+    best_mean = max(score_totals.values(), default=0.0) / predicted_items
+    if round(mean_top1, 12) < 0.10 and round(best_mean, 12) < 0.05:
         return []
     ranked = sorted(
         score_totals.keys(),
@@ -1122,7 +1192,12 @@ def analyze(embeddings: np.ndarray, options: dict[str, Any], reporter: Reporter)
         k = default_cluster_count(count)
     k = max(1, min(k, count, _distinct_rows(vectors) if count else 1))
     labels = spherical_kmeans(vectors, k, options["seed"]) if count else np.zeros(0, dtype=np.int64)
-    scores = outlier_scores(neighbor_squared, options["knn"])
+    if options.get("lens") == "style" and count >= 3:
+        # For unit vectors, squared Euclidean distance is twice cosine distance.
+        _, squared = nearest_neighbors(vectors, 5)
+        scores = _relative_outliers(squared.mean(axis=1) * 0.5)
+    else:
+        scores = outlier_scores(neighbor_squared, options["knn"])
     return {
         "layout": layout,
         "method": method,
@@ -1207,11 +1282,13 @@ def build_atlas(
     atlas: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "lens": lens,
+        "repr_id": options.get("repr_id"),
         "generated_at": time.time(),
         "input_digest": input_digest(job),
         "method": result["method"],
         "params": {
             "lens": lens,
+            "repr_id": options.get("repr_id"),
             "perplexity": options["perplexity"],
             "iterations": options["iterations"],
             "exact_max": options["exact_max"],
@@ -1264,6 +1341,7 @@ def _embed_missing(
     profile: Any,
     reporter: Reporter,
     lens: str = "content",
+    repr_id: str | None = None,
 ) -> tuple[dict[str, np.ndarray], set[str], dict[str, list[dict[str, Any]]]]:
     models = _dedup_models()
     vectors: dict[str, np.ndarray] = {}
@@ -1287,6 +1365,8 @@ def _embed_missing(
         except Exception as error:
             raise WorkerError("model_unavailable", f"Kaloscope 风格模型不可用: {error}") from error
         try:
+            if extractor.cache_key != repr_id:
+                raise WorkerError("model_unavailable", "画风模型已变更，请重新运行")
             for start in range(0, total, EMBED_CHUNK):
                 chunk = records[start:start + EMBED_CHUNK]
                 infos = [{"path": record["path"], "file_hash": record["sha256"]} for record in chunk]
@@ -1362,7 +1442,18 @@ def run_job(
     items = job["items"]
     options = job["options"]
     lens = options.get("lens", "content")
-    cache_key = models.KALOSCOPE_CACHE_KEY if lens == "style" else models.DINO_CACHE_KEY
+    cache_key = models.DINO_CACHE_KEY
+    if lens == "style":
+        try:
+            cache_key = models.kaloscope_cache_key(Path(model_dir))
+        except (OSError, RuntimeError) as error:
+            raise WorkerError("model_unavailable", f"Kaloscope 风格模型不可用: {error}") from error
+        expected = options.get("repr_id")
+        pinned = models.KALOSCOPE_ONNX_SHA256
+        fallback = expected == models.kaloscope_repr_id(pinned) and cache_key == models.kaloscope_repr_id(pinned, fallback=True)
+        if expected and expected != cache_key and not fallback:
+            raise WorkerError("model_unavailable", "画风模型已变更，请重新运行")
+        options["repr_id"] = cache_key
     output = prepare_output_dir(job["output_dir"])
     reporter.emit({"type": "start", "items": len(items)})
 
@@ -1401,6 +1492,7 @@ def run_job(
                     "sha256": outcome["sha256"],
                     "sprite": sprite,
                     "published_ts": item.get("published_ts"),
+                    "published_confidence": item.get("published_confidence"),
                     "site": item.get("site"),
                 })
             reporter.progress("read", done, len(items))
@@ -1431,6 +1523,7 @@ def run_job(
             profile=profile,
             reporter=reporter,
             lens=lens,
+            repr_id=options.get("repr_id"),
         )
         known.update(computed)
         artist_predictions.update(new_predictions)
@@ -1477,6 +1570,7 @@ def run_job(
     reporter.emit({
         "type": "done",
         "lens": lens,
+        "repr_id": options.get("repr_id"),
         "output": str(target),
         "items": atlas["counts"]["items"],
         "skipped": atlas["counts"]["skipped"],

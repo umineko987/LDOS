@@ -264,6 +264,76 @@ class JobParsingTests(unittest.TestCase):
                 atlas_worker.parse_job(payload)
 
 
+class TopArtistsTests(unittest.TestCase):
+    def test_hide_only_if_both_confidence_measures_are_low(self):
+        records = [{"sha256": str(i)} for i in range(10)]
+
+        def aggregate(top1, shared):
+            predictions = {str(i): [{"artist": str(i), "score": top1}, {"artist": "shared", "score": shared}]
+                           for i in range(len(records))}
+            return atlas_worker.aggregate_top_artists(records, predictions)
+
+        self.assertEqual(aggregate(0.099999, 0.049999), [])
+        self.assertTrue(aggregate(0.10, 0.01))
+        self.assertEqual(aggregate(0.08, 0.05)[0]["artist"], "shared")
+
+
+class ReadItemTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.path = root / "source.bmp"
+        self.thumb = root / "thumb.png"
+        Image.new("RGB", (32, 32), "red").save(self.path)
+        Image.new("RGB", (16, 16), "blue").save(self.thumb)
+        info = self.path.stat()
+        self.item = atlas_worker.parse_job({"output_dir": str(root), "items": [{
+            "asset_id": "one", "path": str(self.path), "thumbnail_path": str(self.thumb),
+            "sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+            "size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns,
+        }]})["items"][0]
+
+    def test_cached_snapshot_uses_thumbnail_and_skips_hash(self):
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected rehash")):
+            result = atlas_worker._read_item(self.item, need_hash=False, sprites=True)
+            self.assertEqual(result["sha256"], self.item["sha256"])
+            self.assertEqual(result["cell"].getpixel((0, 0)), (0, 0, 255))
+            with mock.patch.object(atlas_worker, "make_cell") as render:
+                result = atlas_worker._read_item(self.item, need_hash=False, sprites=False)
+                render.assert_not_called()
+                self.assertIsNone(result["cell"])
+
+    def test_untrusted_hash_is_checked_even_with_valid_thumbnail(self):
+        wrong = {**self.item, "sha256": "0" * 64}
+        for need_hash, overrides in [(True, {}), (False, {"size_bytes": None}), (False, {"mtime_ns": 1}),
+                                     (False, {"size_bytes": self.item["size_bytes"] + 1})]:
+            with self.subTest(need_hash=need_hash, overrides=overrides):
+                result = atlas_worker._read_item({**wrong, **overrides}, need_hash, sprites=True)
+                self.assertEqual(result, {"status": "changed"})
+
+    def test_same_size_overwrite_with_restored_mtime_is_changed(self):
+        old = self.item["mtime_ns"] - 1_000_000_000
+        os.utime(self.path, ns=(old, old))
+        self.item["mtime_ns"] = self.path.stat().st_mtime_ns
+        Image.new("RGB", (32, 32), "green").save(self.path)
+        os.utime(self.path, ns=(old, old))
+        self.assertEqual(self.path.stat().st_size, self.item["size_bytes"])
+        self.assertEqual(atlas_worker._read_item(self.item, False, True), {"status": "changed"})
+
+    def test_bad_thumbnail_falls_back_but_symlink_source_is_rejected(self):
+        link = self.path.with_name("link.png")
+        link.symlink_to(self.thumb)
+        broken = self.path.with_name("broken.png")
+        broken.write_bytes(b"invalid")
+        for thumbnail in (link, broken, self.path.with_name("missing.png")):
+            with self.subTest(thumbnail=thumbnail):
+                result = atlas_worker._read_item({**self.item, "thumbnail_path": str(thumbnail)}, False, True)
+                self.assertEqual(result["cell"].getpixel((0, 0)), (255, 0, 0))
+        result = atlas_worker._read_item({**self.item, "path": str(link)}, False, True)
+        self.assertEqual(result, {"status": "missing"})
+
+
 class RunJobTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

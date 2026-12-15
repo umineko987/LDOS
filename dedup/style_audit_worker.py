@@ -3,7 +3,7 @@
 支持两种模式：
 1. ``same_face_audit``（Style LoRA 反向 CCIP 同脸/OC 污染审计）：
    对数据集图片提取 CCIP 特征（超 1500 张时确定性分层抽样），通过官方学习度量
-   ``FilterModels.distances`` 计算两两距离，在保守同角色阈值下执行平均链层次聚类，
+   ``FilterModels.distance_matrix`` 计算两两距离，在保守同角色阈值下执行平均链层次聚类，
    输出高频重复角色簇、最大簇占比与集中度风险（low / moderate / high）。
 2. ``recommend_ccip_anchors``（Character LoRA 自动 CCIP 参考锚点推荐）：
    结合 CCIP 中心度（medoid）、分辨率/纵横比、可选 ``solo_score`` / ``front_score`` 及
@@ -45,8 +45,9 @@ DEFAULT_MODEL_DIR = WORKSPACE_DIR / ".models"
 MAX_ITEMS = 200_000
 VALID_MODES = ("same_face_audit", "recommend_ccip_anchors")
 
-# Match review_filter_models.py pinned thresholds without requiring heavy imports for --help.
-DEFAULT_CCIP_MATCH_DISTANCE = 0.17847511429108218
+# Keep --help independent of runtime imports, even under python -I.
+DEFAULT_CCIP_MATCH_DISTANCE = 0.165
+CCIP_BATCH_SIZE = 8
 DEFAULT_CCIP_REJECT_DISTANCE = 0.35
 CCIP_FEATURE_CACHE_KEY = "ccip_caformer24_v1"
 
@@ -422,7 +423,7 @@ def compute_pairwise_ccip_distances(
     features: list[Any],
     reporter: Reporter | None = None,
 ) -> Any:
-    """Compute symmetric NxN CCIP learned distance matrix strictly via `models.distances`."""
+    """Evaluate upper-triangle blocks with the official learned metric."""
 
     import numpy as np
 
@@ -430,15 +431,24 @@ def compute_pairwise_ccip_distances(
     matrix = np.zeros((count, count), dtype=np.float64)
     if count <= 1:
         return matrix
-    for i in range(count - 1):
-        row = np.asarray(models.distances(features[i], features[i + 1:]), dtype=np.float64)
-        expected = count - i - 1
-        if row.shape != (expected,) or not np.isfinite(row).all():
-            raise WorkerError("internal", "CCIP 距离矩阵输出无效")
-        matrix[i, i + 1:] = row
-        matrix[i + 1:, i] = row
+    # The metric returns all pairs, so reuse each result instead of taking one row.
+    # Limit the intermediate feature differences to at most 128 x 128 x 768.
+    block = 64
+    for i in range(0, count, block):
+        left = features[i:i + block]
+        end = i + len(left)
+        for j in range(i, count, block):
+            right = features[j:j + block]
+            if i == j:
+                if len(left) > 1:
+                    upper = np.triu(models.distance_matrix(left), k=1)
+                    matrix[i:end, i:end] = upper + upper.T
+            else:
+                cross = models.distance_matrix(left + right)[:len(left), len(left):]
+                matrix[i:end, j:j + len(right)] = cross
+                matrix[j:j + len(right), i:end] = cross.T
         if reporter is not None:
-            reporter.progress("distance", i + 1, count - 1)
+            reporter.progress("distance", end, count)
     return matrix
 
 
@@ -694,10 +704,18 @@ def analyze_recommend_ccip_anchors(
         medoid_score = 0.65 * local_centrality + 0.35 * global_centrality
         res_score = _resolution_quality(int(record["width"]), int(record["height"]))
         aspect_gate = _aspect_strip_gate(int(record["width"]), int(record["height"]))
-        solo_score = 0.5 if record.get("solo_score") is None else float(record["solo_score"])
-        front_score = 0.5 if record.get("front_score") is None else float(record["front_score"])
-
-        base_score = 0.40 * medoid_score + 0.25 * res_score + 0.20 * solo_score + 0.15 * front_score
+        # Normalize per image: clean usually runs before tagging, and partial
+        # captions may supply just one of the two optional signals.
+        weighted = 0.40 * medoid_score + 0.25 * res_score
+        weight = 0.65
+        hints = {}
+        for key, contribution in (("solo", 0.20), ("front", 0.15)):
+            hint = record.get(f"{key}_score")
+            if hint is not None:
+                weighted += contribution * hint
+                weight += contribution
+                hints[key] = round(hint, 5)
+        base_score = weighted / weight
         # Gate down severe off-character outliers so a high-res stray cannot become an anchor.
         if global_med <= DEFAULT_CCIP_REJECT_DISTANCE:
             inlier_gate = 1.0
@@ -708,8 +726,7 @@ def analyze_recommend_ccip_anchors(
         components_list.append({
             "medoid": round(medoid_score, 5),
             "resolution": round(res_score, 5),
-            "solo": round(solo_score, 5),
-            "front": round(front_score, 5),
+            **hints,
             "inlier_gate": round(inlier_gate, 5),
             "aspect_gate": round(aspect_gate, 5),
         })
@@ -789,8 +806,8 @@ def analyze_recommend_ccip_anchors(
             "cluster_id": record.get("cluster_id") if has_explicit_clusters else cluster_keys[idx],
             "width": int(record["width"]),
             "height": int(record["height"]),
-            "medoid_distance": round(float(local_med_dists[idx]), 5),
-            "global_medoid_distance": round(float(global_med_dists[idx]), 5),
+            "local_median_distance": round(float(local_med_dists[idx]), 5),
+            "global_median_distance": round(float(global_med_dists[idx]), 5),
             "components": components_list[idx],
         })
 
@@ -838,11 +855,12 @@ def run_job(
         nonlocal models
         if models is None:
             try:
-                models = review_filter_models.FilterModels(Path(model_dir), ["ccip"])
+                providers = dedup_models.resolve_onnx_providers()
+                models = review_filter_models.FilterModels(Path(model_dir), ["ccip"], providers=providers)
             except ImportError as error:
                 raise WorkerError("model_unavailable", "去重 Python 缺少 ONNX 运行依赖，请更新去重环境") from error
             except Exception as error:
-                raise WorkerError("model_unavailable", "CCIP 模型缺失、校验或 CPU 推理失败，请先准备 CCIP 模型") from error
+                raise WorkerError("model_unavailable", "CCIP 模型缺失、校验或推理失败，请先准备 CCIP 模型") from error
         return models
 
     cache = None
@@ -856,8 +874,24 @@ def run_job(
     records: list[dict[str, Any]] = []
     features: list[Any] = []
     skipped: list[dict[str, str]] = []
-    pending_cache: list[tuple[str, Any]] = []
+    pending_indices: list[int] = []
+    pending_images: list[Any] = []
     root_cache: dict[str, Any] = {}
+
+    def embed_pending() -> None:
+        if not pending_images:
+            return
+        runtime = ensure_models()
+        try:
+            batch = runtime.feature_batch(pending_images)
+        except Exception as error:
+            raise WorkerError("model_unavailable", "CCIP 批量特征提取失败") from error
+        for index, feature in zip(pending_indices, batch, strict=True):
+            features[index] = feature
+        if cache is not None:
+            cache.put_many(CCIP_FEATURE_CACHE_KEY, [(records[i]["sha256"], features[i]) for i in pending_indices])
+        pending_indices.clear()
+        pending_images.clear()
 
     reporter.stage("read")
     try:
@@ -888,19 +922,6 @@ def run_job(
                 continue
 
             feature = cache.get(CCIP_FEATURE_CACHE_KEY, actual_sha) if cache is not None else None
-            if feature is None:
-                runtime = ensure_models()
-                try:
-                    feature = runtime.feature(rgb)
-                except Exception:
-                    skipped.append({"asset_id": item["asset_id"], "reason": "unreadable"})
-                    reporter.progress("read", done, len(sampled_items))
-                    continue
-                if cache is not None:
-                    pending_cache.append((actual_sha, feature))
-                    if len(pending_cache) >= 128:
-                        cache.put_many(CCIP_FEATURE_CACHE_KEY, pending_cache)
-                        pending_cache.clear()
 
             records.append({
                 "asset_id": item["asset_id"],
@@ -914,11 +935,15 @@ def run_job(
                 "published_ts": item["published_ts"],
             })
             features.append(feature)
+            if feature is None:
+                # Never hold a batch of full-resolution originals in memory.
+                pending_indices.append(len(features) - 1)
+                pending_images.append(rgb.resize((384, 384), Image.Resampling.BILINEAR))
+                if len(pending_images) == CCIP_BATCH_SIZE:
+                    embed_pending()
             reporter.progress("read", done, len(sampled_items))
 
-        if cache is not None and pending_cache:
-            cache.put_many(CCIP_FEATURE_CACHE_KEY, pending_cache)
-            pending_cache.clear()
+        embed_pending()
     finally:
         for safe_root in root_cache.values():
             safe_root.close()

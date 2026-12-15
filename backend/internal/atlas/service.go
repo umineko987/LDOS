@@ -108,6 +108,7 @@ type Service struct {
 	cacheMu                    sync.Mutex
 	cache                      map[string]loadedRun
 	cacheOrder                 []string
+	kaloscope                  kaloscopeModel
 }
 
 var datasetID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
