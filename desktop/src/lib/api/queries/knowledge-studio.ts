@@ -19,6 +19,7 @@ import {
   type TagKnowledge,
 } from "#lib/domain/knowledge-types.ts";
 import type { PreflightProvenance } from "#lib/domain/preflight.ts";
+import { primaryTargetEntity, type TrainingBrief } from "#lib/domain/training-brief.ts";
 
 import { data, type Api } from "../client.ts";
 import type { components } from "../schema.d.ts";
@@ -141,6 +142,51 @@ export function resolveKnowledgeTagsQuery(
   });
 }
 
+/** Match the canonical tag used by Export when saving a local preset. */
+export function knowledgeTarget(
+  brief: TrainingBrief,
+  datasetKind: "character" | "style" | "concept" | undefined,
+  triggerWord: string,
+  name: string,
+): { kind: KnowledgeEntityKind; tag: string } {
+  const kind = datasetKind === "style" ? "artist" : "character";
+  if (!datasetKind || datasetKind === "concept") return { kind, tag: "" };
+  const primary = primaryTargetEntity(brief, kind);
+  return { kind, tag: primary?.canonicalTag || (brief.unlistedOc ? triggerWord.trim() || name.trim() : "") };
+}
+
+/** An OC can share a tag with a public entity. Keep only the local preset in that case. */
+export function datasetEntityProfile(
+  profile: KnowledgeEntityProfile | undefined,
+  unlisted: boolean,
+): KnowledgeEntityProfile | undefined {
+  if (!unlisted) return profile;
+  const card = profile?.personal_card;
+  if (!profile || !card) return undefined;
+  return {
+    kind: profile.kind,
+    canonical_tag: card.canonical_tag || profile.canonical_tag,
+    found: true,
+    installed: profile.installed,
+    personal_card: card,
+    source: "personal",
+    base_prior_tier: "unlisted",
+    looks: card.looks ?? [],
+    style_medium_tags: card.style_medium_tags ?? [],
+    other_names: [card.name],
+    cache_stale: false,
+    is_banned: false,
+    danbooru_count: 0,
+    solo_count: 0,
+    e621_count: 0,
+    composition_tags: [],
+    core_tags: [],
+    outfit: [],
+    pixiv_tags: [],
+    urls: [],
+    variants: [],
+  };
+}
 /** 读取目标角色/画师的先验画像（含 looks / outfit / base_prior_tier / variants）。 */
 export function knowledgeEntityPriorQuery(api: Api, kind: KnowledgeEntityKind, tag: string) {
   const cleanTag = tag.trim();

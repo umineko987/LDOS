@@ -11,6 +11,7 @@
 
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import {
@@ -20,6 +21,7 @@
     captionsQuery,
     invalidateCaptions,
     syncCaptionsToGallery,
+    proseCaptionsQuery,
     type CaptionsFromTaggerRequest,
     type CaptionSyncToGalleryResponse,
   } from "#lib/api/queries/captions.ts";
@@ -28,6 +30,8 @@
   import {
     entityProfileToCharacterPrior,
     indexResolvedTags,
+    datasetEntityProfile,
+    knowledgeTarget,
     knowledgeEntityPriorQuery,
     normalizeResolveTags,
     resolvedTagsToLookup,
@@ -48,6 +52,9 @@
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
+  import ProseStudio from "#lib/components/studio/prose-studio.svelte";
+  import ProseDiff from "#lib/components/studio/prose-diff.svelte";
+  import { leakageTerms } from "#lib/components/studio/prose.ts";
   import {
     atlasClusterMap,
     buildCandidateScoreRows,
@@ -66,7 +73,7 @@
   import { categoryIndex, dedupe, normalizeTag, type CaptionMode } from "#lib/domain/captions.ts";
   import { distillSemanticTags } from "#lib/domain/distill.ts";
   import { blacklistOf, candidateCategoryLookup, withBlacklist } from "#lib/domain/studio.ts";
-  import { primaryTargetEntity, readTrainingBrief } from "#lib/domain/training-brief.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -122,11 +129,15 @@
   let chosenCategories = $state.raw<readonly string[] | null>(null);
   let format = $state.raw<TagFormat>(DEFAULT_TAG_FORMAT);
   let mode = $state<CaptionMode>("merge");
-  let view = $state<"tagger" | "studio">("tagger");
+  let view = $state<"tagger" | "studio" | "prose">("tagger");
+  let focusAsset = $state<string | null>(null);
+  let proseLocked = $state(false);
+  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), enabled: view === "prose" }));
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
   let frozenWriteRequest = $state.raw<CaptionsFromTaggerRequest | null>(null);
+  let syncTrack = $state<"tags" | "prose">("tags");
   let syncOpen = $state(false);
   let syncLoading = $state(false);
   let syncApplying = $state(false);
@@ -139,7 +150,6 @@
     const models = taggerModels.data;
     if (initializedFor === id || !models || batches.isPending) return;
     initializedFor = id;
-    view = "tagger";
     const known = new Set(models.map((model) => model.key));
     const latest = latestTagBatch(batches.data);
     const saved = latest ? savedTagSettings(latest.params) : null;
@@ -175,7 +185,7 @@
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
   const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
-  const overlayCount = $derived(entries.filter((item) => item.overlay).length);
+  const overlayCount = $derived((view === "prose" ? prose.data?.list.items ?? [] : entries).filter((item) => item.overlay).length);
   const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
 
@@ -200,17 +210,18 @@
   );
   const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
   const brief = $derived(readTrainingBrief(dataset.detail?.config));
-  const primaryEntity = $derived(
-    primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
-  );
-  const entityPriorKind = $derived<"character" | "artist" | null>(
-    primaryEntity?.kind === "character" || primaryEntity?.kind === "artist" ? primaryEntity.kind : null,
-  );
-  const entityPrior = createQuery(() => ({
-    ...knowledgeEntityPriorQuery(api, entityPriorKind ?? "character", primaryEntity?.canonicalTag ?? ""),
-    enabled: !brief.unlistedOc && entityPriorKind !== null && Boolean(primaryEntity?.canonicalTag),
-  }));
-  const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
+  let viewDataset = "";
+  $effect(() => {
+    if (viewDataset === id || !dataset.detail) return;
+    viewDataset = id;
+    view = brief.annotationTarget === "prose" ? "prose" : "tagger";
+    focusAsset = null;
+    proseLocked = false;
+  });
+  const target = $derived(knowledgeTarget(brief, dataset.kind, dataset.triggerWord, dataset.name));
+  const entityPrior = createQuery(() => knowledgeEntityPriorQuery(api, target.kind, target.tag));
+  const profile = $derived(datasetEntityProfile(entityPrior.data, brief.unlistedOc));
+  const characterPrior = $derived(entityProfileToCharacterPrior(profile));
   const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
   const clusterOf = $derived(atlasClusterMap(atlas.data?.atlas));
   const candidateScores = $derived(buildCandidateScoreRows(candidates.data?.candidates, entries, format));
@@ -247,11 +258,15 @@
   const resolvedTags = createQuery(() =>
     resolveKnowledgeTagsQuery(api, debouncedTags, {
       datasetId: id,
-      entityTag: primaryEntity?.canonicalTag,
+      entityTag: target.tag,
     }),
   );
-  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, entityPrior.data));
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, profile));
   const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
+  const protectedTerms = $derived(dataset.kind ? leakageTerms(entries, {
+    kind: dataset.kind, brief, triggerWord: dataset.triggerWord, blacklist: currentBlacklist,
+    knowledge: knowledgeLookup, characterPrior, categoryOf: studioCategoryOf,
+  }, resolvedByTag) : currentBlacklist);
 
   const existingCaptionTexts = $derived(
     entries.map((item) => item.text || item.tags.join(", ")).filter(Boolean),
@@ -385,15 +400,16 @@
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
 
-  // ---- 显式同步写回原盘图库 .txt（Choice 1） ----
+  // 显式同步当前轨道，确认时校验预览版本。
 
   async function openSyncDialog() {
+    syncTrack = view === "prose" ? "prose" : "tags";
     syncOpen = true;
     syncLoading = true;
     syncError = null;
     syncPreview = null;
     try {
-      syncPreview = await syncCaptionsToGallery(api, id, { dry_run: true, sample_limit: SAMPLE_ROWS });
+      syncPreview = await syncCaptionsToGallery(api, id, { dry_run: true, sample_limit: SAMPLE_ROWS }, syncTrack);
     } catch (error) {
       syncError = apiErrorMessage(error);
     } finally {
@@ -408,7 +424,7 @@
     syncApplying = true;
     syncError = null;
     try {
-      const result = await syncCaptionsToGallery(api, id, { dry_run: false, sample_limit: 0 });
+      const result = await syncCaptionsToGallery(api, id, { dry_run: false, sample_limit: 0, preview_token: syncPreview.preview_token }, syncTrack);
       syncOpen = false;
       void invalidateCaptions(client, id);
       const { written, conflicts, failed } = result.stats;
@@ -418,7 +434,8 @@
         toast.success(m.tag_sync_gallery_done({ written }));
       }
     } catch (error) {
-      syncError = apiErrorMessage(error);
+      syncPreview = null;
+      syncError = isApiError(error) && error.code === "sync_preview_changed" ? m.tag_sync_gallery_changed() : apiErrorMessage(error);
     } finally {
       syncApplying = false;
     }
@@ -451,6 +468,7 @@
   const viewOptions = $derived([
     { value: "tagger" as const, label: m.tag_view_tagger() },
     { value: "studio" as const, label: m.tag_view_studio() },
+    { value: "prose" as const, label: m.prose_track() },
   ]);
   const modes = [
     { value: "merge" as const, label: m.tag_mode_merge() },
@@ -491,6 +509,7 @@
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
   <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-bg1/40 px-7 py-2" data-testid="tag-subbar">
+    <fieldset class="min-w-0 disabled:opacity-60" disabled={proseLocked}>
     <Segmented
       options={viewOptions}
       value={view}
@@ -499,6 +518,7 @@
       size="sm"
       data-testid="tag-view-mode"
     />
+    </fieldset>
     {#if view === "studio"}
       {#if dataset.triggerWord}
         <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
@@ -508,12 +528,12 @@
     {/if}
     <div class="ml-auto flex items-center gap-2">
       {#if overlayCount > 0}
-        <Button variant="outline" size="xs" onclick={() => void openSyncDialog()} data-testid="tag-sync-gallery">
-          <HardDriveUploadIcon data-icon="inline-start" />{m.tag_sync_gallery_action({ count: overlayCount })}
+        <Button variant="outline" size="xs" disabled={proseLocked} onclick={() => void openSyncDialog()} data-testid="tag-sync-gallery">
+          <HardDriveUploadIcon data-icon="inline-start" />{view === "prose" ? m.prose_sync({ count: overlayCount }) : m.tag_sync_gallery_action({ count: overlayCount })}
         </Button>
       {/if}
-      {#if view === "studio"}
-        <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
+      {#if view !== "tagger"}
+        <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/atlas", { id })} data-testid="tag-studio-atlas">
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
       {/if}
@@ -658,7 +678,7 @@
         <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
           {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
-        <Button variant="outline" href={resolve("/datasets/[id]/export", { id })}>
+        <Button variant="outline" href={resolve("/datasets/[id]/atlas", { id })}>
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
       {/if}
@@ -898,9 +918,16 @@
     {/if}
       </div>
     </div>
+  {:else if view === "prose"}
+    {#key id}
+      <ProseStudio ownerId={id} items={prose.data?.list.items} tags={entries} terms={protectedTerms}
+        initialAsset={focusAsset} bind:locked={proseLocked} error={prose.error ?? captions.error}
+        retry={() => Promise.all([prose.refetch(), captions.refetch()])} />
+    {/key}
   {:else}
     {#key id}
       <DatasetStudio
+        onfocusAsset={(assetId) => (focusAsset = assetId)}
         datasetId={id}
         datasetKind={dataset.kind}
         triggerWord={dataset.triggerWord}
@@ -930,8 +957,8 @@
 >
   <Dialog.Content class="sm:max-w-[560px]" data-testid="tag-sync-gallery-dialog">
     <Dialog.Header>
-      <Dialog.Title>{m.tag_sync_gallery_title()}</Dialog.Title>
-      <Dialog.Description>{m.tag_sync_gallery_hint()}</Dialog.Description>
+      <Dialog.Title>{syncTrack === "prose" ? m.prose_sync_title() : m.tag_sync_gallery_title()}</Dialog.Title>
+      <Dialog.Description>{syncTrack === "prose" ? m.prose_sync_hint() : m.tag_sync_gallery_hint()}</Dialog.Description>
     </Dialog.Header>
 
     {#if syncLoading}
@@ -941,14 +968,18 @@
       <p class="text-sm text-fg" data-testid="tag-sync-gallery-stats">
         {syncPendingChanges > 0
           ? m.tag_sync_gallery_stats({ overlay: stats.overlay, changed: stats.changed, newCount: stats.new, skipped: stats.skipped })
-          : m.tag_sync_gallery_none()}
+          : syncTrack === "prose" ? m.prose_sync_none() : m.tag_sync_gallery_none()}
       </p>
       {#if syncPreview.samples.length}
         <ul class="flex max-h-[260px] flex-col overflow-y-auto border-y border-line" data-testid="tag-sync-gallery-samples">
           {#each syncPreview.samples as sample (sample.asset_id)}
             <li class="flex flex-col gap-0.5 border-b border-line py-1.5 last:border-b-0">
               <span class="truncate text-xs text-fg2">{nameOf(sample.asset_id)}</span>
-              <TagDiff added={sample.added} removed={sample.removed} />
+              {#if syncTrack === "prose"}
+                <ProseDiff {sample} />
+              {:else}
+                <TagDiff added={sample.added} removed={sample.removed} />
+              {/if}
             </li>
           {/each}
         </ul>
@@ -958,14 +989,18 @@
 
     <Dialog.Footer>
       <Button variant="ghost" disabled={syncApplying} onclick={() => (syncOpen = false)}>{m.common_cancel()}</Button>
-      <Button
-        variant="destructive"
-        disabled={syncLoading || syncApplying || !syncPreview || syncPendingChanges === 0}
-        onclick={() => void confirmSyncToGallery()}
-        data-testid="tag-sync-gallery-confirm"
-      >
-        {m.tag_sync_gallery_confirm()}
-      </Button>
+      {#if syncError}
+        <Button variant="outline" onclick={() => void openSyncDialog()}>{m.common_retry()}</Button>
+      {:else}
+        <Button
+          variant="destructive"
+          disabled={syncLoading || syncApplying || !syncPreview || syncPendingChanges === 0}
+          onclick={() => void confirmSyncToGallery()}
+          data-testid="tag-sync-gallery-confirm"
+        >
+          {syncTrack === "prose" ? m.prose_sync_confirm() : m.tag_sync_gallery_confirm()}
+        </Button>
+      {/if}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

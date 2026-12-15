@@ -75,15 +75,15 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
 
   await dialog.getByTestId("tag-write-apply").click();
   await expect(dialog).toBeHidden();
-  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "已写入 6 张 caption" });
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "已写入 6 张标注" });
   await expect(toast).toBeVisible();
   expect(captions.tags(assetId(11))).toEqual(["sks", "1girl", "solo", "hat"]);
   expect(captions.tags(assetId(5))).toEqual(["sks", "1girl", "solo"]);
   // 写完重新拉 caption：按同样的阈值已经没有要改的了。
   await expect(changed(page)).toHaveAttribute("data-count", "0");
   await expect(page.getByTestId("tag-no-changes")).toBeVisible();
-  const next = page.getByRole("link", { name: "进入导出" });
-  await expect(next).toHaveAttribute("href", /#\/datasets\/ds1\/export$/);
+  const next = page.getByRole("link", { name: "进入图谱" });
+  await expect(next).toHaveAttribute("href", /#\/datasets\/ds1\/atlas$/);
 
   await toast.getByRole("button", { name: "撤销" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已撤销，恢复了 6 张" })).toBeVisible();
@@ -101,7 +101,7 @@ test("确认框说明预览不冻结，反馈以实际写入数为准", async ({
   await expect(dialog.getByTestId("tag-write-stats")).toHaveText("预览时，12 张中预计改动 9 张");
   captions.set(assetId(11), "sks, 1girl, solo, hat");
   await dialog.getByRole("button", { name: "确认写入" }).click();
-  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张 caption");
+  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张标注");
   expect(captions.requests.filter((request) => request.path === "from-tagger").map((request) => request.body)).toMatchObject([
     { dry_run: true },
     { dry_run: false },
@@ -178,7 +178,7 @@ test("展示创作者友好模型说明并支持类型感知提纯一键加入�
 
   const distill = page.getByTestId("tag-distill-summary");
   await expect(distill).toBeVisible();
-  await expect(distill).toContainText("角色特征提纯建议");
+  await expect(distill).toContainText("角色标签整理建议");
   await expect(distill).toContainText("blue eyes");
 
   await page.getByTestId("tag-distill-blacklist").click();

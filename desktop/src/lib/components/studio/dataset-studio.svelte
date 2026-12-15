@@ -81,6 +81,7 @@
     clusterOf = null,
     candidateScores = null,
     activeThreshold = 0.35,
+    onfocusAsset,
   }: {
     datasetId: string;
     datasetKind?: DatasetKind;
@@ -96,6 +97,7 @@
     clusterOf?: ReadonlyMap<string, number | string> | null;
     candidateScores?: readonly CandidateScoreRow[] | null;
     activeThreshold?: number | ((tag: string) => number);
+    onfocusAsset?: (assetId: string) => void;
   } = $props();
 
   const api = useApi();
@@ -539,6 +541,7 @@
 <CaptionStudio
   {items}
   bind:search={studioSearch}
+  {onfocusAsset}
   ready={captions.isSuccess}
   error={captions.isError ? captions.error : null}
   onretry={() => void captions.refetch()}

@@ -530,7 +530,9 @@ export function analyzeEraDrift(
     }
   }
 
-  const detected = detectInflectionIndex(drafts, inflectionThreshold);
+  const detected = options.backendEraDrift && !drafts.some((bucket) => bucket.backendInflection)
+    ? null
+    : detectInflectionIndex(drafts, inflectionThreshold);
   const buckets: EraBucket[] = drafts.map((draft, index) => ({
     key: draft.key,
     label: draft.label,

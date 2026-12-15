@@ -1,8 +1,10 @@
 import { QueryClient } from "@tanstack/svelte-query";
 import { describe, expect, it } from "vitest";
 
+import { createTrainingBrief } from "#lib/domain/training-brief.ts";
 import { createApi } from "../client.ts";
 import {
+  datasetEntityProfile,
   datasetProvenanceQuery,
   datasetSameFaceAuditQuery,
   entityProfileToArtistPrior,
@@ -11,6 +13,7 @@ import {
   invalidateKnowledgeStudioTags,
   knowledgeEntityPriorQuery,
   knowledgeStudioKeys,
+  knowledgeTarget,
   MAX_RESOLVE_TAGS_BATCH,
   normalizeResolveTags,
   provenanceToPreflight,
@@ -213,6 +216,26 @@ describe("knowledge-studio queries", () => {
     expect(res.installed).toBe(true);
   });
 
+  it("looks up an OC by trigger and keeps only the personal card when a public profile collides", () => {
+    const brief = createTrainingBrief({ unlistedOc: true });
+    expect(knowledgeTarget(brief, "character", "my_oc", "Demo")).toEqual({ kind: "character", tag: "my_oc" });
+    expect(knowledgeTarget(brief, "style", "", "Painter")).toEqual({ kind: "artist", tag: "Painter" });
+    const bound = createTrainingBrief({
+      unlistedOc: true,
+      targetEntities: [{ kind: "character", canonicalTag: "frieren", displayName: "Local" }],
+    });
+    expect(knowledgeTarget(bound, "character", "my_oc", "Demo").tag).toBe("frieren");
+    expect(datasetEntityProfile(CHAR_PROFILE, true)).toBeUndefined();
+    expect(datasetEntityProfile(CHAR_PROFILE, false)).toBe(CHAR_PROFILE);
+    const profile = datasetEntityProfile({
+      ...CHAR_PROFILE,
+      personal_card: { kind: "character", name: "Local", looks: ["red_eyes"], is_oc: true },
+    }, true);
+    expect(entityProfileToCharacterPrior(profile)).toMatchObject({
+      displayName: "Local", looks: ["red_eyes"], outfit: [], basePriorTier: "unlisted", danbooruCount: 0,
+    });
+    expect(resolvedTagsToLookup(undefined, profile).getCharacter?.("frieren")?.looks).toEqual(["red_eyes"]);
+  });
   it("fetches entity prior, provenance, and same-face audit", async () => {
     const provenance: DatasetProvenanceResponse = {
       dataset_id: "d1",

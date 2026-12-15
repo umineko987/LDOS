@@ -8,14 +8,18 @@ import {
   type CaptionEditRequest,
   type CaptionEditResponse,
   type CaptionOpsRequest,
+  type CaptionTrack,
+  type ProseOpsRequest,
+  trackQuery,
 } from "./captions.ts";
 import { libraryKeys } from "./library.ts";
 
 export const galleryStudioKeys = {
   source: (sourceId: string) => [...libraryKeys.source(sourceId), "studio"] as const,
   lists: (sourceId: string) => [...galleryStudioKeys.source(sourceId), "captions"] as const,
-  list: (sourceId: string, directoryId: string | null) => [...galleryStudioKeys.lists(sourceId), directoryId] as const,
-  batches: (sourceId: string) => [...galleryStudioKeys.source(sourceId), "batches"] as const,
+  track: (sourceId: string, track: CaptionTrack) => [...galleryStudioKeys.lists(sourceId), track] as const,
+  list: (sourceId: string, directoryId: string | null, track: CaptionTrack = "tags") => [...galleryStudioKeys.track(sourceId, track), directoryId] as const,
+  batches: (sourceId: string, track?: CaptionTrack) => [...galleryStudioKeys.source(sourceId), "batches", ...(track ? [track] : [])] as const,
   kept: (sourceId: string) => [...galleryStudioKeys.source(sourceId), "kept"] as const,
 };
 
@@ -23,8 +27,8 @@ const sourcePath = (source_id: string) => ({ path: { source_id } });
 
 type GalleryCaptionList = components["schemas"]["GalleryCaptionListResponse"];
 
-export function galleryCaptionsQuery(api: Api, sourceId: string, directoryId: string | null) {
-  const queryKey = galleryStudioKeys.list(sourceId, directoryId);
+export function galleryCaptionsQuery(api: Api, sourceId: string, directoryId: string | null, track: CaptionTrack = "tags") {
+  const queryKey = galleryStudioKeys.list(sourceId, directoryId, track);
   return queryOptions({
     queryKey,
     queryFn: async ({ signal, client }): Promise<GalleryCaptionList> => {
@@ -33,7 +37,7 @@ export function galleryCaptionsQuery(api: Api, sourceId: string, directoryId: st
         return await data(api.client.GET("/api/v1/gallery/sources/{source_id}/captions", {
           params: {
             ...sourcePath(sourceId),
-            query: { directory_id: directoryId ?? undefined },
+            query: { ...trackQuery(track), directory_id: directoryId ?? undefined },
             header: previous?.etag ? { "if-none-match": previous.etag } : undefined,
           },
           signal,
@@ -56,11 +60,11 @@ export function galleryStudioDirectoryQuery(api: Api, directoryId: string) {
   });
 }
 
-export function galleryCaptionBatchesQuery(api: Api, sourceId: string) {
+export function galleryCaptionBatchesQuery(api: Api, sourceId: string, track: CaptionTrack = "tags") {
   return queryOptions({
-    queryKey: galleryStudioKeys.batches(sourceId),
+    queryKey: galleryStudioKeys.batches(sourceId, track),
     queryFn: async ({ signal }) => (await data(api.client.GET("/api/v1/gallery/sources/{source_id}/caption-batches", {
-      params: { ...sourcePath(sourceId), query: { limit: CAPTION_BATCH_LIMIT } },
+      params: { ...sourcePath(sourceId), query: { ...trackQuery(track), limit: CAPTION_BATCH_LIMIT } },
       signal,
     }))).items,
   });
@@ -75,9 +79,9 @@ export function galleryKeptQuery(api: Api, sourceId: string) {
   });
 }
 
-export function editGalleryCaption(api: Api, sourceId: string, assetId: string, body: CaptionEditRequest) {
+export function editGalleryCaption(api: Api, sourceId: string, assetId: string, body: CaptionEditRequest, track: CaptionTrack = "tags") {
   return data(api.client.PUT("/api/v1/gallery/sources/{source_id}/captions/{asset_id}", {
-    params: { path: { source_id: sourceId, asset_id: assetId } }, body,
+    params: { path: { source_id: sourceId, asset_id: assetId }, query: trackQuery(track) }, body,
   }));
 }
 
@@ -85,6 +89,9 @@ export function galleryCaptionOps(api: Api, sourceId: string, body: CaptionOpsRe
   return data(api.client.POST("/api/v1/gallery/sources/{source_id}/captions/ops", { params: sourcePath(sourceId), body }));
 }
 
+export function galleryProseOps(api: Api, sourceId: string, body: ProseOpsRequest) {
+  return data(api.client.POST("/api/v1/gallery/sources/{source_id}/captions/prose-ops", { params: sourcePath(sourceId), body }));
+}
 export async function saveGalleryKept(api: Api, client: QueryClient, sourceId: string, assetIds: readonly string[], kept: boolean) {
   const queryKey = galleryStudioKeys.kept(sourceId);
   const result = await data(api.client.PUT("/api/v1/gallery/sources/{source_id}/kept", {
@@ -105,8 +112,8 @@ export async function saveGalleryKept(api: Api, client: QueryClient, sourceId: s
 }
 
 
-export async function cacheGalleryCaptionEdit(client: QueryClient, sourceId: string, { caption }: CaptionEditResponse) {
-  const queryKey = galleryStudioKeys.lists(sourceId);
+export async function cacheGalleryCaptionEdit(client: QueryClient, sourceId: string, { caption }: CaptionEditResponse, track: CaptionTrack = "tags") {
+  const queryKey = galleryStudioKeys.track(sourceId, track);
   await client.cancelQueries({ queryKey });
   client.setQueriesData<GalleryCaptionList>({ queryKey }, (current) => {
     if (!current?.items.some((item) => item.asset_id === caption.asset_id)) return current;

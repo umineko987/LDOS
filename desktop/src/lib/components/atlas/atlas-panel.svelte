@@ -15,26 +15,25 @@
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import type { AtlasLens, AtlasModel } from "#lib/domain/atlas-model.ts";
   import type { KeepPlan } from "#lib/domain/atlas-ops.ts";
-  import type {
-    BackfillQuerySuggestion,
-    DatasetCoverageReport,
-    FormClusterStatus,
-    SubjectBucketKey,
+  import {
+    hasAuthorCoverage,
+    type BackfillQuerySuggestion,
+    type DatasetCoverageReport,
+    type FormClusterStatus,
+    type SubjectBucketKey,
   } from "#lib/domain/coverage.ts";
-  import type { TrainingBrief } from "#lib/domain/training-brief.ts";
   import { CLUSTER_PALETTE, clusterColorIndex, rgbCss } from "#lib/gfx/atlas/scene.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 地图右侧面板：
   // 1) 总览与簇：摘要、选择与跨透镜最远点采样、过占比提示、离群图、簇列表；
-  // 2) 覆盖与审计：角色形态矩阵（多形态支持内联子触发词）+ 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
+  // 2) 覆盖与审计：角色形态矩阵+ 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
 
   interface Props {
     model: AtlasModel;
     liveTotal: number;
     method: string | null;
     datasetKind?: DatasetKind;
-    brief?: TrainingBrief | null;
     lens?: AtlasLens;
     carriedSelection?: boolean;
     selection: { readonly live: readonly number[]; readonly removed: readonly number[] };
@@ -62,7 +61,6 @@
     onshowremoved: (show: boolean) => void;
     onrunsameface?: (force: boolean) => void;
     onbackfill?: (query: string, site: "danbooru" | "pixiv") => void;
-    onsaveformtrigger?: (formKey: string, trigger: string) => Promise<void>;
   }
 
   let {
@@ -70,7 +68,6 @@
     liveTotal,
     method,
     datasetKind = "character",
-    brief = null,
     lens = "content",
     carriedSelection = false,
     selection,
@@ -98,45 +95,15 @@
     onshowremoved,
     onrunsameface,
     onbackfill,
-    onsaveformtrigger,
   }: Props = $props();
 
   const MAX_OUTLIERS = 24;
   type PanelTab = "overview" | "audit";
   let tab = $state<PanelTab>("overview");
   let ccipReady = $state(false);
-  let formTriggerDrafts = $state<Readonly<Record<string, string>>>({});
-  let savingFormKey = $state<string | null>(null);
-
-  const isMultiFormCharacter = $derived(datasetKind === "character" && brief?.characterMode === "multi_form");
-
-  function formTriggerValue(formKey: string, current: string | null): string {
-    return Object.hasOwn(formTriggerDrafts, formKey) ? formTriggerDrafts[formKey]! : (current ?? "");
-  }
-
-  function setFormTriggerDraft(formKey: string, value: string) {
-    formTriggerDrafts = { ...formTriggerDrafts, [formKey]: value };
-  }
-
-  async function submitFormTrigger(formKey: string, current: string | null) {
-    if (!onsaveformtrigger || savingFormKey !== null) return;
-    const next = formTriggerValue(formKey, current).trim();
-    if (next === (current ?? "").trim()) return;
-    savingFormKey = formKey;
-    try {
-      await onsaveformtrigger(formKey, next);
-      const rest = { ...formTriggerDrafts };
-      delete rest[formKey];
-      formTriggerDrafts = rest;
-    } finally {
-      savingFormKey = null;
-    }
-  }
 
   function localizedBackfillReason(item: BackfillQuerySuggestion): string {
     switch (item.reasonCode) {
-      case "low_full_body_and_simple_bg":
-        return m.atlas_gap_low_full_body_and_simple_bg();
       case "low_full_body":
         return m.atlas_gap_low_full_body();
       case "low_close_up":
@@ -222,7 +189,7 @@
     const bgScore = Math.min(1, Math.max(0.15, complexBg > 0 ? 0.35 + complexBg * 0.85 : 1 - simpleBg * 0.8));
 
     const authorScore =
-      r.authorDiversity.knownAuthorCount === 0
+      !hasAuthorCoverage(r.authorDiversity.knownAuthorCount, r.totalAssets)
         ? 0.35
         : Math.min(1, Math.max(0.15, 1 - Math.max(0, r.authorDiversity.dominantShare - 0.25)));
 
@@ -510,7 +477,7 @@
                           })}
                         </span>
                         <span class="font-mono text-[10px] text-fg3 tabular-nums">
-                          d̄ = {cluster.mean_internal_distance.toFixed(3)}
+                          {m.atlas_same_face_distance({ distance: cluster.mean_internal_distance.toFixed(3) })}
                         </span>
                       </div>
                     </div>
@@ -597,9 +564,6 @@
               {:else}
                 <div class="flex flex-col gap-1.5">
                   {#each coverage.forms.clusters as form (form.clusterId)}
-                    {@const formKey = String(form.clusterId)}
-                    {@const draftTrigger = formTriggerValue(formKey, form.formTrigger)}
-                    {@const dirtyTrigger = draftTrigger.trim() !== (form.formTrigger ?? "").trim()}
                     <div
                       class="flex flex-col gap-1.5 rounded-md border border-line bg-bg2/45 p-2 transition-colors hover:border-line2"
                       data-testid="atlas-form-cluster"
@@ -625,41 +589,6 @@
                           <span class="font-mono">{form.count} ({percent(form.share)}%)</span>
                         </div>
                       </button>
-
-                      {#if isMultiFormCharacter && onsaveformtrigger}
-                        <form
-                          class="flex items-center gap-1.5 border-t border-line/70 pt-1.5"
-                          onsubmit={(event) => {
-                            event.preventDefault();
-                            void submitFormTrigger(formKey, form.formTrigger);
-                          }}
-                        >
-                          <Input
-                            value={draftTrigger}
-                            oninput={(event) =>
-                              setFormTriggerDraft(formKey, (event.currentTarget as HTMLInputElement).value)}
-                            class="h-6 min-w-0 flex-1 font-mono text-2xs"
-                            placeholder={m.atlas_form_trigger_placeholder()}
-                            aria-label={m.atlas_form_trigger_label({ form: form.label })}
-                            disabled={savingFormKey === formKey}
-                            data-testid="atlas-form-trigger-input"
-                          />
-                          <Button
-                            type="submit"
-                            size="xs"
-                            variant="outline"
-                            class="h-6 px-2 text-2xs"
-                            disabled={!dirtyTrigger || savingFormKey !== null}
-                            data-testid="atlas-form-trigger-save"
-                          >
-                            {m.atlas_form_trigger_save()}
-                          </Button>
-                        </form>
-                      {:else if form.formTrigger}
-                        <span class="self-start rounded-sm border border-gold/40 bg-gold-12/30 px-1.5 py-0 font-mono text-[10px] leading-4 text-tag-character">
-                          {form.formTrigger}
-                        </span>
-                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -721,7 +650,7 @@
               <div class="flex flex-col gap-0.5">
                 <span class="font-medium text-fg2">{m.atlas_radar_authors()}</span>
                 <span class="font-mono text-fg3 tabular-nums">
-                  {#if coverage.radar.authorDiversity.knownAuthorCount > 0}
+                  {#if hasAuthorCoverage(coverage.radar.authorDiversity.knownAuthorCount, coverage.radar.totalAssets)}
                     {m.atlas_radar_authors_summary({
                       unique: coverage.radar.authorDiversity.uniqueAuthors,
                       share: percent(coverage.radar.authorDiversity.dominantShare),

@@ -80,7 +80,7 @@
     class="w-full"
   >
     <div class="flex items-center gap-3">
-      <span class="text-xs text-fg2">{m.atlas_gate_ready()}</span>
+      <span class="text-xs text-fg2">{lens === "style" ? m.atlas_gate_style_ready() : m.atlas_gate_ready()}</span>
       <Button variant="outline" size="sm" onclick={() => onrun(true)} disabled={busy} data-testid="atlas-gate-retry">{m.atlas_retry()}</Button>
     </div>
   </ModelGate>
@@ -179,7 +179,7 @@
         <Button variant="primary" size="sm" onclick={() => onrun(true)} disabled={busy} data-testid="atlas-run">{m.atlas_retry()}</Button>
       {:else}
         <span class="text-sm text-fg">{m.atlas_none_title()}</span>
-        <span class="text-xs leading-5 text-fg2">{m.atlas_none_body()}</span>
+        <span class="text-xs leading-5 text-fg2">{lens === "style" ? m.atlas_none_style_body() : m.atlas_none_body()}</span>
         <Button variant="primary" size="sm" onclick={() => onrun(state !== "none")} disabled={busy} data-testid="atlas-run">
           {m.atlas_run()}
         </Button>

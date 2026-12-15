@@ -226,17 +226,10 @@ export function buildColorOverlay(
   }
 
   // mode === "style_distance"
-  let minDist = Number.POSITIVE_INFINITY;
-  let maxDist = Number.NEGATIVE_INFINITY;
-  let validCount = 0;
-  for (let i = 0; i < model.count; i += 1) {
-    const d = model.styleDistance[i]!;
-    if (Number.isFinite(d)) {
-      validCount += 1;
-      if (d < minDist) minDist = d;
-      if (d > maxDist) maxDist = d;
-    }
-  }
+  const distances = model.styleDistance.filter(Number.isFinite).sort();
+  const validCount = distances.length;
+  const minDist = distances[Math.floor((validCount - 1) * 0.1)] ?? 0;
+  const maxDist = distances[Math.ceil((validCount - 1) * 0.9)] ?? 0;
   const bins = STYLE_DISTANCE_PALETTE.length - 1;
   const span = maxDist - minDist;
   for (let i = 0; i < model.count; i += 1) {

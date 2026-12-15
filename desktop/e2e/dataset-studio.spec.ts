@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import { errorEnvelope } from "./fixtures/api";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { FakeExports } from "./fixtures/exports";
@@ -116,6 +117,123 @@ test("打标写入后直达标签工作室，自动继承 6 色词表、安全�
   expect(forbiddenCalls).toEqual([]);
 });
 
+test("自然语言逐图对照，冲突时保留原稿，按新版本保存并筛选空缺", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "prose", members: 2, config: { brief: { annotationTarget: "prose" }, tag_blacklist: ["blue_eyes"] } });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  captions.set(assetId(0), "sks, 1girl");
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  let item = { asset_id: assetId(0), name: "a.png", state: "normal", tags: [], text: "Original", version: "v1", overlay: false };
+  const missing = { ...item, asset_id: assetId(1), name: "b.png", state: "missing", text: "" };
+  const writes: unknown[] = [];
+  const sync: boolean[] = [];
+  await page.route((url) => url.pathname.startsWith(`/api/v1/datasets/${id}/caption`) && url.searchParams.get("track") === "prose", (route) => {
+    const request = route.request();
+    if (request.url().includes("sync-to-gallery")) {
+      const dry = request.postDataJSON().dry_run;
+      sync.push(dry);
+      if (!dry) expect(request.postDataJSON().preview_token).toBe("preview-1");
+      return route.fulfill({ json: {
+        preview_token: "preview-1",
+        stats: { overlay: 1, new: 0, changed: 1, skipped: 0, conflicts: 0, failed: 0, written: dry ? 0 : 1 },
+        samples: [{ asset_id: item.asset_id, before: ["Elsewhere"], after: [item.text] }],
+      } });
+    }
+    if (request.method() === "PUT") {
+      writes.push(request.postDataJSON());
+      if (writes.length === 1) {
+        item = { ...item, text: "Elsewhere", version: "v2" };
+        return route.fulfill({ status: 409, json: errorEnvelope("caption_version_conflict", "conflict") });
+      }
+      item = { ...item, version: "v3", text: request.postDataJSON().text, overlay: true };
+      return route.fulfill({ json: { caption: item, batch_id: "p" } });
+    }
+    if (request.url().includes("caption-batches")) return route.fulfill({ json: { items: [] } });
+    return route.fulfill({ json: { dataset_id: id, etag: item.version, trigger_word: "", items: [item, missing] } });
+  });
+  await page.goto(`/#/datasets/${id}/tag`);
+  const editor = page.getByTestId("prose-editor");
+  const save = page.getByTestId("prose-save");
+  await expect(editor).toHaveValue("Original");
+  await expect(page.getByTestId("prose-tags")).toHaveText("sks, 1girl");
+  const text = "  Blue eyes, brown hair.\nSecond_line!  ";
+  await editor.fill(text);
+  await expect(page.getByTestId("prose-warning")).toContainText("Blue eyes");
+  await save.click();
+  await expect(page.getByTestId("prose-latest")).toHaveText("Elsewhere");
+  await expect(editor).toHaveValue(text);
+  await expect(save).toBeDisabled();
+  await page.getByRole("button", { name: "保留草稿，核对后再保存" }).click();
+  await save.click();
+  await expect(page.getByTestId("tag-sync-gallery")).toContainText(".caption");
+  expect(writes).toEqual([{ text, expected_version: "v1" }, { text, expected_version: "v2" }]);
+  await page.getByTestId("tag-sync-gallery").click();
+  await expect(page.getByTestId("tag-sync-gallery-samples")).toContainText(text);
+  await expect(page.getByTestId("tag-sync-gallery-confirm")).toContainText(".caption");
+  await page.getByTestId("tag-sync-gallery-confirm").click();
+  await expect(page.getByTestId("tag-sync-gallery-dialog")).toBeHidden();
+  expect(sync).toEqual([true, false]);
+  await page.getByTestId("prose-missing").click();
+  await expect(editor).toHaveValue("");
+  await page.getByTestId("prose-missing").click();
+  await expect(editor).toHaveValue(text);
+  expect(captions.requests).toEqual([]);
+});
+test("导入 LabelFlow 时展示跳过的记录，确认沿用预览令牌且可以撤销", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "import", members: 1 });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  captions.set(assetId(0), "sks, 1girl");
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  const imported = "A red rose, in water.\nBehind it, a tree.";
+  let text = "";
+  const requests: unknown[] = [];
+  const base = `/api/v1/datasets/${id}`;
+  await page.route((url) => url.pathname.startsWith(base) && url.searchParams.get("track") === "prose", (route) => {
+    if (route.request().url().includes("caption-batches")) return route.fulfill({ json: { items: [] } });
+    const item = { asset_id: assetId(0), name: "a.png", state: text ? "normal" : "missing", text, tags: [], version: text ? "p2" : "p1" };
+    return route.fulfill({ json: { dataset_id: id, etag: item.version, trigger_word: "", items: [item] } });
+  });
+  await page.route(`**${base}/captions/import-prose`, (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (!body.dry_run) text = imported;
+    return route.fulfill({ json: {
+      batch_id: body.dry_run ? null : "import-1", dry_run: body.dry_run, preview_token: "preview-1",
+      stats: { new: 1, changed: 0, total: 1, written: body.dry_run ? 0 : 1, conflicts: 0, failed: 0, skipped: 0 },
+      ambiguous_count: 2, unmatched_count: 3, layout_skipped: 4, tags_skipped: 5,
+      samples: [{ asset_id: assetId(0), before: [""], after: [imported] }],
+    } });
+  });
+  await page.route("**/api/v1/caption-batches/import-1/undo", (route) => {
+    text = "";
+    return route.fulfill({ json: { undone: true, stats: { restored: 1, conflicts: 0, failed: 0 } } });
+  });
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").locator('[data-value="prose"]').click();
+  await page.getByTestId("prose-import").click();
+  const dialog = page.getByTestId("prose-dialog");
+  await dialog.locator('[data-value="jsonl"]').click();
+  await page.getByTestId("prose-path").fill("/data/out.jsonl");
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-stats")).toContainText("未匹配 3 条 · 重名歧义 2 条 · 跳过布局记录 4 条 · 跳过标签记录 5 条");
+  await expect(page.getByTestId("prose-samples")).toContainText(imported);
+  await expect(page.getByTestId("prose-path")).toBeDisabled();
+  expect(text).toBe("");
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-editor")).toHaveValue(imported);
+  const body = { path: "/data/out.jsonl", format: "jsonl", include_layout: false };
+  expect(requests).toEqual([{ ...body, dry_run: true }, { ...body, dry_run: false, preview_token: "preview-1" }]);
+  await toast(page, "已更新 1 条描述").getByRole("button", { name: "撤销" }).click();
+  await expect(page.getByTestId("prose-editor")).toHaveValue("");
+  expect(captions.requests).toEqual([]);
+});
 test("尚未运行打标时直接切到标签工作室：优雅降级且不崩溃", async ({ page }) => {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "no-tagger", members: 3, trigger_word: "sks" });
@@ -187,7 +305,10 @@ test("数据集标签工作室黑名单持久化到 config 并与导出页同步
   await expect.poll(() => patchBodies.at(-1)).toEqual({ config: { tag_blacklist: ["watermark"] } });
 
   // 跳到导出页：黑名单自动同步自 dataset.config.tag_blacklist。
-  await page.getByTestId("tag-studio-export").click();
+  await page.getByTestId("tag-studio-atlas").click();
+  await expect(page.getByTestId("atlas-page")).toBeVisible();
+  await page.getByTestId("atlas-next-stage").click();
+  await page.getByTestId("export-caption-options").click();
   await expect(page.getByTestId("export-blacklist")).toHaveValue("watermark");
   await expect(page.getByTestId("export-blacklist-hint")).toBeVisible();
   await page.getByTestId("export-target").fill("/home/me/train");
@@ -204,7 +325,7 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   const captions = new FakeCaptions(datasets);
   for (let index = 0; index < 4; index += 1) {
     tagger.score(assetId(index), { "1girl": 0.95, blue_eyes: 0.94, smile: index < 2 ? 0.8 : 0.1 });
-    captions.set(assetId(index), index < 2 ? "sks, 1girl, blue eyes, smile, watermark" : "sks, 1girl, blue eyes, watermark");
+    captions.set(assetId(index), index < 2 ? "sks, 1girl, blue eyes, custom emblem, smile, watermark" : "sks, 1girl, blue eyes, custom emblem, watermark");
   }
   await tagger.install(page, datasets);
   await captions.install(page, tagger);
@@ -220,6 +341,8 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   // 1girl 属于主体人数构图保护项，不自动建议剔除；固有特征 blue eyes 与干扰项 watermark 会被建议清理。
   await expect(pane.locator('[data-distill-tag="1girl"]')).toHaveAttribute("data-bias-guard", "true");
   await expect(pane.locator('[data-distill-tag="blue eyes"]')).toHaveAttribute("data-recommended", "true");
+  await expect(pane.locator('[data-distill-tag="1girl"]').getByTestId("studio-bias-backfill-link"))
+    .toHaveAttribute("href", /collect\/online\?q=sks\+full_body&kind=character&site=danbooru$/);
   await expect(pane.locator('[data-distill-tag="watermark"]')).toHaveAttribute("data-recommended", "true");
 
   // 取消勾选 blue eyes，只保留 watermark 批量从标注移除。
@@ -232,6 +355,7 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   await opDialog.getByTestId("studio-op-apply").click();
   await expect(opDialog).toBeHidden();
   expect(captions.tags(assetId(0))).not.toContain("watermark");
+  expect(captions.tags(assetId(0))).toContain("custom emblem");
 
   // 仅选建议后，一键将剩余建议标签加入黑名单。
   await page.getByTestId("studio-distill-reset").click();

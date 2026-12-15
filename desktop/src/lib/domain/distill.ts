@@ -5,7 +5,6 @@ import {
   normalizeTag,
   tagCategory,
   type CategoryLookup,
-  type FrequencyTable,
   type TagCategory,
 } from "./captions.ts";
 import {
@@ -23,12 +22,6 @@ export type CaptionStyle = "booru_tags" | "natural_language" | "mixed" | "empty"
 
 export type CooccurrenceBand = "core" | "variable" | "mid" | "tail";
 
-export type PruneReason =
-  | "inherent_character_trait"
-  | "style_artist_tag"
-  | "core_concept_trait"
-  | "noisy_meta"
-  | "watermark_credit";
 
 export type SemanticQuadrant = "absorb" | "bias_guard" | "variable_repair" | "hygiene";
 
@@ -82,38 +75,6 @@ export interface DistillInputTag {
   readonly category?: TagCategory;
 }
 
-export interface DistillTag {
-  readonly tag: string;
-  readonly count: number;
-  readonly ratio: number;
-  readonly category: TagCategory;
-  readonly band: CooccurrenceBand;
-  readonly recommended: boolean;
-  readonly reason: PruneReason | null;
-  readonly protectedTrigger: boolean;
-  readonly blacklisted: boolean;
-  readonly slot?: LoraSlot | null;
-  readonly biasGuard?: BiasGuardReason | null;
-  readonly imageActionHint?: ImageActionHint | null;
-}
-
-export interface DistillSummary {
-  readonly kind: DatasetKind;
-  readonly total: number;
-  readonly captionStyle: CaptionStyle;
-  readonly naturalLanguageMode: boolean;
-  readonly bands: Readonly<Record<CooccurrenceBand, readonly DistillTag[]>>;
-  readonly recommended: readonly DistillTag[];
-  readonly pendingRecommended: readonly DistillTag[];
-  readonly counts: {
-    readonly core: number;
-    readonly variable: number;
-    readonly mid: number;
-    readonly tail: number;
-    readonly recommended: number;
-    readonly pendingRecommended: number;
-  };
-}
 
 export interface DistillOptions {
   readonly kind: DatasetKind;
@@ -378,247 +339,8 @@ function resolveBiasGuard(
   return null;
 }
 
-function pruneDecision(
-  kind: DatasetKind,
-  tag: string,
-  category: TagCategory,
-  band: CooccurrenceBand,
-  protectedTrigger: boolean,
-  slot: LoraSlot | null,
-  imageActionHint: ImageActionHint | null,
-  brief: TrainingBrief | null | undefined,
-  priorLooks: ReadonlySet<string>,
-  priorOutfit: ReadonlySet<string>,
-  conceptCoreKeys: ReadonlySet<string>,
-): { recommended: boolean; reason: PruneReason | null } {
-  if (protectedTrigger) return { recommended: false, reason: null };
-  // 反模式标签（chibi/4koma/comic/sketch/monochrome 等）只能排除整图，绝不可作为删标签建议。
-  if (imageActionHint === "exclude_image") return { recommended: false, reason: null };
-  if (isWatermarkOrCreditTag(tag)) return { recommended: true, reason: "watermark_credit" };
-  if (isNoisyPlatformTag(tag) || category === "meta" || slot === "quality_noise_meta") {
-    return { recommended: true, reason: "noisy_meta" };
-  }
-
-  const key = normalizeTag(tag);
-  const isExplicitConcept = kind === "concept" && conceptCoreKeys.has(key);
-
-  // 强 Booru 构图/背景/姿态槽位永远受保护，除非用户显式将其声明为 concept 核心标签。
-  if (!isExplicitConcept && slot && BIAS_PROTECTED_SLOTS.has(slot)) return { recommended: false, reason: null };
-
-  switch (kind) {
-    case "character": {
-      if (category === "character") {
-        return { recommended: band === "core", reason: band === "core" ? "inherent_character_trait" : null };
-      }
-      if (category !== "general") return { recommended: false, reason: null };
-      if (slot === "style_medium") return { recommended: false, reason: null };
-      if (brief?.characterMode === "lock_signature_outfit") {
-        if (band === "core" && (slot === "identity_mutable" || slot === "ambiguous_accessory" || priorOutfit.has(key))) {
-          return { recommended: true, reason: "inherent_character_trait" };
-        }
-      }
-      if (slot === "identity_mutable") return { recommended: false, reason: null };
-      if (slot === "ambiguous_accessory" && !priorLooks.has(key)) return { recommended: false, reason: null };
-      if (band === "core") return { recommended: true, reason: "inherent_character_trait" };
-      return { recommended: false, reason: null };
-    }
-    case "style":
-      if (category === "artist") {
-        return { recommended: true, reason: "style_artist_tag" };
-      }
-      return { recommended: false, reason: null };
-    case "concept": {
-      if (isExplicitConcept) {
-        return { recommended: true, reason: "core_concept_trait" };
-      }
-      if (brief) {
-        if (category !== "general" || slot === "style_medium" || slot === "identity_permanent") {
-          return { recommended: false, reason: null };
-        }
-        if (conceptCoreKeys.size > 0) {
-          if (
-            brief.conceptMode === "outfit_item" &&
-            band === "core" &&
-            (slot === "identity_mutable" || slot === "ambiguous_accessory")
-          ) {
-            return { recommended: true, reason: "core_concept_trait" };
-          }
-          return { recommended: false, reason: null };
-        }
-        if (band === "core") {
-          if (brief.conceptMode === "outfit_item") {
-            return slot === "identity_mutable" || slot === "ambiguous_accessory" || slot === null
-              ? { recommended: true, reason: "core_concept_trait" }
-              : { recommended: false, reason: null };
-          }
-          return { recommended: true, reason: "core_concept_trait" };
-        }
-        return { recommended: false, reason: null };
-      }
-      if (band === "core" && category === "general" && slot !== "style_medium") {
-        return { recommended: true, reason: "core_concept_trait" };
-      }
-      return { recommended: false, reason: null };
-    }
-  }
-}
-
 const byCountThenTag = (a: { readonly count: number; readonly tag: string }, b: { readonly count: number; readonly tag: string }) =>
   b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
-
-/**
- * 按共现率分层并依据 dataset.kind 生成触发词特征提纯建议；触发词与强 Booru 构图/背景/姿态标签始终受保护。
- */
-export function distillTags({
-  kind,
-  total,
-  entries,
-  captions,
-  triggerWord = "",
-  blacklist = [],
-  categoryOf,
-  brief = null,
-  knowledge = null,
-  characterPrior = null,
-}: DistillOptions): DistillSummary {
-  const safeTotal = Math.max(0, total);
-  const captionStyle = resolveDistillCaptionStyle(captions, entries);
-  const naturalLanguageMode = captionStyle === "natural_language";
-  const trigger = triggerWord.trim();
-  const normalizedTrigger = trigger ? normalizeTag(trigger) : "";
-  const banned = new Set(blacklist.map((item) => item.trim()).filter(Boolean));
-  const bannedNormalized = new Set(blacklist.map((item) => normalizeTag(item)).filter(Boolean));
-  const priorLooks = normalizedSet(characterPrior?.looks);
-  const priorOutfit = normalizedSet(characterPrior?.outfit);
-  const conceptCoreKeys = new Set<string>([
-    ...normalizedSet(brief?.conceptCoreTags),
-    ...(brief?.targetEntities ?? [])
-      .filter((entity) => entity.kind === "concept")
-      .map((entity) => normalizeTag(entity.canonicalTag))
-      .filter(Boolean),
-  ]);
-
-  const bands: Record<CooccurrenceBand, DistillTag[]> = {
-    core: [],
-    variable: [],
-    mid: [],
-    tail: [],
-  };
-  const recommended: DistillTag[] = [];
-
-  for (const entry of entries) {
-    const tag = entry.tag.trim();
-    if (!tag) continue;
-    const key = normalizeTag(tag);
-    const category = entry.category ?? (categoryOf ? tagCategory(tag, categoryOf) : FALLBACK_CATEGORY);
-    const band = cooccurrenceBand(entry.count, safeTotal);
-    const ratio = safeTotal > 0 ? Math.min(1, Math.max(0, entry.count / safeTotal)) : 0;
-    const protectedTrigger = Boolean(
-      trigger && (tag === trigger || (normalizedTrigger && key === normalizedTrigger)),
-    );
-    const blacklisted = banned.has(tag) || bannedNormalized.has(key);
-    const known = resolveTagKnowledge(tag, knowledge);
-    const slot = classifyTagSlot(tag, category, knowledge);
-    const imageActionHint = known?.imageActionHint ?? null;
-    const isExplicitConcept = kind === "concept" && conceptCoreKeys.has(key);
-    const guard =
-      naturalLanguageMode || protectedTrigger || imageActionHint === "exclude_image" || isExplicitConcept
-        ? null
-        : resolveBiasGuard(kind, slot, category, ratio, tag);
-    const decision = naturalLanguageMode
-      ? { recommended: false, reason: null }
-      : pruneDecision(
-          kind,
-          tag,
-          category,
-          band,
-          protectedTrigger,
-          slot,
-          imageActionHint,
-          brief,
-          priorLooks,
-          priorOutfit,
-          conceptCoreKeys,
-        );
-
-    const row: DistillTag = {
-      tag,
-      count: entry.count,
-      ratio,
-      category,
-      band,
-      recommended: decision.recommended,
-      reason: decision.reason,
-      protectedTrigger,
-      blacklisted,
-      slot,
-      biasGuard: guard?.guardReason ?? null,
-      imageActionHint,
-    };
-
-    bands[band].push(row);
-    if (row.recommended) recommended.push(row);
-  }
-
-  bands.core.sort(byCountThenTag);
-  bands.variable.sort(byCountThenTag);
-  bands.mid.sort(byCountThenTag);
-  bands.tail.sort(byCountThenTag);
-  recommended.sort(byCountThenTag);
-  const pendingRecommended = recommended.filter((item) => !item.blacklisted);
-
-  return {
-    kind,
-    total: safeTotal,
-    captionStyle,
-    naturalLanguageMode,
-    bands,
-    recommended,
-    pendingRecommended,
-    counts: {
-      core: bands.core.length,
-      variable: bands.variable.length,
-      mid: bands.mid.length,
-      tail: bands.tail.length,
-      recommended: recommended.length,
-      pendingRecommended: pendingRecommended.length,
-    },
-  };
-}
-
-export function distillFromFrequencyTable(
-  table: FrequencyTable,
-  options: {
-    readonly kind: DatasetKind;
-    readonly captions?: readonly string[] | null;
-    readonly triggerWord?: string;
-    readonly blacklist?: readonly string[];
-    readonly brief?: TrainingBrief | null;
-    readonly knowledge?: KnowledgeLookup | null;
-    readonly characterPrior?: CharacterPriorProfile | null;
-  },
-): DistillSummary {
-  const entries: DistillInputTag[] = [];
-  if (table.trigger) {
-    entries.push({ tag: table.trigger.tag, count: table.trigger.count, category: "character" });
-  }
-  for (const group of table.groups) {
-    for (const row of group.rows) {
-      entries.push({ tag: row.tag, count: row.count, category: group.category });
-    }
-  }
-  return distillTags({
-    kind: options.kind,
-    total: table.total,
-    entries,
-    captions: options.captions,
-    triggerWord: options.triggerWord,
-    blacklist: options.blacklist,
-    brief: options.brief,
-    knowledge: options.knowledge,
-    characterPrior: options.characterPrior,
-  });
-}
 
 // ---- 四象限语义解耦与子阈值簇内一致性修复 ----
 
@@ -1463,8 +1185,6 @@ export function distillSemanticTags({
         item.ratio >= (priorOutfit.has(item.key) ? 0.65 : CHARACTER_LOCKED_OUTFIT_THRESHOLD)
       ) {
         absorbReason = "locked_signature_outfit";
-      } else if (item.slot === null && item.category === "general" && item.band === "core") {
-        absorbReason = "identity_permanent_core";
       }
     } else if (kind === "style") {
       if (item.category === "artist" || targetArtistKeys.has(item.key)) {
@@ -1479,39 +1199,19 @@ export function distillSemanticTags({
     } else if (kind === "concept") {
       if (isExplicitConceptCore) {
         absorbReason = "core_concept_trait";
-      } else if (brief) {
-        if (
-          item.category === "general" &&
-          item.slot !== "style_medium" &&
-          item.slot !== "identity_permanent" &&
-          !(item.slot && BIAS_PROTECTED_SLOTS.has(item.slot))
-        ) {
-          if (conceptCoreKeys.size > 0) {
-            if (
-              brief.conceptMode === "outfit_item" &&
-              item.band === "core" &&
-              (item.slot === "identity_mutable" || item.slot === "ambiguous_accessory")
-            ) {
-              absorbReason = "core_concept_trait";
-            }
-          } else if (item.band === "core") {
-            if (
-              brief.conceptMode !== "outfit_item" ||
-              item.slot === "identity_mutable" ||
-              item.slot === "ambiguous_accessory" ||
-              item.slot === null
-            ) {
-              absorbReason = "core_concept_trait";
-            }
-          }
-        }
       } else if (
         item.band === "core" &&
         item.category === "general" &&
+        item.slot !== null &&
         item.slot !== "style_medium" &&
-        !(item.slot && BIAS_PROTECTED_SLOTS.has(item.slot))
+        !BIAS_PROTECTED_SLOTS.has(item.slot)
       ) {
-        absorbReason = "core_concept_trait";
+        // 频率不能证明未知标签属于概念。显式核心词优先，服装模式只补充服饰。
+        const outfit = item.slot === "identity_mutable" || item.slot === "ambiguous_accessory";
+        if (!brief || (item.slot !== "identity_permanent" &&
+            (brief.conceptMode === "outfit_item" ? outfit : conceptCoreKeys.size === 0))) {
+          absorbReason = "core_concept_trait";
+        }
       }
     }
 

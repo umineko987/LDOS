@@ -150,6 +150,7 @@
       copyright: item.copyright,
       danbooru_count: item.danbooru_count,
       solo_count: item.solo_count,
+      e621_count: item.e621_count,
       is_banned: item.is_banned,
     };
     if (!triggerWord.trim()) {
@@ -288,7 +289,11 @@
                     onclick={() => selectEntity(item)}
                   >
                     <Badge variant="outline" class="shrink-0 px-1 py-0 text-2xs">
-                      {item.kind === "artist" ? m.brief_search_kind_artist() : m.brief_search_kind_character()}
+                      {item.kind === "artist"
+                        ? m.brief_search_kind_artist()
+                        : item.kind === "concept"
+                          ? m.brief_search_kind_concept()
+                          : m.brief_search_kind_character()}
                     </Badge>
                     <span class="min-w-0 flex-1 truncate font-mono text-fg">{item.canonical_tag}</span>
                     <span class="shrink-0 rounded-sm border px-1 py-0 text-2xs {PRIOR_TONE[item.base_prior_tier]}">

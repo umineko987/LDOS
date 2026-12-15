@@ -12,7 +12,6 @@ import {
   readTrainingBrief,
   serializeTrainingBrief,
   storedTrainingBrief,
-  withFormTrigger,
   withTrainingBrief,
   type TrainingBrief,
 } from "./training-brief.ts";
@@ -32,6 +31,7 @@ describe("training-brief parse / serialize / config helpers", () => {
     expect(
       parseTrainingBrief({
         basePrior: "unknown_model",
+        annotationTarget: "unknown",
         characterMode: "weird",
         styleMode: "weird",
         conceptMode: "weird",
@@ -44,11 +44,13 @@ describe("training-brief parse / serialize / config helpers", () => {
       }),
     ).toEqual(DEFAULT_TRAINING_BRIEF);
     expect("eraWindow" in DEFAULT_TRAINING_BRIEF).toBe(false);
+    expect(DEFAULT_TRAINING_BRIEF.annotationTarget).toBe("both");
+    expect(serializeTrainingBrief(parseTrainingBrief({ basePrior: "generic" }))).not.toHaveProperty("basePrior");
   });
 
-  it("完整解析、规范化、去重并序列化所有字段（并静默丢弃旧 eraWindow）", () => {
+  it("完整解析、规范化、去重并序列化所有字段（废弃选项回退到默认模式，旧字段不写回）", () => {
     const raw = {
-      basePrior: "sdxl_animagine",
+      annotationTarget: "prose",
       targetEntities: [
         {
           kind: "character",
@@ -100,7 +102,7 @@ describe("training-brief parse / serialize / config helpers", () => {
 
     const parsed = parseTrainingBrief(raw);
     expect(parsed).toEqual({
-      basePrior: "sdxl_animagine",
+      annotationTarget: "prose",
       targetEntities: [
         {
           kind: "character",
@@ -127,16 +129,16 @@ describe("training-brief parse / serialize / config helpers", () => {
         },
       ],
       unlistedOc: false,
-      characterMode: "multi_form",
-      styleMode: "era_scoped",
+      characterMode: "body_only",
+      styleMode: "absorb_medium",
       conceptMode: "composition",
       conceptCoreTags: ["dutch_angle", "fisheye"],
-      formTriggers: { school: "sks_school" },
     });
     expect("eraWindow" in parsed).toBe(false);
 
     const serialized = serializeTrainingBrief(parsed);
     expect("eraWindow" in serialized).toBe(false);
+    expect(serialized).not.toHaveProperty("formTriggers");
     const roundTrip = parseTrainingBrief(serialized);
     expect(roundTrip).toEqual(parsed);
   });
@@ -148,7 +150,7 @@ describe("training-brief parse / serialize / config helpers", () => {
       customFlag: true,
     };
     const brief: TrainingBrief = createTrainingBrief({
-      basePrior: "illustrious_noob",
+      annotationTarget: "both",
       unlistedOc: true,
       characterMode: "lock_signature_outfit",
     });
@@ -168,12 +170,11 @@ describe("training-brief parse / serialize / config helpers", () => {
     expect(readTrainingBrief(fromNull)).toEqual(brief);
   });
 
-  it("bindEntityToTrainingBrief 与 withFormTrigger 支持角色/画师/概念绑定且不覆盖用户自定义字段", () => {
+  it("bindEntityToTrainingBrief 支持角色/画师/概念绑定且不覆盖用户自定义字段", () => {
     const base = createTrainingBrief({
-      basePrior: "sdxl_animagine",
-      characterMode: "multi_form",
+      annotationTarget: "tags",
+      characterMode: "lock_signature_outfit",
       conceptMode: "outfit_item",
-      formTriggers: { "0": "sks_school" },
     });
 
     const boundChar = bindEntityToTrainingBrief(base, "character", {
@@ -181,9 +182,8 @@ describe("training-brief parse / serialize / config helpers", () => {
       display_name: "芙莉莲",
       base_prior_tier: "strong",
     });
-    expect(boundChar.basePrior).toBe("sdxl_animagine");
-    expect(boundChar.characterMode).toBe("multi_form");
-    expect(boundChar.formTriggers).toEqual({ "0": "sks_school" });
+    expect(boundChar.annotationTarget).toBe("tags");
+    expect(boundChar.characterMode).toBe("lock_signature_outfit");
     expect(primaryTargetEntity(boundChar, "character")).toEqual({
       kind: "character",
       canonicalTag: "frieren",
@@ -224,13 +224,6 @@ describe("training-brief parse / serialize / config helpers", () => {
     });
     expect(rebound.conceptCoreTags).toEqual(["my_custom_pose"]);
 
-    // withFormTrigger 支持新增、更新与空白删除
-    const withNew = withFormTrigger(base, " 1 ", " sks_swimsuit ");
-    expect(withNew.formTriggers).toEqual({ "0": "sks_school", "1": "sks_swimsuit" });
-    const removedOne = withFormTrigger(withNew, "0", "   ");
-    expect(removedOne.formTriggers).toEqual({ "1": "sks_swimsuit" });
-    const removedAll = withFormTrigger(removedOne, "1", "");
-    expect(removedAll.formTriggers).toBeUndefined();
   });
 
   it("primaryTargetEntity 与 effectivePriorTier 正确处理 OC、显式档位与帖子数推断", () => {

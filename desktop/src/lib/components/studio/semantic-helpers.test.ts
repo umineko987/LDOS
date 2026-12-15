@@ -22,8 +22,8 @@ import {
 
 describe("studio semantic helpers", () => {
   it("builds hash-routed online collect href with optional query and kind", () => {
-    expect(collectOnlineHref("d1", "frieren full_body", "character")).toBe(
-      "#/datasets/d1/collect/online?q=frieren+full_body&kind=character",
+    expect(collectOnlineHref("d1", "frieren full_body", "character", "danbooru")).toBe(
+      "#/datasets/d1/collect/online?q=frieren+full_body&kind=character&site=danbooru",
     );
     expect(collectOnlineHref("d 1")).toBe("#/datasets/d%201/collect/online");
   });
@@ -32,12 +32,9 @@ describe("studio semantic helpers", () => {
     const charBrief = createTrainingBrief({
       targetEntities: [{ kind: "character", canonicalTag: "frieren", displayName: "芙莉莲" }],
     });
-    expect(biasGuardBackfillQuery("simple_background", "background_simple_leak", "character", charBrief)).toContain(
-      "frieren detailed_background -simple_background",
-    );
-    expect(biasGuardBackfillQuery("looking_at_viewer", "composition_camera_angle", "character", charBrief)).toContain(
-      "(profile OR from_behind OR from_side)",
-    );
+    expect(biasGuardBackfillQuery("simple_background", "background_simple_leak", "character", charBrief)).toBe("frieren detailed_background");
+    expect(biasGuardBackfillQuery("looking_at_viewer", "composition_camera_angle", "character", charBrief)).toBe("frieren from_behind");
+    expect(biasGuardBackfillQuery("portrait", "composition_framing", "character", null, "custom hero")).toBe("custom_hero full_body");
 
     const ocBrief = createTrainingBrief({
       unlistedOc: true,
@@ -47,13 +44,13 @@ describe("studio semantic helpers", () => {
     expect(ocQuery).toContain("星璃");
     expect(ocQuery).not.toContain("my_oc");
     expect(ocQuery).not.toContain("-simple_background");
+    const link = collectOnlineHref("d1", ocQuery, "character", "pixiv");
+    expect(new URLSearchParams(link.split("?")[1]).get("site")).toBe("pixiv");
 
     const styleBrief = createTrainingBrief({
       targetEntities: [{ kind: "artist", canonicalTag: "wlop", displayName: "wlop" }],
     });
-    expect(biasGuardBackfillQuery("frieren", "style_downsample_character", "style", styleBrief)).toContain(
-      "-frieren",
-    );
+    expect(biasGuardBackfillQuery("frieren", "style_downsample_character", "style", styleBrief)).toBe("wlop -frieren");
   });
 
   it("extracts CJK primary other_name and formats tooltip gracefully", () => {
@@ -180,37 +177,12 @@ describe("studio semantic helpers", () => {
         { asset_id: "a2", name: "2.png", state: "normal", tags: ["xingli_oc", "red_eyes", "painterly"] },
       ],
       knowledge: BUILTIN_FALLBACK_LOOKUP,
-      forms: {
-        totalAssets: 2,
-        clusteredAssets: 2,
-        clusters: [
-          {
-            clusterId: 0,
-            label: "white_dress + ribbon",
-            count: 2,
-            share: 1,
-            status: "dominant",
-            signatureTags: [
-              { tag: "white_dress", count: 2, tf: 1, lift: 1, score: 1 },
-              { tag: "ribbon", count: 2, tf: 1, lift: 1, score: 1 },
-            ],
-            assetIds: ["a1", "a2"],
-            formTrigger: "xingli_dress",
-          },
-        ],
-        tailForms: [],
-        dominantForms: [],
-        entropy: 0,
-        effectiveFormCount: 1,
-      },
     });
     expect(card.kind).toBe("character");
     expect(card.is_oc).toBe(true);
     expect(card.looks).toEqual(["white_hair", "red_eyes"]);
     expect(card.style_medium_tags).toEqual(["painterly"]);
-    expect(card.outfit_clusters).toEqual([
-      { label: "white_dress + ribbon", count: 2, tags: ["white_dress", "ribbon"], trigger: "xingli_dress" },
-    ]);
+    expect(card.canonical_tag).toBe("xingli_oc");
 
     const styleCard = buildDistilledPersonalCard({
       datasetId: "ds-style",

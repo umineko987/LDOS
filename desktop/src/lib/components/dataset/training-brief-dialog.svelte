@@ -32,7 +32,7 @@
   import {
     readTrainingBrief,
     withTrainingBrief,
-    type BasePrior,
+    type AnnotationTarget,
     type CharacterMode,
     type ConceptMode,
     type StyleMode,
@@ -45,7 +45,7 @@
 
   import type { DatasetContext } from "./context.ts";
 
-  // 训练目标与配方编辑器：绑定 0..N 目标角色/画师/概念或标记为 OC，选择底模先验与解耦模式；
+  // 训练目标与配方编辑器：绑定 0..N 目标角色/画师/概念或标记为 OC，选择标注类型与解耦模式；
   // 保存时通过 withTrainingBrief(dataset.detail.config, brief) 完整保留 tag_blacklist 等既有配置。
   let {
     open = $bindable(false),
@@ -64,14 +64,13 @@
     enabled: open,
   }));
 
-  let basePrior = $state<BasePrior>("illustrious_noob");
+  let annotationTarget = $state<AnnotationTarget>("both");
   let targetEntities = $state.raw<TargetEntity[]>([]);
   let unlistedOc = $state(false);
   let characterMode = $state<CharacterMode>("body_only");
   let styleMode = $state<StyleMode>("absorb_medium");
   let conceptMode = $state<ConceptMode>("pose_action");
   let conceptCoreTagsText = $state("");
-  let formTriggers = $state.raw<Readonly<Record<string, string>> | undefined>(undefined);
 
   let searchInput = $state("");
   let searchKind = $state<KnowledgeSearchKind>("");
@@ -95,14 +94,13 @@
 
   function reset() {
     const current = readTrainingBrief(dataset.detail?.config);
-    basePrior = current.basePrior;
+    annotationTarget = current.annotationTarget;
     targetEntities = [...current.targetEntities];
     unlistedOc = current.unlistedOc;
     characterMode = current.characterMode;
     styleMode = current.styleMode;
     conceptMode = current.conceptMode;
     conceptCoreTagsText = current.conceptCoreTags.join(", ");
-    formTriggers = current.formTriggers;
     searchInput = "";
     searchKind = dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : "";
     searchResults = [];
@@ -168,22 +166,20 @@
     { value: "artist", label: m.brief_search_kind_artist() },
   ]);
 
-  const basePriorOptions = $derived<{ value: BasePrior; label: string }[]>([
-    { value: "illustrious_noob", label: m.brief_base_prior_noob() },
-    { value: "sdxl_animagine", label: m.brief_base_prior_animagine() },
-    { value: "generic", label: m.brief_base_prior_generic() },
+  const annotationOptions = $derived<{ value: AnnotationTarget; label: string }[]>([
+    { value: "tags", label: m.brief_annotation_tags() },
+    { value: "prose", label: m.brief_annotation_prose() },
+    { value: "both", label: m.brief_annotation_both() },
   ]);
 
   const characterModeOptions = $derived<{ value: CharacterMode; label: string }[]>([
     { value: "body_only", label: m.brief_character_mode_body_only() },
     { value: "lock_signature_outfit", label: m.brief_character_mode_lock_outfit() },
-    { value: "multi_form", label: m.brief_character_mode_multi_form() },
   ]);
 
   const styleModeOptions = $derived<{ value: StyleMode; label: string }[]>([
     { value: "absorb_medium", label: m.brief_style_mode_absorb_medium() },
     { value: "keep_medium", label: m.brief_style_mode_keep_medium() },
-    { value: "era_scoped", label: m.brief_style_mode_era_scoped() },
   ]);
 
   const conceptModeOptions = $derived<{ value: ConceptMode; label: string }[]>([
@@ -210,7 +206,6 @@
     } else {
       targetEntities = [...targetEntities, entity];
     }
-    if (unlistedOc) unlistedOc = false;
   }
 
   function removeEntity(kind: TargetEntityKind, canonicalTag: string) {
@@ -227,6 +222,7 @@
       priorTier: item.base_prior_tier,
       danbooruCount: item.danbooru_count,
       soloCount: item.solo_count,
+      e621Count: item.e621_count,
       isBanned: item.is_banned,
     });
   }
@@ -272,6 +268,7 @@
         priorTier: profile.base_prior_tier,
         danbooruCount: profile.danbooru_count,
         soloCount: profile.solo_count,
+        e621Count: profile.e621_count,
         isBanned: profile.is_banned,
       });
       toast.success(m.brief_entity_refreshed({ tag: profile.canonical_tag || tag }));
@@ -289,14 +286,13 @@
     saveError = null;
     try {
       const nextBrief: TrainingBrief = {
-        basePrior,
+        annotationTarget,
         targetEntities,
         unlistedOc: isConcept ? false : unlistedOc,
         characterMode,
         styleMode,
         conceptMode,
         conceptCoreTags: conceptCoreTagsList,
-        ...(formTriggers ? { formTriggers } : {}),
       };
 
       const nextConfig = withTrainingBrief(dataset.detail?.config, nextBrief);
@@ -319,7 +315,7 @@
   <Dialog.Content class="max-h-[88vh] w-[min(640px,94vw)] overflow-y-auto" data-testid="training-brief-dialog">
     <Dialog.Header>
       <Dialog.Title>{m.brief_dialog_title()}</Dialog.Title>
-      <Dialog.Description>{m.brief_dialog_hint()}</Dialog.Description>
+      <Dialog.Description>{m.brief_annotation_hint()}</Dialog.Description>
     </Dialog.Header>
 
     <form class="flex flex-col gap-4" onsubmit={submit} id="brief-form-{uid}">
@@ -426,7 +422,11 @@
               {@const bound = isBound(item.kind, item.canonical_tag)}
               <li class="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-bg2/60">
                 <Badge variant="outline" class="shrink-0 text-2xs">
-                  {item.kind === "artist" ? m.brief_search_kind_artist() : m.brief_search_kind_character()}
+                  {item.kind === "artist"
+                    ? m.brief_search_kind_artist()
+                    : item.kind === "concept"
+                      ? m.brief_search_kind_concept()
+                      : m.brief_search_kind_character()}
                 </Badge>
                 <div class="flex min-w-0 flex-1 flex-col">
                   <div class="flex items-center gap-1.5">
@@ -505,17 +505,16 @@
         {/if}
       </div>
 
-      <!-- 目标底模先验 -->
       <div class="flex flex-col gap-1.5">
-        <span class="text-xs font-medium text-fg2">{m.brief_base_prior_label()}</span>
+        <span class="text-xs font-medium text-fg2">{m.brief_annotation_target()}</span>
         <Segmented
           size="sm"
-          label={m.brief_base_prior_label()}
-          value={basePrior}
-          options={basePriorOptions}
-          onchange={(next) => (basePrior = next)}
+          label={m.brief_annotation_target()}
+          value={annotationTarget}
+          options={annotationOptions}
+          onchange={(next) => (annotationTarget = next)}
           class="self-start"
-          data-testid="brief-base-prior"
+          data-testid="brief-annotation-target"
         />
       </div>
 
@@ -535,10 +534,8 @@
           <p class="text-2xs text-fg3">
             {#if styleMode === "absorb_medium"}
               {m.brief_style_mode_absorb_medium_hint()}
-            {:else if styleMode === "keep_medium"}
-              {m.brief_style_mode_keep_medium_hint()}
             {:else}
-              {m.brief_style_mode_era_scoped_hint()}
+              {m.brief_style_mode_keep_medium_hint()}
             {/if}
           </p>
         </div>
@@ -604,10 +601,8 @@
           <p class="text-2xs text-fg3">
             {#if characterMode === "body_only"}
               {m.brief_character_mode_body_only_hint()}
-            {:else if characterMode === "lock_signature_outfit"}
-              {m.brief_character_mode_lock_outfit_hint()}
             {:else}
-              {m.brief_character_mode_multi_form_hint()}
+              {m.brief_character_mode_lock_outfit_hint()}
             {/if}
           </p>
         </div>

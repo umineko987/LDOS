@@ -20,11 +20,16 @@ import { DEFAULT_TRAINING_BRIEF, primaryTargetEntity, type TrainingBrief } from 
 export const TAIL_OUTFIT_MAX_IMAGES = 6;
 export const DOMINANT_OUTFIT_SHARE = 0.75;
 export const SINGLE_ARTIST_DOMINANCE_THRESHOLD = 0.65;
+
 export const SAME_FACE_MODERATE_SHARE = 0.2;
 export const SAME_FACE_HIGH_SHARE = 0.3;
 export const RECURRING_CHARACTER_MODERATE_SHARE = 0.25;
 export const RECURRING_CHARACTER_HIGH_SHARE = 0.35;
 
+/** 至少三张、且至少一半样本有画师信息，才从已知样本推断画师集中度。 */
+export function hasAuthorCoverage(known: number, total: number): boolean {
+  return known >= 3 && known >= total / 2;
+}
 export interface CoverageAsset {
   readonly assetId: string;
   readonly tags: readonly string[];
@@ -54,7 +59,6 @@ export interface CharacterFormCluster {
   readonly status: FormClusterStatus;
   readonly signatureTags: readonly FormSignatureTag[];
   readonly assetIds: readonly string[];
-  readonly formTrigger: string | null;
 }
 
 export interface CharacterFormMatrix {
@@ -151,7 +155,7 @@ export interface StyleSubjectDiversityReport {
   readonly gaps: readonly CoverageGapCode[];
 }
 
-export type BackfillReasonCode = CoverageGapCode | "low_full_body_and_simple_bg";
+export type BackfillReasonCode = CoverageGapCode;
 
 export interface BackfillReasonParams {
   readonly author?: string;
@@ -457,11 +461,6 @@ export function analyzeCharacterForms(
           ? "tail"
           : "balanced";
 
-    const formTrigger =
-      brief?.formTriggers?.[String(clusterId)] ??
-      brief?.formTriggers?.[label] ??
-      (signatureTags[0] ? brief?.formTriggers?.[signatureTags[0].tag] : undefined) ??
-      null;
 
     formClusters.push({
       clusterId,
@@ -471,7 +470,6 @@ export function analyzeCharacterForms(
       status,
       signatureTags,
       assetIds: members.map((m) => m.assetId),
-      formTrigger,
     });
   }
 
@@ -527,7 +525,7 @@ export function analyzeCoverageRadar(
   assets: readonly CoverageAsset[],
   options: CoverageRadarOptions = {},
 ): CoverageRadarReport {
-  const { kind = "character", brief = null, knowledge = null, categoryOf } = options;
+  const { kind = "character", brief = null, categoryOf } = options;
   const naturalLanguageMode =
     options.naturalLanguageMode ??
     detectCaptionStyle(assets.map((asset) => asset.text ?? asset.tags.join(", "))) === "natural_language";
@@ -561,18 +559,16 @@ export function analyzeCoverageRadar(
     else bump(frameCounts, "unspecified");
 
     // 3. Background（若同时出现复杂场景词与简底词，优先看具体场景词，否则判 simple）
-    let hasComplexBg = hasAny(tagSet, COMPLEX_BG_TAGS);
-    if (!hasComplexBg && knowledge) {
+    // environment_lighting 也包含光影词，不能单凭这个槽位推断场景复杂度。
+    if (options.knowledge) {
       for (const raw of asset.tags) {
-        const key = normalizeTag(raw);
-        if (SIMPLE_BG_TAGS.has(key)) continue;
-        if (resolveTagKnowledge(raw, knowledge)?.loraSlot === "environment_lighting") {
-          hasComplexBg = true;
-          break;
+        const known = options.knowledge.getTag(raw);
+        if (known?.loraSlot === "environment_lighting") {
+          tagSet.add(normalizeTag(known.aliasOf ?? known.canonicalTag));
         }
       }
     }
-    if (hasComplexBg) bump(bgCounts, "complex");
+    if (hasAny(tagSet, COMPLEX_BG_TAGS)) bump(bgCounts, "complex");
     else if (hasAny(tagSet, SIMPLE_BG_TAGS)) bump(bgCounts, "simple");
     else bump(bgCounts, "unspecified");
 
@@ -611,7 +607,7 @@ export function analyzeCoverageRadar(
 
   const dominantAuthor = topAuthors[0]?.author ?? null;
   const dominantShare = topAuthors[0]?.share ?? 0;
-  const singleArtistDominant = knownAuthorCount >= 3 && dominantShare > SINGLE_ARTIST_DOMINANCE_THRESHOLD;
+  const singleArtistDominant = hasAuthorCoverage(knownAuthorCount, total) && dominantShare > SINGLE_ARTIST_DOMINANCE_THRESHOLD;
 
   const authorDiversity: AuthorDiversityAxis = {
     totalAssets: total,
@@ -798,6 +794,7 @@ export interface BackfillQueryOptions {
   readonly kind: DatasetKind;
   readonly brief?: TrainingBrief | null;
   readonly targetTag?: string;
+  readonly triggerWord?: string;
   readonly site?: "danbooru" | "pixiv";
   readonly radar?: CoverageRadarReport | null;
   readonly forms?: CharacterFormMatrix | null;
@@ -805,10 +802,20 @@ export interface BackfillQueryOptions {
   readonly naturalLanguageMode?: boolean;
 }
 
-const ANTI_PATTERN_EXCLUDES: readonly string[] = ["-chibi", "-comic"];
-
-function formatDanbooruTag(tag: string): string {
-  return tag.trim().replace(/\s+/g, "_");
+/** Danbooru 普通账户只允许两个搜索词，排除词也占一个位置。 */
+export function backfillTarget({ kind, brief, targetTag, triggerWord, site }: BackfillQueryOptions) {
+  const resolved = brief ?? DEFAULT_TRAINING_BRIEF;
+  const entity = primaryTargetEntity(resolved, kind === "style" ? "artist" : kind);
+  const source = site ?? (resolved.unlistedOc ? "pixiv" : "danbooru");
+  const primary = source === "pixiv" ? entity?.displayName : entity?.canonicalTag;
+  const fallback = kind === "concept" ? resolved.conceptCoreTags[0]
+    : kind === "character" && !resolved.unlistedOc ? triggerWord?.trim() : "";
+  const anchor = targetTag?.trim() || primary || fallback || "";
+  const query = (danbooru: string, pixiv: string) => {
+    if (source === "pixiv") return [anchor, pixiv].filter(Boolean).join(" ");
+    return [anchor, danbooru].map((part) => part.trim().replace(/\s+/g, "_")).filter(Boolean).join(" ");
+  };
+  return { site: source, anchor, query };
 }
 
 /**
@@ -820,6 +827,7 @@ export function buildBackfillQueries({
   kind,
   brief = null,
   targetTag,
+  triggerWord,
   site,
   radar = null,
   forms = null,
@@ -828,305 +836,77 @@ export function buildBackfillQueries({
 }: BackfillQueryOptions): BackfillQuerySuggestion[] {
   if (naturalLanguageMode) return [];
 
-  const resolvedBrief = brief ?? DEFAULT_TRAINING_BRIEF;
-  const primary =
-    kind === "style"
-      ? primaryTargetEntity(resolvedBrief, "artist")
-      : kind === "character"
-        ? primaryTargetEntity(resolvedBrief, "character")
-        : (primaryTargetEntity(resolvedBrief, "concept") ?? primaryTargetEntity(resolvedBrief));
-
-  const isOc = Boolean(brief?.unlistedOc);
-  const resolvedSite: "danbooru" | "pixiv" = site ?? (isOc ? "pixiv" : "danbooru");
-  const conceptFallback = kind === "concept" ? (brief?.conceptCoreTags[0] ?? "") : "";
-  const rawAnchor = (targetTag ?? (!isOc ? (primary?.canonicalTag ?? conceptFallback) : (primary?.displayName ?? conceptFallback)) ?? "").trim();
-  const anchor = resolvedSite === "danbooru" ? formatDanbooruTag(rawAnchor) : rawAnchor;
-
+  const target = backfillTarget({ kind, brief, targetTag, triggerWord, site });
+  const gaps = new Set([...(radar?.gaps ?? []), ...(styleDiversity?.gaps ?? [])]);
   const suggestions: BackfillQuerySuggestion[] = [];
-  const gapSet = new Set<CoverageGapCode>([
-    ...(radar?.gaps ?? []),
-    ...(styleDiversity?.gaps ?? []),
-  ]);
-
-  const joinParts = (parts: readonly string[]) => parts.filter(Boolean).join(" ");
-
-  if (kind === "character") {
-    const basePrefix = resolvedSite === "danbooru" ? [anchor, "solo"].filter(Boolean) : [anchor].filter(Boolean);
-    const hasLowFullBody = gapSet.has("low_full_body");
-    const hasSimpleBg = gapSet.has("simple_background_bias");
-
-    if (hasLowFullBody && hasSimpleBg) {
-      const excludes = resolvedSite === "danbooru"
-        ? ["-simple_background", "-white_background", ...ANTI_PATTERN_EXCLUDES]
-        : [];
-      suggestions.push({
-        gap: "low_full_body",
-        severity: "high",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "full_body", ...excludes])
-          : joinParts([...basePrefix, "全身 背景"]),
-        excludeTags: excludes,
-        reason: "Full-body framing and complex backgrounds are both underrepresented.",
-        reasonCode: "low_full_body_and_simple_bg",
-        reasonParams: {},
-      });
-    } else {
-      if (hasLowFullBody) {
-        const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-        suggestions.push({
-          gap: "low_full_body",
-          severity: "high",
-          site: resolvedSite,
-          query: resolvedSite === "danbooru"
-            ? joinParts([...basePrefix, "full_body", ...excludes])
-            : joinParts([...basePrefix, "全身"]),
-          excludeTags: excludes,
-          reason: "Full-body framing share is below 15%.",
-          reasonCode: "low_full_body",
-          reasonParams: {},
-        });
-      }
-      if (hasSimpleBg) {
-        const excludes = resolvedSite === "danbooru"
-          ? ["-simple_background", "-white_background", ...ANTI_PATTERN_EXCLUDES]
-          : [];
-        suggestions.push({
-          gap: "simple_background_bias",
-          severity: "high",
-          site: resolvedSite,
-          query: resolvedSite === "danbooru"
-            ? joinParts([...basePrefix, "detailed_background", ...excludes])
-            : joinParts([...basePrefix, "背景"]),
-          excludeTags: excludes,
-          reason: "Simple/white backgrounds dominate the dataset and risk background leakage.",
-          reasonCode: "simple_background_bias",
-          reasonParams: {},
-        });
-      }
-    }
-
-    if (gapSet.has("low_close_up")) {
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "low_close_up",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "(portrait OR close-up)", ...excludes])
-          : joinParts([...basePrefix, "顔アップ"]),
-        excludeTags: excludes,
-        reason: "Close-up / portrait framing share is below 10%.",
-        reasonCode: "low_close_up",
-        reasonParams: {},
-      });
-    }
-
-    if (gapSet.has("missing_side_back_views")) {
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "missing_side_back_views",
-        severity: "high",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "(profile OR from_behind OR from_side)", ...excludes])
-          : joinParts([...basePrefix, "横顔 OR 後ろ姿"]),
-        excludeTags: excludes,
-        reason: "Side and back viewpoints are under 10%, risking front-facing lock-in.",
-        reasonCode: "missing_side_back_views",
-        reasonParams: {},
-      });
-    }
-
-    if (gapSet.has("missing_dynamic_angles")) {
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "missing_dynamic_angles",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "(from_above OR from_below)", ...excludes])
-          : joinParts([...basePrefix, "俯瞰 OR 煽り"]),
-        excludeTags: excludes,
-        reason: "No high-angle or low-angle shots detected.",
-        reasonCode: "missing_dynamic_angles",
-        reasonParams: {},
-      });
-    }
-
-    if (gapSet.has("single_artist_dominance") && radar?.authorDiversity.dominantAuthor) {
-      const dominantTag = formatDanbooruTag(radar.authorDiversity.dominantAuthor);
-      const excludes = resolvedSite === "danbooru" ? [`-${dominantTag}`, ...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "single_artist_dominance",
-        severity: "high",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, ...excludes])
-          : joinParts([...basePrefix, `-${radar.authorDiversity.dominantAuthor}`]),
-        excludeTags: excludes,
-        reason: `Single artist (${radar.authorDiversity.dominantAuthor}) exceeds 65% of known-author images.`,
-        reasonCode: "single_artist_dominance",
-        reasonParams: { author: radar.authorDiversity.dominantAuthor },
-      });
-    }
-
-    for (const tail of forms?.tailForms ?? []) {
-      const sig = tail.signatureTags[0]?.tag;
-      if (!sig) continue;
-      const sigToken = resolvedSite === "danbooru" ? formatDanbooruTag(sig) : sig;
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "tail_outfit",
-        severity: "medium",
-        site: resolvedSite,
-        query: joinParts([...basePrefix, sigToken, ...excludes]),
-        excludeTags: excludes,
-        reason: `Outfit form "${tail.label}" has only ${tail.count} images (< ${TAIL_OUTFIT_MAX_IMAGES}).`,
-        reasonCode: "tail_outfit",
-        reasonParams: { label: tail.label, count: tail.count, maxImages: TAIL_OUTFIT_MAX_IMAGES },
-        targetClusterLabel: tail.label,
-      });
-    }
-
-    for (const dom of forms?.dominantForms ?? []) {
-      const sig = dom.signatureTags[0]?.tag;
-      if (!sig) continue;
-      const excludeSig = `-${resolvedSite === "danbooru" ? formatDanbooruTag(sig) : sig}`;
-      const excludes = resolvedSite === "danbooru" ? [excludeSig, ...ANTI_PATTERN_EXCLUDES] : [excludeSig];
-      suggestions.push({
-        gap: "dominant_outfit",
-        severity: "medium",
-        site: resolvedSite,
-        query: joinParts([...basePrefix, ...excludes]),
-        excludeTags: excludes,
-        reason: `Outfit form "${dom.label}" accounts for over 75% of clustered images.`,
-        reasonCode: "dominant_outfit",
-        reasonParams: { label: dom.label },
-        targetClusterLabel: dom.label,
-      });
-    }
-  } else if (kind === "style") {
-    const basePrefix = anchor ? [anchor] : [];
-    const topChar = styleDiversity?.topCharacters[0];
-    const excludeChar =
-      topChar && topChar.share > RECURRING_CHARACTER_MODERATE_SHARE
-        ? `-${formatDanbooruTag(topChar.character)}`
-        : "";
-
-    if (gapSet.has("subject_monoculture") || gapSet.has("same_face_contamination")) {
-      const excludes = resolvedSite === "danbooru"
-        ? [...(excludeChar ? [excludeChar] : []), ...ANTI_PATTERN_EXCLUDES]
-        : [];
-      const gap: CoverageGapCode = gapSet.has("same_face_contamination")
-        ? "same_face_contamination"
-        : "subject_monoculture";
-      suggestions.push({
-        gap,
-        severity: "high",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "(scenery OR 1boy OR multiple_others)", ...excludes])
-          : joinParts([...basePrefix, "風景 OR 男子 OR 複数人"]),
-        excludeTags: excludes,
-        reason:
-          gap === "same_face_contamination"
-            ? "Recurring face/character concentration risks leaking a specific character into the style LoRA."
-            : "Subject distribution is overly concentrated in solo female portraits.",
-        reasonCode: gap,
-        reasonParams: {},
-      });
-    }
-
-    if (gapSet.has("missing_scenery")) {
-      const excludes = resolvedSite === "danbooru" ? ["-comic", "-4koma"] : [];
-      suggestions.push({
-        gap: "missing_scenery",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "no_humans", "scenery", ...excludes])
-          : joinParts([...basePrefix, "背景 風景"]),
-        excludeTags: excludes,
-        reason: "Scenery / non-character illustrations are below 5%.",
-        reasonCode: "missing_scenery",
-        reasonParams: {},
-      });
-    }
-
-    if (gapSet.has("simple_background_bias")) {
-      const excludes = resolvedSite === "danbooru"
-        ? ["-simple_background", "-white_background", ...ANTI_PATTERN_EXCLUDES]
-        : [];
-      suggestions.push({
-        gap: "simple_background_bias",
-        severity: "high",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "detailed_background", ...excludes])
-          : joinParts([...basePrefix, "背景あり"]),
-        excludeTags: excludes,
-        reason: "Simple/white backgrounds dominate the style dataset.",
-        reasonCode: "simple_background_bias",
-        reasonParams: {},
-      });
-    }
-  } else {
-    // concept 模式：优先锚定概念主实体或 conceptCoreTags[0]，结合 conceptMode 生成补采建议
-    const basePrefix = anchor ? [anchor] : [];
-    const conceptMode = brief?.conceptMode ?? "pose_action";
-    if (gapSet.has("simple_background_bias")) {
-      const excludes = resolvedSite === "danbooru"
-        ? ["-simple_background", "-white_background", ...ANTI_PATTERN_EXCLUDES]
-        : [];
-      suggestions.push({
-        gap: "simple_background_bias",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "detailed_background", ...excludes])
-          : joinParts([...basePrefix, "背景"]),
-        excludeTags: excludes,
-        reason: "Simple/white backgrounds dominate the concept dataset.",
-        reasonCode: "simple_background_bias",
-        reasonParams: {},
-      });
-    }
-    if (gapSet.has("low_full_body")) {
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "low_full_body",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "full_body", ...excludes])
-          : joinParts([...basePrefix, "全身"]),
-        excludeTags: excludes,
-        reason: "Full-body / wide framing share is below 15%.",
-        reasonCode: "low_full_body",
-        reasonParams: {},
-      });
-    }
-    if (
-      gapSet.has("missing_side_back_views") &&
-      (conceptMode === "pose_action" || conceptMode === "outfit_item")
-    ) {
-      const excludes = resolvedSite === "danbooru" ? [...ANTI_PATTERN_EXCLUDES] : [];
-      suggestions.push({
-        gap: "missing_side_back_views",
-        severity: "medium",
-        site: resolvedSite,
-        query: resolvedSite === "danbooru"
-          ? joinParts([...basePrefix, "(profile OR from_behind OR from_side)", ...excludes])
-          : joinParts([...basePrefix, "横顔 OR 後ろ姿"]),
-        excludeTags: excludes,
-        reason: "Side and back viewpoints are under 10%, risking front-facing lock-in.",
-        reasonCode: "missing_side_back_views",
-        reasonParams: {},
-      });
-    }
+  function add(
+    gap: CoverageGapCode,
+    severity: BackfillQuerySuggestion["severity"],
+    danbooru: string,
+    pixiv: string,
+    reason: string,
+    reasonParams: BackfillReasonParams = {},
+  ) {
+    const query = target.query(danbooru, pixiv);
+    // 没有目标时不发送只有排除词的全站查询。
+    if (query.startsWith("-")) return;
+    suggestions.push({
+      gap, severity, site: target.site, query,
+      excludeTags: query.split(" ").filter((part) => part.startsWith("-")),
+      reason, reasonCode: gap, reasonParams,
+      ...(reasonParams.label ? { targetClusterLabel: reasonParams.label } : {}),
+    });
   }
 
+  if (kind !== "style" && gaps.has("low_full_body")) {
+    add("low_full_body", kind === "character" ? "high" : "medium", "full_body", "全身",
+      "Full-body framing share is below 15%.");
+  }
+  if (gaps.has("simple_background_bias")) {
+    add("simple_background_bias", kind === "character" ? "high" : "medium", "detailed_background", "背景",
+      "Simple backgrounds dominate the dataset.");
+  }
+  const mode = brief?.conceptMode ?? "pose_action";
+  if (gaps.has("missing_side_back_views") &&
+      (kind === "character" || (kind === "concept" && (mode === "pose_action" || mode === "outfit_item")))) {
+    add("missing_side_back_views", kind === "character" ? "high" : "medium", "from_behind", "横顔 OR 後ろ姿",
+      "Side and back viewpoints are under 10%.");
+  }
+  if (kind === "character") {
+    if (gaps.has("low_close_up")) {
+      add("low_close_up", "medium", "portrait", "顔アップ", "Close-up framing share is below 10%.");
+    }
+    if (gaps.has("missing_dynamic_angles")) {
+      add("missing_dynamic_angles", "medium", "from_above", "俯瞰 OR 煽り", "No high-angle or low-angle shots detected.");
+    }
+    const author = radar?.authorDiversity.dominantAuthor;
+    if (gaps.has("single_artist_dominance") && author) {
+      add("single_artist_dominance", "high", `-${author}`, `-${author}`,
+        `Single artist (${author}) exceeds 65% of known-author images.`, { author });
+    }
+    for (const { signatureTags, label, count } of forms?.tailForms ?? []) {
+      const tag = signatureTags[0]?.tag;
+      if (tag) add("tail_outfit", "medium", tag, tag, `Outfit form "${label}" has only ${count} images.`,
+        { label, count, maxImages: TAIL_OUTFIT_MAX_IMAGES });
+    }
+    for (const { signatureTags, label } of forms?.dominantForms ?? []) {
+      const tag = signatureTags[0]?.tag;
+      if (tag) add("dominant_outfit", "medium", `-${tag}`, `-${tag}`,
+        `Outfit form "${label}" accounts for over 75% of clustered images.`, { label });
+    }
+  } else if (kind === "style") {
+    if (gaps.has("subject_monoculture") || gaps.has("same_face_contamination")) {
+      const sameFace = gaps.has("same_face_contamination");
+      const top = styleDiversity?.topCharacters[0];
+      const exclude = top && top.share > RECURRING_CHARACTER_MODERATE_SHARE && target.anchor;
+      add(sameFace ? "same_face_contamination" : "subject_monoculture", "high",
+        exclude ? `-${top.character}` : "1boy", "風景 OR 男子 OR 複数人",
+        sameFace ? "Recurring faces risk leaking into the style LoRA." : "Solo female portraits dominate the dataset.");
+    }
+    if (gaps.has("missing_scenery")) {
+      add("missing_scenery", "medium", "scenery", "背景 風景", "Scenery illustrations are below 5%.");
+    }
+  }
   return suggestions;
 }
 
@@ -1181,6 +961,7 @@ export function analyzeDatasetCoverage(options: AnalyzeDatasetCoverageOptions): 
   const backfillQueries = buildBackfillQueries({
     kind: options.kind,
     brief: options.brief,
+    triggerWord: options.characterPrior?.canonicalTag || options.triggerWord,
     site: options.site,
     radar,
     forms,

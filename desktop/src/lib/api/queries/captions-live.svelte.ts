@@ -19,7 +19,7 @@ export function useCaptionEvents(id: () => string): void {
   });
   useEvent("dataset.updated", (event) => {
     if (event.dataset_id !== id()) return;
-    void client.invalidateQueries({ queryKey: captionKeys.list(event.dataset_id) });
+    void client.invalidateQueries({ queryKey: captionKeys.dataset(event.dataset_id) });
     void client.invalidateQueries({ queryKey: taggerKeys.candidatesAll(event.dataset_id) });
   });
   useEvent("resync", () => {

@@ -22,6 +22,12 @@ export type CaptionDiffSample = Schemas["CaptionDiffSample"];
 export type CaptionUndoResponse = Schemas["CaptionUndoResponse"];
 export type CaptionSyncToGalleryRequest = Schemas["CaptionSyncToGalleryRequest"];
 export type CaptionSyncToGalleryResponse = Schemas["CaptionSyncToGalleryResponse"];
+export type CaptionTrack = "tags" | "prose";
+export type ProseOpsRequest = Schemas["ProseOpsRequest"];
+export type ProseImportRequest = Schemas["ProseImportRequest"];
+export type ProseImportResult = Schemas["ProseImportResult"];
+
+export const trackQuery = (track: CaptionTrack) => track === "prose" ? { track } : {};
 
 export interface CaptionsSnapshot {
   readonly etag: string | null;
@@ -34,8 +40,8 @@ export const CAPTION_BATCH_LIMIT = 20;
 export const captionKeys = {
   all: ["captions"] as const,
   dataset: (datasetId: string) => [...captionKeys.all, datasetId] as const,
-  list: (datasetId: string) => [...captionKeys.dataset(datasetId), "list"] as const,
-  batches: (datasetId: string) => [...captionKeys.dataset(datasetId), "batches"] as const,
+  list: (datasetId: string, track: CaptionTrack = "tags") => [...captionKeys.dataset(datasetId), "list", track] as const,
+  batches: (datasetId: string, track: CaptionTrack = "tags") => [...captionKeys.dataset(datasetId), "batches", track] as const,
 };
 
 const path = (dataset_id: string) => ({ path: { dataset_id } });
@@ -52,15 +58,19 @@ export function assetContentPath(assetId: string): string {
   return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/content`;
 }
 
-export function captionsQuery(api: Api, datasetId: string) {
-  const queryKey = captionKeys.list(datasetId);
+export function proseCaptionsQuery(api: Api, datasetId: string) {
+  return captionsQuery(api, datasetId, "prose");
+}
+
+export function captionsQuery(api: Api, datasetId: string, track: CaptionTrack = "tags") {
+  const queryKey = captionKeys.list(datasetId, track);
   return queryOptions({
     queryKey,
     queryFn: async ({ signal, client }): Promise<CaptionsSnapshot> => {
       const previous = client.getQueryData<CaptionsSnapshot>(queryKey);
       try {
         const result = await api.client.GET("/api/v1/datasets/{dataset_id}/captions", {
-          params: { ...path(datasetId), header: previous?.etag ? { "if-none-match": previous.etag } : undefined },
+          params: { ...path(datasetId), query: trackQuery(track), header: previous?.etag ? { "if-none-match": previous.etag } : undefined },
           signal,
         });
         const list = await data(Promise.resolve(result));
@@ -77,14 +87,14 @@ export function captionsQuery(api: Api, datasetId: string) {
   });
 }
 
-export function captionBatchesQuery(api: Api, datasetId: string, limit = CAPTION_BATCH_LIMIT) {
+export function captionBatchesQuery(api: Api, datasetId: string, limit = CAPTION_BATCH_LIMIT, track: CaptionTrack = "tags") {
   return queryOptions({
-    queryKey: captionKeys.batches(datasetId),
+    queryKey: captionKeys.batches(datasetId, track),
     queryFn: async ({ signal }) =>
       (
         await data(
           api.client.GET("/api/v1/datasets/{dataset_id}/caption-batches", {
-            params: { ...path(datasetId), query: { limit } },
+            params: { ...path(datasetId), query: { limit, ...trackQuery(track) } },
             signal,
           }),
         )
@@ -94,10 +104,10 @@ export function captionBatchesQuery(api: Api, datasetId: string, limit = CAPTION
 
 
 /** 改一张图的 caption；`expected_version` 对不上时 409 caption_version_conflict。 */
-export function editCaption(api: Api, datasetId: string, assetId: string, body: CaptionEditRequest): Promise<CaptionEditResponse> {
+export function editCaption(api: Api, datasetId: string, assetId: string, body: CaptionEditRequest, track: CaptionTrack = "tags"): Promise<CaptionEditResponse> {
   return data(
     api.client.PUT("/api/v1/datasets/{dataset_id}/captions/{asset_id}", {
-      params: { path: { dataset_id: datasetId, asset_id: assetId } },
+      params: { path: { dataset_id: datasetId, asset_id: assetId }, query: trackQuery(track) },
       body,
     }),
   );
@@ -108,6 +118,13 @@ export function captionOps(api: Api, datasetId: string, body: CaptionOpsRequest)
   return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/ops", { params: path(datasetId), body }));
 }
 
+export function proseOps(api: Api, datasetId: string, body: ProseOpsRequest): Promise<CaptionBatchResult> {
+  return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/prose-ops", { params: path(datasetId), body }));
+}
+
+export function importProse(api: Api, datasetId: string, body: ProseImportRequest) {
+  return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/import-prose", { params: path(datasetId), body }));
+}
 /** 按打标策略写入 打标阶段的 caption；`dry_run` 时只预览。 */
 export function captionsFromTagger(api: Api, datasetId: string, body: CaptionsFromTaggerRequest): Promise<CaptionBatchResult> {
   return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/from-tagger", { params: path(datasetId), body }));
@@ -117,19 +134,20 @@ export function undoCaptionBatch(api: Api, batchId: string): Promise<CaptionUndo
   return data(api.client.POST("/api/v1/caption-batches/{batch_id}/undo", { params: { path: { batch_id: batchId } } }));
 }
 
-/** 显式将数据集私有标注覆盖层同步写回原盘图库 .txt；`dry_run` 时只预览。 */
+/** 显式将数据集私有标注覆盖层同步写回原盘图库 对应文件；`dry_run` 时只预览。 */
 export function syncCaptionsToGallery(
   api: Api,
   datasetId: string,
-  body: CaptionSyncToGalleryRequest = {},
+  body: CaptionSyncToGalleryRequest,
+  track: CaptionTrack = "tags",
 ): Promise<CaptionSyncToGalleryResponse> {
-  return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/sync-to-gallery", { params: path(datasetId), body }));
+  return data(api.client.POST("/api/v1/datasets/{dataset_id}/captions/sync-to-gallery", { params: { ...path(datasetId), query: trackQuery(track) }, body }));
 }
 
 /** 编辑成功后把新 caption 写进列表缓存，不等事件和重新请求（ETag 留旧的，下次请求会拿到新内容）。 */
-export function applyCaptionEdit(client: QueryClient, datasetId: string, response: CaptionEditResponse): void {
+export function applyCaptionEdit(client: QueryClient, datasetId: string, response: CaptionEditResponse, track: CaptionTrack = "tags"): void {
   const entry = response.caption;
-  client.setQueryData<CaptionsSnapshot>(captionKeys.list(datasetId), (snapshot) => {
+  client.setQueryData<CaptionsSnapshot>(captionKeys.list(datasetId, track), (snapshot) => {
     if (!snapshot) return snapshot;
     const items = snapshot.list.items.map((item) =>
       item.asset_id === entry.asset_id

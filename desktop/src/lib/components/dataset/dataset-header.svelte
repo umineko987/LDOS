@@ -23,7 +23,7 @@
     primaryTargetEntity,
     storedTrainingBrief,
     withTrainingBrief,
-    type BasePrior,
+    type AnnotationTarget,
     type BindableEntityInput,
   } from "#lib/domain/training-brief.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
@@ -57,10 +57,10 @@
   );
   const priorTier = $derived<BasePriorTier>(storedBrief ? effectivePriorTier(storedBrief) : "unlisted");
 
-  const BASE_PRIOR_SHORT: Record<BasePrior, () => string> = {
-    illustrious_noob: m.brief_base_prior_short_noob,
-    sdxl_animagine: m.brief_base_prior_short_animagine,
-    generic: m.brief_base_prior_short_generic,
+  const ANNOTATION_LABEL: Record<AnnotationTarget, () => string> = {
+    tags: m.brief_annotation_tags,
+    prose: m.brief_annotation_prose,
+    both: m.brief_annotation_both,
   };
 
   const PRIOR_TIER_SHORT: Record<BasePriorTier, () => string> = {
@@ -72,12 +72,12 @@
 
   const briefBadge = $derived.by(() => {
     if (!storedBrief) return null;
-    if (storedBrief.unlistedOc) return "OC";
-    const baseLabel = BASE_PRIOR_SHORT[storedBrief.basePrior]();
+    const targetLabel = ANNOTATION_LABEL[storedBrief.annotationTarget]();
+    if (storedBrief.unlistedOc) return targetLabel;
     if (storedBrief.targetEntities.length > 0 && priorTier !== "unlisted") {
-      return `${baseLabel} ${PRIOR_TIER_SHORT[priorTier]()}`;
+      return `${targetLabel} ${PRIOR_TIER_SHORT[priorTier]()}`;
     }
-    return baseLabel;
+    return targetLabel;
   });
 
   const briefTone = $derived.by(() => {
@@ -162,7 +162,7 @@
         <button
           type="button"
           class="flex max-w-[300px] items-center gap-1.5 rounded-full border border-line2/80 bg-bg2/70 px-2.5 py-0.5 text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
-          title={m.brief_capsule_title()}
+          title={m.brief_annotation_edit()}
           data-testid="dataset-brief"
           onclick={() => (briefOpen = true)}
         >

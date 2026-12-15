@@ -115,6 +115,7 @@
     onescapeUp,
     review,
     search = $bindable(""),
+    onfocusAsset,
   }: {
     items: readonly StudioItem[];
     ready: boolean;
@@ -154,6 +155,7 @@
     onescapeUp?: () => void;
     review?: StudioReviewAdapter;
     search?: string;
+    onfocusAsset?: (assetId: string) => void;
   } = $props();
 
   const api = useApi();
@@ -198,6 +200,10 @@
   const selectedIds = $derived(order.filter((assetId) => selection.has(assetId)));
   const triageIndex = $derived(triageCursor(order, triageId, triageHint));
   const triageItem = $derived(results[triageIndex]);
+  $effect(() => {
+    const assetId = triage ? triageItem?.asset_id : order[focus] ?? selectedIds[0];
+    if (assetId) onfocusAsset?.(assetId);
+  });
   const scopeIds = $derived(
     !ready || categoryUnavailable ? [] : triage ? (triageItem ? [triageItem.asset_id] : []) : selectedIds.length ? selectedIds : order,
   );

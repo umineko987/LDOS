@@ -164,6 +164,19 @@ describe("analyzeEraDrift", () => {
     expect(report.buckets[1]?.fadingTags.map((t) => t.tag)).toEqual(["flat_color"]);
   });
 
+  it("后端判定无显著拐点时，即使相邻距离很大也不重新判定", () => {
+    const report = analyzeEraDrift([], {
+      backendEraDrift: {
+        granularity: "year",
+        inflection_points: [],
+        buckets: [
+          { label: "2023", count: 8, centroid_cosine_drift: null },
+          { label: "2024", count: 9, centroid_cosine_drift: 0.86 },
+        ],
+      },
+    });
+    expect(report.inflection).toBeNull();
+  });
   it("无明显波动或单桶数据时不误报拐点", () => {
     const steady = analyzeEraDrift([
       { assetId: "s1", publishedAt: utc("2021-02-01T00:00:00Z"), styleVector: [1, 0] },

@@ -72,6 +72,8 @@ describe("nextStage / attentionStages", () => {
     expect(nextStage(railStages([]))).toBe("collect");
     const done = railStages(DATASET_STAGES.map((name) => stage({ stage: name, input: 1, output: 1, status: "succeeded" })));
     expect(nextStage(done)).toBe("export");
+    expect(nextStage(done.map((item) => item.stage === "export" ? { ...item, status: "idle" } : item))).toBe("atlas");
+    expect(nextStage(done.map((item) => item.stage === "export" ? { ...item, status: "running" } : item))).toBe("export");
   });
 
   it("列出运行中、需重跑和失败的段", () => {

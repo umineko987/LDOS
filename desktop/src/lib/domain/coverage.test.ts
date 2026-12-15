@@ -49,9 +49,7 @@ describe("analyzeCharacterForms (TF-IDF Lift 形态/服装矩阵)", () => {
       triggerWord: "sks",
       characterPrior: mikuPrior,
       brief: createTrainingBrief({
-        characterMode: "multi_form",
         targetEntities: [{ kind: "character", canonicalTag: "hatsune_miku", displayName: "Miku" }],
-        formTriggers: { "2": "sks_swimsuit" },
       }),
       categoryOf: (tag) => (tag === "hatsune_miku" ? "character" : "general"),
     });
@@ -70,7 +68,6 @@ describe("analyzeCharacterForms (TF-IDF Lift 形态/服装矩阵)", () => {
     expect(school.signatureTags.map((t) => t.tag)).not.toContain("watermark");
 
     const swim = matrix.clusters[1]!;
-    expect(swim.formTrigger).toBe("sks_swimsuit");
     expect(swim.signatureTags.map((t) => t.tag)).toContain("swimsuit");
     expect(matrix.effectiveFormCount).toBeGreaterThan(1);
     expect(matrix.effectiveFormCount).toBeLessThan(2);
@@ -87,7 +84,7 @@ describe("analyzeCharacterForms (TF-IDF Lift 形态/服装矩阵)", () => {
       tags: ["1girl", "red_eyes", "neon_exo_suit", "holo_cloak"],
     }));
     const ocMatrix = analyzeCharacterForms(ocAssets, {
-      brief: createTrainingBrief({ unlistedOc: true, formTriggers: { neon_exo_suit: "oc_cyber" } }),
+      brief: createTrainingBrief({ unlistedOc: true }),
     });
     expect(ocMatrix.clusters[0]?.status).toBe("dominant");
     expect(ocMatrix.clusters[0]?.signatureTags.map((t) => t.tag)).toEqual(["holo_cloak", "neon_exo_suit"]);
@@ -99,12 +96,19 @@ describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
     const customKnowledge = createKnowledgeLookup({
       tags: [
         {
-          canonicalTag: "starlit_balcony",
+          canonicalTag: "studio_lighting",
           loraSlot: "environment_lighting",
           danbooruCategory: "general",
           otherNames: [],
           implies: [],
           nearSynonyms: [],
+        },
+        {
+          canonicalTag: "urban_skyline",
+          aliasOf: "cityscape",
+          loraSlot: "environment_lighting",
+          danbooruCategory: "general",
+          otherNames: [], implies: [], nearSynonyms: [],
         },
       ],
     });
@@ -114,13 +118,13 @@ describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
       ...Array.from({ length: 7 }, (_, i) => ({
         assetId: `a${i}`,
         author: "artist_dom",
-        tags: ["1girl", "looking_at_viewer", "upper_body", "white_background"],
+        tags: ["1girl", "looking_at_viewer", "upper_body", "white_background", "studio_lighting"],
       })),
-      // 1 张全身复杂场景（通过外部知识库识别为 environment_lighting）
+      // 外部词典的 environment_lighting 不能独自证明场景复杂。
       {
         assetId: "a7",
         artists: ["artist_other_1"],
-        tags: ["1girl", "looking_at_viewer", "full_body", "starlit_balcony"],
+        tags: ["1girl", "looking_at_viewer", "full_body", "studio_lighting"],
       },
       // 1 张牛仔景别、未知视角/背景，通过 artist category 标签识别画师
       {
@@ -130,7 +134,7 @@ describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
       // 1 张无作者的近景背影
       {
         assetId: "a9",
-        tags: ["1girl", "from_behind", "close-up", "detailed_background"],
+        tags: ["1girl", "from_behind", "close-up", "urban_skyline", "studio_lighting"],
       },
     ];
 
@@ -140,6 +144,9 @@ describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
       categoryOf: (tag) => (tag === "artist_other_2" ? "artist" : "general"),
     });
 
+    expect(radar.background.map(({ key, count }) => [key, count])).toEqual([
+      ["simple", 7], ["complex", 1], ["unspecified", 2],
+    ]);
     expect(radar.authorDiversity.knownAuthorCount).toBe(9);
     expect(radar.authorDiversity.dominantAuthor).toBe("artist_dom");
     expect(radar.authorDiversity.dominantShare).toBeCloseTo(7 / 9, 4);
@@ -153,6 +160,17 @@ describe("analyzeCoverageRadar (四轴覆盖雷达)", () => {
     expect(radar.gaps).not.toContain("missing_side_back_views");
   });
 
+  it("少数有署名的图片不代表全库，不提示画师垄断或生成排除补采", () => {
+    const assets = Array.from({ length: 10 }, (_, i) => ({
+      assetId: String(i), tags: ["white_background"], author: i < 3 ? "same_artist" : null,
+    }));
+    const report = analyzeDatasetCoverage({ kind: "character", assets, triggerWord: "my hero" });
+    expect(report.radar.authorDiversity).toMatchObject({ knownAuthorShare: 0.3, dominantShare: 1, singleArtistDominant: false });
+    expect(report.gaps).not.toContain("single_artist_dominance");
+    expect(report.backfillQueries.map((q) => q.query)).toContain("my_hero full_body");
+    expect(report.backfillQueries.some((q) => q.query.includes("-same_artist"))).toBe(false);
+    expect(analyzeCoverageRadar(assets.slice(0, 6)).authorDiversity.singleArtistDominant).toBe(true);
+  });
   it("检测缺失侧背视角与低特写占比，且多样数据集返回空缺口", () => {
     const diverse: CoverageAsset[] = [
       { assetId: "1", author: "a1", tags: ["looking_at_viewer", "close-up", "detailed_background"] },
@@ -200,14 +218,10 @@ describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
     );
 
     const sameFaceQuery = report.backfillQueries.find((q) => q.gap === "same_face_contamination");
-    expect(sameFaceQuery?.query).toBe(
-      "ask_(askzy) (scenery OR 1boy OR multiple_others) -original_oc_girl -chibi -comic",
-    );
+    expect(sameFaceQuery?.query).toBe("ask_(askzy) -original_oc_girl");
     const sceneryQuery = report.backfillQueries.find((q) => q.gap === "missing_scenery");
-    expect(sceneryQuery?.query).toBe("ask_(askzy) no_humans scenery -comic -4koma");
-    expect(report.backfillQueries.find((q) => q.gap === "simple_background_bias")?.query).toContain(
-      "-simple_background -white_background",
-    );
+    expect(sceneryQuery?.query).toBe("ask_(askzy) scenery");
+    expect(report.backfillQueries.find((q) => q.gap === "simple_background_bias")?.query).toBe("ask_(askzy) detailed_background");
   });
 
   it("Character 模式组合缺口生成强 Booru 补采查询，OC 模式切到 Pixiv 且不伪造 Danbooru 标签", () => {
@@ -234,28 +248,27 @@ describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
       }),
     });
 
-    expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.query).toBe(
-      "char_tag solo full_body -simple_background -white_background -chibi -comic",
-    );
-    expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.reasonCode).toBe(
-      "low_full_body_and_simple_bg",
-    );
-    expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")?.query).toBe(
-      "char_tag solo -same_artist -chibi -comic",
-    );
+    for (const item of charReport.backfillQueries) {
+      expect(item.site).toBe("danbooru");
+      expect(item.query.split(" ")).toEqual(["char_tag", expect.any(String)]);
+      expect(item.excludeTags).toEqual(item.query.split(" ").filter((tag) => tag.startsWith("-")));
+    }
+    expect(charReport.backfillQueries.find((q) => q.gap === "low_full_body")?.query).toBe("char_tag full_body");
+    expect(charReport.backfillQueries.find((q) => q.gap === "simple_background_bias")?.query).toBe("char_tag detailed_background");
+    expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")?.query).toBe("char_tag -same_artist");
     expect(charReport.backfillQueries.find((q) => q.gap === "single_artist_dominance")).toMatchObject({
       reasonCode: "single_artist_dominance",
       reasonParams: { author: "same_artist" },
     });
     expect(charReport.backfillQueries.find((q) => q.gap === "tail_outfit")?.query).toBe(
-      "char_tag solo kimono -chibi -comic",
+      "char_tag kimono",
     );
     expect(charReport.backfillQueries.find((q) => q.gap === "tail_outfit")).toMatchObject({
       reasonCode: "tail_outfit",
       reasonParams: { label: "kimono", count: 1, maxImages: 6 },
     });
     expect(charReport.backfillQueries.find((q) => q.gap === "dominant_outfit")?.query).toBe(
-      "char_tag solo -school_uniform -chibi -comic",
+      "char_tag -school_uniform",
     );
     expect(charReport.backfillQueries.find((q) => q.gap === "dominant_outfit")).toMatchObject({
       reasonCode: "dominant_outfit",
@@ -319,8 +332,7 @@ describe("analyzeStyleSubjectDiversity & buildBackfillQueries", () => {
         gaps: ["simple_background_bias", "low_full_body"],
       },
     });
-    expect(conceptQueries.map((q) => q.gap)).toEqual(["simple_background_bias", "low_full_body"]);
-    expect(conceptQueries.map((q) => q.reasonCode)).toEqual(["simple_background_bias", "low_full_body"]);
+    expect(conceptQueries.map((q) => q.query)).toEqual(["cyberpunk_visor full_body", "cyberpunk_visor detailed_background"]);
 
     // Concept brief 锚定 conceptCoreTags，且 composition 模式不误报景别/角度缺口
     const compConcept = analyzeDatasetCoverage({

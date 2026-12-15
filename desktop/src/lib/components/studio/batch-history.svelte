@@ -29,6 +29,14 @@
     edit: m.studio_batch_edit,
   };
 
+  function batchLabel(batch: CaptionBatchSummary) {
+    if (batch.track === "prose" && batch.kind === "ops") {
+      if (batch.params.action === "import") return m.prose_imported();
+      if (batch.params.action === "replace") return m.prose_replace();
+      if (batch.params.action === "cleanup") return m.prose_cleanup();
+    }
+    return KIND_LABEL[batch.kind]();
+  }
   const rows = $derived((batches ?? []).slice(0, ROWS));
   const now = $derived.by(() => {
     void batches;
@@ -56,7 +64,7 @@
         {@const undone = batch.undone_at !== null}
         <li class="flex h-7 items-center gap-2 text-xs" data-batch={batch.batch_id} data-kind={batch.kind} data-undone={undone}>
           <span class={cn("min-w-0 flex-1 truncate", undone ? "text-fg3 line-through" : "text-fg2")}>
-            {KIND_LABEL[batch.kind]()}
+            {batchLabel(batch)}
             <span class="text-fg3 tabular-nums">· {m.studio_history_changed({ count: batch.changed_count })}</span>
           </span>
           <span class="text-2xs text-fg3" title={formatTimestamp(batch.created_at, i18n.current)}>
@@ -68,7 +76,7 @@
             <button
               type="button"
               class="flex size-5 items-center justify-center rounded-sm text-fg3 hover:bg-bg3 hover:text-fg disabled:opacity-40"
-              aria-label={m.studio_history_undo({ kind: KIND_LABEL[batch.kind]() })}
+              aria-label={m.studio_history_undo({ kind: batchLabel(batch) })}
               title={m.captions_undo()}
               disabled={locked || pending !== null}
               data-action="undo"

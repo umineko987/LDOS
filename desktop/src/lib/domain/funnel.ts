@@ -67,9 +67,11 @@ export function railStages(funnel: readonly FunnelStage[] | undefined): RailStag
   });
 }
 
-/** 首页卡片点进去的阶段：第一段还没完成（未开始、运行中、需重跑、失败）的；全部完成时到导出。 */
-export function nextStage(stages: readonly RailStage[]): PipelineStage {
-  return stages.find((stage) => stage.status !== "done")?.stage ?? "export";
+/** 首次导出前先进入图谱。已导出或已有导出任务时保留导出落点。 */
+export function nextStage(stages: readonly RailStage[]): OrderedStage {
+  const next = stages.find((stage) => stage.status !== "done");
+  if (next?.stage === "export" && next.status === "idle") return "atlas";
+  return next?.stage ?? "export";
 }
 
 /** 需要留意的段（运行中、需重跑、失败），首页卡片的提示行用。 */

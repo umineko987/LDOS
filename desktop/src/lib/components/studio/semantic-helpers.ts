@@ -13,7 +13,7 @@ import type {
 } from "#lib/api/queries/knowledge-studio.ts";
 import type { TaggerCandidates } from "#lib/api/queries/tagger.ts";
 import { dedupe, normalizeTag } from "#lib/domain/captions.ts";
-import type { CharacterFormMatrix } from "#lib/domain/coverage.ts";
+import { backfillTarget } from "#lib/domain/coverage.ts";
 import type { BiasGapHint, CandidateScoreRow } from "#lib/domain/distill.ts";
 import { parseTagList } from "#lib/domain/export-plan.ts";
 import {
@@ -32,23 +32,21 @@ import { primaryTargetEntity, type TrainingBrief } from "#lib/domain/training-br
 
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
 
-/** 生成指向在线采集页的 hash 路由链接（预填 ?q=... 与可选 &kind=...）。 */
+/** 生成指向在线采集页的 hash 路由链接（预填 ?q=... 与可选 &kind=...&site=...）。 */
 export function collectOnlineHref(
   datasetId: string,
   query?: string,
   entityKind?: "character" | "artist" | "tag",
+  site?: "danbooru" | "pixiv",
 ): string {
   const base = `#/datasets/${encodeURIComponent(datasetId)}/collect/online`;
   const params = new URLSearchParams();
   const cleanQuery = query?.trim();
   if (cleanQuery) params.set("q", cleanQuery);
   if (entityKind) params.set("kind", entityKind);
+  if (site) params.set("site", site);
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
-}
-
-function formatDanbooruToken(tag: string): string {
-  return tag.trim().replace(/\s+/g, "_");
 }
 
 /** 根据 Bias Guard 缺口提示与训练简报生成定向补采查询词（OC 一等公民，绝不编造 Danbooru 角色标签）。 */
@@ -57,59 +55,23 @@ export function biasGuardBackfillQuery(
   gapHint: BiasGapHint | undefined,
   kind: DatasetKind,
   brief?: TrainingBrief | null,
+  triggerWord?: string,
 ): string {
-  const isOc = Boolean(brief?.unlistedOc);
-  const entity = brief
-    ? primaryTargetEntity(brief, kind === "style" ? "artist" : kind === "concept" ? "concept" : "character")
-    : null;
-  const anchorRaw = isOc
-    ? (entity?.displayName ?? "")
-    : (entity?.canonicalTag ?? (kind === "concept" ? (brief?.conceptCoreTags[0] ?? "") : ""));
-  const anchor = isOc ? anchorRaw.trim() : formatDanbooruToken(anchorRaw);
-  const base = anchor ? [anchor] : [];
-  const clean = isOc ? [] : ["-chibi", "-comic"];
-
+  const { anchor, query } = backfillTarget({ kind, brief, triggerWord });
   switch (gapHint) {
-    case "background_simple_leak":
-      return (isOc
-        ? [...base, "背景"]
-        : [...base, "detailed_background", "-simple_background", "-white_background", ...clean]
-      ).filter(Boolean).join(" ");
     case "background_environment_monotony":
-      return (isOc
-        ? [...base, "風景 背景"]
-        : [...base, "(outdoors OR indoors OR scenery)", `-${formatDanbooruToken(tag)}`, ...clean]
-      ).filter(Boolean).join(" ");
+      return query("scenery", "風景 背景");
     case "composition_camera_angle":
-      return (isOc
-        ? [...base, "横顔 OR 後ろ姿"]
-        : [...base, "(profile OR from_behind OR from_side)", ...clean]
-      ).filter(Boolean).join(" ");
+      return query("from_behind", "横顔 OR 後ろ姿");
     case "composition_framing":
-      return (isOc
-        ? [...base, "全身"]
-        : [...base, "full_body", ...clean]
-      ).filter(Boolean).join(" ");
     case "composition_subject_count":
-      return (isOc
-        ? [...base, "全身 背景"]
-        : [...base, "(full_body OR detailed_background)", ...clean]
-      ).filter(Boolean).join(" ");
+      return query("full_body", "全身");
     case "pose_expression_monotony":
-      return (isOc
-        ? [...base, "ポーズ"]
-        : [...base, "(dynamic_pose OR sitting OR walking)", `-${formatDanbooruToken(tag)}`, ...clean]
-      ).filter(Boolean).join(" ");
+      return query("dynamic_pose", "ポーズ");
     case "style_downsample_character":
-      return (isOc
-        ? [...base, "風景 OR 男子"]
-        : [...base, "(scenery OR 1boy OR multiple_others)", `-${formatDanbooruToken(tag)}`, ...clean]
-      ).filter(Boolean).join(" ");
+      return query(anchor ? "-" + tag : "scenery", "風景 OR 男子");
     default:
-      return (isOc
-        ? [...base, "背景"]
-        : [...base, "detailed_background", ...clean]
-      ).filter(Boolean).join(" ");
+      return query("detailed_background", "背景");
   }
 }
 
@@ -258,14 +220,12 @@ export interface DistillPersonalCardOptions {
   readonly expectedAbsorbed?: readonly ExpectedAbsorbedTag[];
   readonly captions?: readonly PreflightCaption[] | null;
   readonly knowledge?: KnowledgeLookup | null;
-  readonly forms?: CharacterFormMatrix | null;
   readonly artistPrior?: ArtistPriorProfile | null;
 }
 
 /**
  * 将当前策展完毕的数据集提炼为 Tier 3 本地可复用实体档案草稿：
  * - looks：优先收集已吸收的 identity_permanent 标签与高共现固有外貌词；
- * - outfit_clusters：收集 Atlas 形态矩阵里的服装簇签名；
  * - style_medium_tags：收集高共现的 style_medium 标签与画师先验介质词。
  */
 export function buildDistilledPersonalCard(options: DistillPersonalCardOptions): KnowledgePersonalCard {
@@ -278,7 +238,6 @@ export function buildDistilledPersonalCard(options: DistillPersonalCardOptions):
     expectedAbsorbed = [],
     captions = null,
     knowledge = null,
-    forms = null,
     artistPrior = null,
   } = options;
 
@@ -332,12 +291,6 @@ export function buildDistilledPersonalCard(options: DistillPersonalCardOptions):
     }
   }
 
-  const outfitClusters = (forms?.clusters ?? []).slice(0, 12).map((cluster) => ({
-    label: cluster.label,
-    count: cluster.count,
-    tags: cluster.signatureTags.map((sig) => sig.tag),
-    ...(cluster.formTrigger ? { trigger: cluster.formTrigger } : {}),
-  }));
 
   const name = (primary?.displayName || datasetName || triggerWord).trim() || datasetId;
   const canonicalTag = (primary?.canonicalTag || triggerWord || datasetName).trim();
@@ -348,7 +301,6 @@ export function buildDistilledPersonalCard(options: DistillPersonalCardOptions):
     canonical_tag: canonicalTag,
     is_oc: Boolean(brief?.unlistedOc || !primary),
     looks: dedupe(looksPool).slice(0, 24),
-    outfit_clusters: outfitClusters,
     style_medium_tags: dedupe(stylePool).slice(0, 16),
     source_dataset_id: datasetId,
     notes: "",

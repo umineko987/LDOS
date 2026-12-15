@@ -142,6 +142,8 @@
           drift: report.inflection.drift.toFixed(2),
         })}
       </span>
+    {:else}
+      <span class="text-2xs text-fg2">{m.atlas_era_stable()}</span>
     {/if}
 
     {#if activeRising.length > 0 || activeFading.length > 0}
@@ -205,6 +207,8 @@
       <Button type="button" size="xs" variant="ghost" onclick={resetRange}>
         {m.atlas_era_reset_window()}
       </Button>
+    {:else if expanded}
+      <span class="text-2xs text-fg3">{m.atlas_era_select_hint()}</span>
     {/if}
   </div>
 
@@ -242,7 +246,13 @@
                   : "border-transparent hover:border-line2 hover:bg-bg2/60",
             )}
             aria-pressed={inRange}
-            title={`${bucket.label} · ${bucket.count}${bucket.driftVsPrev !== null ? ` · Δ${bucket.driftVsPrev.toFixed(2)}` : ""}`}
+            title={bucket.driftVsPrev !== null
+              ? m.atlas_era_bucket_tooltip_drift({
+                  label: bucket.label,
+                  count: bucket.count,
+                  drift: bucket.driftVsPrev.toFixed(2),
+                })
+              : m.atlas_era_bucket_tooltip({ label: bucket.label, count: bucket.count })}
             data-testid="atlas-era-bucket"
             data-bucket={bucket.key}
             onclick={(event) => clickBucket(idx, event.shiftKey)}

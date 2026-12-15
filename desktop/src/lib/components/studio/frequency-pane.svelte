@@ -328,9 +328,9 @@
 
   function backfillLinkFor(entry: SemanticDistillTag): string | null {
     if (!distillCtx?.datasetId || !effectiveKind) return null;
-    const q = biasGuardBackfillQuery(entry.tag, entry.gapHint, effectiveKind, distillCtx.brief);
+    const q = biasGuardBackfillQuery(entry.tag, entry.gapHint, effectiveKind, distillCtx.brief, table.trigger?.tag);
     const kindParam = effectiveKind === "style" ? "artist" : effectiveKind === "character" ? "character" : "tag";
-    return collectOnlineHref(distillCtx.datasetId, q, kindParam);
+    return collectOnlineHref(distillCtx.datasetId, q, kindParam, distillCtx.brief?.unlistedOc ? "pixiv" : "danbooru");
   }
 
   const modeOptions = $derived([

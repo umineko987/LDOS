@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { frequencyTable } from "./captions.ts";
 import {
   classifyKeepForPromptBucket,
   cooccurrenceBand,
   detectCaptionStyle,
-  distillFromFrequencyTable,
   distillSemanticTags,
-  distillTags,
   findSubThresholdRepairs,
   isNoisyPlatformTag,
   isWatermarkOrCreditTag,
@@ -40,173 +37,6 @@ describe("cooccurrenceBand & noisy tag detectors", () => {
   });
 });
 
-describe("distillTags (向后兼容 + 强 Booru 偏置与反模式防护)", () => {
-  const sampleEntries = [
-    { tag: "sks", count: 20, category: "character" as const },
-    { tag: "hatsune_miku", count: 18, category: "character" as const },
-    { tag: "blue_hair", count: 16, category: "general" as const },
-    { tag: "smile", count: 10, category: "general" as const },
-    { tag: "ask_(askzy)", count: 8, category: "artist" as const },
-    { tag: "watermark", count: 8, category: "general" as const },
-    { tag: "highres", count: 18, category: "meta" as const },
-    { tag: "rare_prop", count: 1, category: "general" as const },
-    { tag: "mid_pose", count: 3, category: "general" as const },
-  ];
-
-  it("character 类型：建议清理 >=75% 固有角色外貌与噪声元标签，保留变化特征并保护触发词", () => {
-    const result = distillTags({
-      kind: "character",
-      total: 20,
-      entries: sampleEntries,
-      triggerWord: "sks",
-      blacklist: ["highres"],
-    });
-
-    expect(result.counts).toEqual({
-      core: 4,
-      variable: 3,
-      mid: 1,
-      tail: 1,
-      recommended: 4,
-      pendingRecommended: 3,
-    });
-
-    const trigger = result.bands.core.find((item) => item.tag === "sks");
-    expect(trigger?.protectedTrigger).toBe(true);
-    expect(trigger?.recommended).toBe(false);
-
-    expect(result.recommended.map((item) => item.tag)).toEqual([
-      "hatsune_miku",
-      "highres",
-      "blue_hair",
-      "watermark",
-    ]);
-    expect(result.pendingRecommended.map((item) => item.tag)).toEqual([
-      "hatsune_miku",
-      "blue_hair",
-      "watermark",
-    ]);
-    expect(result.bands.variable.find((item) => item.tag === "smile")?.recommended).toBe(false);
-  });
-
-  it("强 Booru 防呆：即使未安装知识包，也绝不把 1girl/solo/looking_at_viewer/upper_body/simple_background/chibi/sketch 标为删标签", () => {
-    const result = distillTags({
-      kind: "character",
-      total: 20,
-      triggerWord: "sks",
-      entries: [
-        { tag: "sks", count: 20, category: "character" },
-        { tag: "1girl", count: 20, category: "general" },
-        { tag: "solo", count: 19, category: "general" },
-        { tag: "looking_at_viewer", count: 18, category: "general" },
-        { tag: "upper_body", count: 17, category: "general" },
-        { tag: "simple_background", count: 16, category: "general" },
-        { tag: "white_background", count: 16, category: "general" },
-        { tag: "smile", count: 16, category: "general" },
-        { tag: "school_uniform", count: 18, category: "general" },
-        { tag: "glasses", count: 18, category: "general" },
-        { tag: "painterly", count: 18, category: "general" },
-        { tag: "chibi", count: 18, category: "general" },
-        { tag: "4koma", count: 16, category: "general" },
-        { tag: "sketch", count: 16, category: "general" },
-        { tag: "monochrome", count: 16, category: "general" },
-        { tag: "blue_hair", count: 19, category: "general" },
-        { tag: "watermark", count: 5, category: "general" },
-      ],
-    });
-
-    expect(result.recommended.map((item) => item.tag)).toEqual(["blue_hair", "watermark"]);
-    expect(result.bands.core.find((item) => item.tag === "1girl")?.biasGuard).toBe("composition_bias");
-    expect(result.bands.core.find((item) => item.tag === "simple_background")?.biasGuard).toBe("background_bias");
-    expect(result.bands.core.find((item) => item.tag === "smile")?.biasGuard).toBe("pose_bias");
-    expect(result.bands.core.find((item) => item.tag === "chibi")?.imageActionHint).toBe("exclude_image");
-    expect(result.bands.core.find((item) => item.tag === "monochrome")?.imageActionHint).toBe("exclude_image");
-  });
-
-  it("lock_signature_outfit 模式下高频服装允许吸收，body_only 下则保留", () => {
-    const entries = [
-      { tag: "school_uniform", count: 18, category: "general" as const },
-      { tag: "blue_hair", count: 18, category: "general" as const },
-    ];
-    const bodyOnly = distillTags({
-      kind: "character",
-      total: 20,
-      entries,
-      brief: createTrainingBrief({ characterMode: "body_only" }),
-    });
-    expect(bodyOnly.recommended.map((item) => item.tag)).toEqual(["blue_hair"]);
-
-    const locked = distillTags({
-      kind: "character",
-      total: 20,
-      entries,
-      brief: createTrainingBrief({ characterMode: "lock_signature_outfit" }),
-    });
-    expect(locked.recommended.map((item) => item.tag)).toEqual(["blue_hair", "school_uniform"]);
-  });
-
-  it("style 类型：建议清理 artist 标签与水印/元噪声，保留角色与通用主体标签并标记内容纠缠", () => {
-    const result = distillTags({
-      kind: "style",
-      total: 20,
-      entries: sampleEntries,
-      triggerWord: "sks_style",
-    });
-
-    expect(result.recommended.map((item) => item.tag)).toEqual(["highres", "ask_(askzy)", "watermark"]);
-    expect(result.bands.core.find((item) => item.tag === "hatsune_miku")?.recommended).toBe(false);
-    expect(result.bands.core.find((item) => item.tag === "hatsune_miku")?.biasGuard).toBe("style_content_entanglement");
-    expect(result.bands.core.find((item) => item.tag === "blue_hair")?.recommended).toBe(false);
-  });
-
-  it("concept 类型：建议清理 >=75% 核心概念通用标签和元噪声，保护构图/背景标签", () => {
-    const result = distillTags({
-      kind: "concept",
-      total: 20,
-      entries: [...sampleEntries, { tag: "1girl", count: 20, category: "general" }],
-      triggerWord: "my_concept",
-    });
-
-    expect(result.recommended.map((item) => item.tag)).toEqual(["highres", "blue_hair", "watermark"]);
-    expect(result.bands.core.find((item) => item.tag === "1girl")?.recommended).toBe(false);
-    expect(result.bands.core.find((item) => item.tag === "hatsune_miku")?.recommended).toBe(false);
-  });
-
-  it("支持从 FrequencyTable 和 categoryOf 推导类别，安全保护 1girl 并跳过空标签", () => {
-    const table = frequencyTable(
-      [
-        ["sks", "1girl", "twintails", "watermark"],
-        ["sks", "1girl", "twintails"],
-        ["sks", "1girl", "twintails", "hat"],
-        ["sks", "1girl"],
-      ],
-      { triggerWord: "sks" },
-    );
-    const result = distillFromFrequencyTable(table, {
-      kind: "character",
-      triggerWord: "sks",
-      blacklist: [],
-    });
-
-    expect(result.total).toBe(4);
-    expect(result.bands.core.find((item) => item.tag === "sks")?.protectedTrigger).toBe(true);
-    // 1girl 受构图偏置保护，不再被误删；twintails (3/4 = 75%) 与 watermark 被正确建议吸收/清理
-    expect(result.bands.core.find((item) => item.tag === "1girl")?.recommended).toBe(false);
-    expect(result.bands.core.find((item) => item.tag === "1girl")?.biasGuard).toBe("composition_bias");
-    expect(result.recommended.map((item) => item.tag)).toEqual(["twintails", "watermark"]);
-
-    const custom = distillTags({
-      kind: "style",
-      total: 2,
-      entries: [
-        { tag: "  ", count: 2 },
-        { tag: "custom_artist", count: 2 },
-      ],
-      categoryOf: (tag) => (tag === "custom_artist" ? "artist" : undefined),
-    });
-    expect(custom.recommended.map((item) => item.tag)).toEqual(["custom_artist"]);
-  });
-});
 
 describe("findSubThresholdRepairs (簇内子阈值一致性修复)", () => {
   it("同簇 >=60% 达标且其余成员落在 [0.10, threshold) 时返回精确待补标列表", () => {
@@ -498,6 +328,20 @@ describe("distillSemanticTags (四象限语义解耦引擎)", () => {
     expect(keepMedium.quadrants.variable_repair.map((t) => t.tag)).toContain("thick_lineart");
   });
 
+  it("未知高频 general 标签只保留供核对，显式概念词与已知外貌仍可吸收", () => {
+    const entries = [{ tag: "custom_emblem", count: 10 }, { tag: "blue_hair", count: 9 }];
+    for (const kind of ["character", "concept"] as const) {
+      const result = distillSemanticTags({ kind, total: 10, entries, brief: createTrainingBrief() });
+      expect(result.quadrants.variable_repair).toContainEqual(
+        expect.objectContaining({ tag: "custom_emblem", autoChecked: false, actionKind: "keep" }),
+      );
+      expect(result.quadrants.absorb.map((item) => item.tag)).toEqual(kind === "character" ? ["blue_hair"] : []);
+    }
+    const explicit = distillSemanticTags({
+      kind: "concept", total: 10, entries, brief: createTrainingBrief({ conceptCoreTags: ["custom_emblem"] }),
+    });
+    expect(explicit.quadrants.absorb).toContainEqual(expect.objectContaining({ tag: "custom_emblem", autoChecked: true }));
+  });
   it("Concept 模式与 lock_signature_outfit 模式覆盖剩余分支", () => {
     const lockedChar = distillSemanticTags({
       kind: "character",
@@ -511,7 +355,6 @@ describe("distillSemanticTags (四象限语义解耦引擎)", () => {
       ],
     });
     expect(lockedChar.quadrants.absorb.map((t) => [t.tag, t.absorbReason])).toEqual([
-      ["custom_emblem", "identity_permanent_core"],
       ["school_uniform", "locked_signature_outfit"],
       ["detached_sleeves", "locked_signature_outfit"],
     ]);
@@ -525,9 +368,7 @@ describe("distillSemanticTags (四象限语义解耦引擎)", () => {
         { tag: "painterly", count: 9, category: "general" },
       ],
     });
-    expect(concept.quadrants.absorb.map((t) => [t.tag, t.absorbReason])).toEqual([
-      ["glowing_runes", "core_concept_trait"],
-    ]);
+    expect(concept.quadrants.absorb).toEqual([]);
     expect(concept.quadrants.bias_guard.map((t) => t.tag)).toEqual(["1girl"]);
   });
 
@@ -627,18 +468,6 @@ describe("distillSemanticTags (四象限语义解耦引擎)", () => {
       "An anime illustration of a girl walking outdoors along a tree-lined street during sunset.",
     ];
 
-    const nlDistill = distillTags({
-      kind: "character",
-      total: 3,
-      captions: nlCaptions,
-      entries: [
-        { tag: "1girl", count: 3, category: "general" },
-        { tag: "blue_hair", count: 3, category: "general" },
-      ],
-    });
-    expect(nlDistill.captionStyle).toBe("natural_language");
-    expect(nlDistill.naturalLanguageMode).toBe(true);
-    expect(nlDistill.recommended).toEqual([]);
 
     const nlSemantic = distillSemanticTags({
       kind: "character",

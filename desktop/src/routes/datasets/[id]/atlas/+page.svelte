@@ -1,6 +1,8 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
 
@@ -21,16 +23,14 @@
     type AtlasLens,
   } from "#lib/api/queries/atlas.ts";
   import { captionsQuery } from "#lib/api/queries/captions.ts";
-  import { datasetKeys, updateDataset, type DatasetDetail } from "#lib/api/queries/datasets.ts";
   import {
     buildKnowledgeLookupFromResolved,
     datasetProvenanceQuery,
     datasetSameFaceAuditQuery,
     knowledgeKeys,
-    knowledgeStatusQuery,
-    resolveKnowledgeTags,
     runDatasetSameFaceAudit,
   } from "#lib/api/queries/knowledge.ts";
+  import { knowledgeTarget, resolveKnowledgeTagsQuery } from "#lib/api/queries/knowledge-studio.ts";
   import AtlasPanel from "#lib/components/atlas/atlas-panel.svelte";
   import AtlasStage from "#lib/components/atlas/atlas-stage.svelte";
   import AtlasStatus from "#lib/components/atlas/atlas-status.svelte";
@@ -38,6 +38,7 @@
   import EraDriftStrip from "#lib/components/atlas/era-drift-strip.svelte";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import Segmented from "#lib/components/segmented.svelte";
+  import { Button } from "#lib/components/ui/button/index.ts";
   import {
     applySelection,
     buildAtlasModel,
@@ -64,7 +65,7 @@
   import { KEY_ZOOM_STEP } from "#lib/domain/atlas-view.ts";
   import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
   import { analyzeEraDrift, type EraDriftAsset } from "#lib/domain/era-drift.ts";
-  import { readTrainingBrief, withFormTrigger, withTrainingBrief } from "#lib/domain/training-brief.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import type { Job } from "#lib/events/bus.ts";
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { buildColorOverlay } from "#lib/gfx/atlas/scene.ts";
@@ -117,12 +118,7 @@
     ...datasetSameFaceAuditQuery(api, id),
     enabled: hasMap && datasetKind === "style",
   }));
-  const knowledgeStatusQ = createQuery(() => ({
-    ...knowledgeStatusQuery(api),
-    enabled: hasMap,
-  }));
-
-  // 收集当前数据集高频标签（最多 300 个），在离线知识包已安装时批量解析成完整 8 槽位词表。
+  // 未安装离线包时仍要解析个人标签偏好。
   const topDatasetTags = $derived.by(() => {
     const items = captionsQ.data?.list.items;
     if (!items?.length) return [];
@@ -139,17 +135,12 @@
       .map(([tag]) => tag);
   });
 
-  const resolvedTagsQ = createQuery(() => {
-    const tags = topDatasetTags;
-    const installed = Boolean(knowledgeStatusQ.data?.installed);
-    const sig = `${tags.length}:${tags.slice(0, 6).join(",")}`;
-    return {
-      queryKey: knowledgeKeys.tagsResolve(id, sig),
-      enabled: hasMap && installed && tags.length > 0,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        resolveKnowledgeTags(api, { dataset_id: id, tags }, signal),
-    };
-  });
+  const resolvedTagsQ = createQuery(() =>
+    resolveKnowledgeTagsQuery(api, hasMap ? topDatasetTags : [], {
+      datasetId: id,
+      entityTag: knowledgeTarget(brief, dataset.kind, dataset.triggerWord, dataset.name).tag,
+    }),
+  );
 
   const knowledgeLookup = $derived(buildKnowledgeLookupFromResolved(resolvedTagsQ.data));
 
@@ -261,7 +252,8 @@
   });
 
   const eraAssets = $derived.by<EraDriftAsset[]>(() => {
-    if (!model) return [];
+    if (model?.lens !== "style" || !model.eraDrift) return [];
+    const dated = new Set(model.eraDrift.buckets.flatMap((bucket) => bucket.asset_ids ?? []));
     const out: EraDriftAsset[] = [];
     for (let i = 0; i < model.count; i += 1) {
       if (isRemoved(model, pending, i)) continue;
@@ -270,20 +262,18 @@
       const publishedAt = Number.isFinite(modelTs) ? modelTs : (provenanceByAsset[assetId]?.published_at ?? null);
       out.push({
         assetId,
-        publishedAt,
+        publishedAt: dated.has(assetId) ? publishedAt : null,
         tags: captionsByAsset.get(assetId)?.tags ?? provenanceByAsset[assetId]?.tags ?? [],
-        vectorRow: model.vectorRow[i]!,
       });
     }
     return out;
   });
 
   const eraReport = $derived.by(() => {
-    if (!model || !eraAssets.length) return null;
+    if (model?.lens !== "style" || !model.eraDrift || !eraAssets.length) return null;
     const report = analyzeEraDrift(eraAssets, {
-      vectors: model.vectors,
       knowledge: knowledgeLookup,
-      backendEraDrift: model.eraDrift ?? undefined,
+      backendEraDrift: model.eraDrift,
     });
     return report.datedAssets >= 2 && report.buckets.length >= 2 ? report : null;
   });
@@ -469,26 +459,9 @@
   }
 
   function openBackfill(queryText: string, site: "danbooru" | "pixiv") {
-    const entityKind = datasetKind === "style" ? "artist" : "character";
+    const entityKind = datasetKind === "style" ? "artist" : datasetKind === "concept" ? "tag" : "character";
     const params = new URLSearchParams({ q: queryText, kind: entityKind, site });
     void goto(`#/datasets/${encodeURIComponent(id)}/collect/online?${params.toString()}`);
-  }
-
-  async function saveFormTrigger(formKey: string, trigger: string) {
-    try {
-      const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
-      const baseConfig = latestDetail?.config ?? dataset.detail?.config;
-      const nextBrief = withFormTrigger(readTrainingBrief(baseConfig), formKey, trigger);
-      const updated = await updateDataset(api, id, { config: withTrainingBrief(baseConfig, nextBrief) });
-      client.setQueryData(datasetKeys.detail(id), updated);
-      void client.invalidateQueries({ queryKey: datasetKeys.list() });
-      const clean = trigger.trim();
-      toast.success(
-        clean ? m.atlas_form_trigger_saved({ trigger: clean }) : m.atlas_form_trigger_cleared(),
-      );
-    } catch (error) {
-      toast.error(m.atlas_form_trigger_failed({ reason: apiErrorMessage(error) }));
-    }
   }
 
   function undoDecision(datasetId: string, ids: readonly string[], restoring: boolean) {
@@ -663,6 +636,9 @@
         />
       </div>
     {/if}
+    <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="atlas-next-stage">
+      {m.atlas_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+    </Button>
   </div>
 
   <AtlasStatus
@@ -707,7 +683,6 @@
         {liveTotal}
         method={atlas?.run?.method ?? null}
         {datasetKind}
-        {brief}
         {lens}
         {carriedSelection}
         {selection}
@@ -735,7 +710,6 @@
         onshowremoved={(show) => (showRemoved = show)}
         onrunsameface={(force) => void runSameFaceAudit(force)}
         onbackfill={openBackfill}
-        onsaveformtrigger={saveFormTrigger}
       />
     </div>
   {/if}

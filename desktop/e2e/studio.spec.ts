@@ -93,7 +93,7 @@ test("来源内查询、全选、预览并写入批量标签，toast 可撤销",
   const batch = page.getByTestId("studio-history").locator('[data-kind="ops"]');
   await expect(batch).toHaveAttribute("data-undone", "false");
 
-  await toast(page, `已改写 ${WITH_HAT} 张 caption`).getByRole("button", { name: "撤销" }).click();
+  await toast(page, `已改写 ${WITH_HAT} 张标注`).getByRole("button", { name: "撤销" }).click();
   await expect(toast(page, `已撤销，恢复了 ${WITH_HAT} 张`)).toBeVisible();
   await expect(count(page)).toHaveAttribute("data-count", String(WITH_HAT));
   await expect(batch).toHaveAttribute("data-undone", "true");
@@ -236,6 +236,48 @@ test("逐张编辑使用版本，Z 按顺序撤销每次改动", async ({ page }
   await expect(cell(page, 1)).toHaveAttribute("data-focused", "true");
 });
 
+test("图库子目录仅清理当前描述，预览后仍按原版本写入", async ({ page }) => {
+  source = library.addSource({ name: "图库", tree: { here: 1, elsewhere: 1 } });
+  const folder = source.directories.here!;
+  const id = assetIds(folder)[0]!;
+  studio.seed(id, WITH_HAT_TEXT);
+  await install(page);
+  let text = "This image shows a bird, in flight.";
+  let version = "p1";
+  const writes: unknown[] = [];
+  const directories: (string | null)[] = [];
+  await page.route((url) => url.pathname === sourceApi() + "/captions" && url.searchParams.get("track") === "prose", (route) => {
+    directories.push(new URL(route.request().url()).searchParams.get("directory_id"));
+    const item = { asset_id: id, name: "a.png", state: "normal", tags: [], text, version };
+    return route.fulfill({ json: { source_id: source.sourceId, etag: version, trigger_word: "", items: [item] } });
+  });
+  await page.route("**" + sourceApi() + "/captions/prose-ops", (route) => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    const after = "a bird, in flight.";
+    const samples = [{ asset_id: id, before: [text], after: [after] }];
+    if (!body.dry_run) { text = after; version = "p2"; }
+    return route.fulfill({ json: {
+      samples, batch_id: null, dry_run: body.dry_run,
+      stats: { new: 0, changed: 1, total: 1, written: body.dry_run ? 0 : 1, conflicts: 0, failed: 0, skipped: 0 },
+    } });
+  });
+  await page.goto(review() + "?directory=" + folder);
+  await page.getByTestId("studio-track").locator('[data-value="prose"]').click();
+  await expect(page.getByTestId("prose-import")).toHaveCount(0);
+  await expect(page.getByTestId("prose-tags")).toHaveText(WITH_HAT_TEXT);
+  await page.getByTestId("prose-batch").click();
+  await page.getByTestId("prose-dialog").locator('[data-value="cleanup"]').click();
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-samples")).toContainText("a bird, in flight.");
+  version = "p2";
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-editor")).toHaveValue("a bird, in flight.");
+  expect(new Set(directories)).toEqual(new Set([folder]));
+  const body = { action: "cleanup", asset_ids: [id], expected_versions: { [id]: "p1" } };
+  expect(writes).toEqual([{ ...body, dry_run: true }, { ...body, dry_run: false }]);
+  expect(studio.files(id)?.content).toBe(WITH_HAT_TEXT);
+});
 test("文件夹审核：保留、回收图和同名 TXT、撤销；失败时不移动当前图", async ({ page }) => {
   const folder = "alpha 精选图";
   const tree = library.addSource({ name: "来源合集", tree: { [folder]: 2, [`${folder}/nested 子目录`]: 1, [`其它/${folder}`]: 1, "其它": 0 } });
