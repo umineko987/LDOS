@@ -22,10 +22,14 @@
     assets: readonly Pick<EraDriftAsset, "assetId" | "publishedAt">[];
     busy: boolean;
     onselectwindow: (assetIds: readonly string[]) => void;
-    onexcludeoutside: (assetIds: readonly string[]) => void;
+    onreviewwindow: (draft: {
+      readonly label: string;
+      readonly includedAssetIds: readonly string[];
+      readonly excludedAssetIds: readonly string[];
+    }) => void;
   }
 
-  let { report, assets, busy, onselectwindow, onexcludeoutside }: Props = $props();
+  let { report, assets, busy, onselectwindow, onreviewwindow }: Props = $props();
 
   let expanded = $state(true);
   let startIdx = $state<number | null>(null);
@@ -208,10 +212,15 @@
         size="xs"
         variant="destructive"
         disabled={busy || windowFilter.excludedAssetIds.length === 0}
-        onclick={() => onexcludeoutside(windowFilter.excludedAssetIds)}
+        onclick={() =>
+          onreviewwindow({
+            label: `${displayLabel(normalizedRange.fromBucket)} — ${displayLabel(normalizedRange.toBucket)}`,
+            includedAssetIds: windowFilter.includedAssetIds,
+            excludedAssetIds: windowFilter.excludedAssetIds,
+          })}
         data-testid="atlas-era-exclude-outside"
       >
-        {m.atlas_era_exclude_outside({ count: windowFilter.excludedAssetIds.length })}
+        {m.atlas_era_review_window({ count: windowFilter.excludedAssetIds.length })}
       </Button>
       <Button type="button" size="xs" variant="ghost" onclick={resetRange}>
         {m.atlas_era_reset_window()}

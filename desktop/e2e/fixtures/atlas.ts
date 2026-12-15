@@ -204,6 +204,9 @@ export async function mockAtlasImages(page: Page): Promise<void> {
   await page.route(/\/api\/v1\/gallery\/assets\/[^/]+\/thumbnail/, (route) =>
     route.fulfill({ status: 200, contentType: "image/png", body: thumbnail }),
   );
+  await page.route(/\/api\/v1\/gallery\/assets\/[^/]+\/content$/, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: sheet }),
+  );
 }
 
 /** POST atlas/run 成功时回 202 和运行状态。 */

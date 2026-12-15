@@ -553,4 +553,81 @@ test("Era Drift 合并稀疏桶时展示完整区间标签与拐点提示且保�
   );
   await page.getByTestId("atlas-era-select-window").click();
   await expect(page.getByTestId("atlas-selection")).toHaveAttribute("data-count", String(firstIds.length));
+
+  // 点「对照窗内 / 窗外」进入审查工作台分栏对比，而不是直接删除；可救回一张窗外图后再确认移除。
+  const removed = new Set<string>();
+  const requests: string[][] = [];
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/atlas/remove", (request) => {
+    const ids = (request.postDataJSON() as { asset_ids: string[] }).asset_ids;
+    requests.push(ids);
+    for (const aid of ids) removed.add(aid);
+    return { body: { updated: ids.length, updated_asset_ids: ids, funnel: { dataset_id: ATLAS_DATASET, member_count: items.length, stages: [] } } };
+  });
+
+  await page.getByTestId("atlas-era-exclude-outside").click();
+  await expect(page.getByTestId("atlas-page")).toHaveAttribute("data-workspace", "review");
+  await expect(page.getByTestId("atlas-review-workbench")).toHaveAttribute("data-subview", "split");
+  expect(requests).toHaveLength(0);
+  await expect(page.getByTestId("atlas-split-keep").getByTestId("atlas-review-card")).toHaveCount(firstIds.length);
+  await expect(page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card")).toHaveCount(secondIds.length);
+
+  // 点击待移除栏里的第一张图，改回保留。
+  await page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card").first().locator("button").first().click();
+  await expect(page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card")).toHaveCount(secondIds.length - 1);
+
+  await page.getByTestId("atlas-review-commit").click();
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toHaveLength(secondIds.length - 1);
+});
+
+test("审查工作台：过占比簇分栏逐张改判、离群图并排对照核心样图与全屏原图标记", async ({ page }) => {
+  await forceRenderer(page, "canvas2d");
+  const backend = await mockReadyBackend(page);
+  await openAtlas(page);
+
+  // 1) 从过占比簇预览进入审查台分栏，改判一张待移除图回到保留，再确认提交。
+  await page.getByTestId("atlas-hint-cluster").getByRole("button").click();
+  const keep = Number(await page.getByTestId("atlas-keep-n").inputValue());
+  await page.getByTestId("atlas-keep-preview").click();
+  await page.getByTestId("atlas-keep-review").click();
+
+  await expect(page.getByTestId("atlas-page")).toHaveAttribute("data-workspace", "review");
+  await expect(page.getByTestId("atlas-review-workbench")).toHaveAttribute("data-subview", "split");
+  const initialDropCount = 12 - keep;
+  await expect(page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card")).toHaveCount(initialDropCount);
+
+  // 救回待移除栏首张，验证「已改判」和计数同步。
+  const firstDropCard = page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card").first();
+  const rescuedAsset = await firstDropCard.getAttribute("data-asset");
+  await firstDropCard.locator("button").first().click();
+  await expect(page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card")).toHaveCount(initialDropCount - 1);
+  await expect(page.locator(`[data-testid="atlas-review-card"][data-asset="${rescuedAsset}"]`)).toContainText("已改判");
+
+  // 确认提交后只移除修改后的子集，并支持撤销。
+  await page.getByTestId("atlas-review-commit").click();
+  await expect.poll(() => backend.requests.length).toBe(1);
+  expect(backend.requests[0]!.ids).toHaveLength(initialDropCount - 1);
+  expect(backend.requests[0]!.ids).not.toContain(rescuedAsset);
+  await page.getByRole("button", { name: "撤销" }).click();
+  await expect.poll(() => backend.removed.size).toBe(0);
+
+  // 2) 切换到左侧「离群图」队列 -> 打开并排对照核心样图 -> 打开全屏原图并在查看器内标记移除。
+  await page.locator('[data-testid="atlas-queue-item"][data-queue-id="outliers"]').click();
+  await expect(page.getByTestId("atlas-review-card")).toHaveCount(1);
+  await page.getByTestId("atlas-card-compare").first().click();
+
+  await expect(page.getByTestId("atlas-compare-deck")).toBeVisible();
+  await expect(page.getByTestId("atlas-compare-candidate")).toHaveAttribute("data-asset", "o1");
+  await expect(page.getByTestId("atlas-compare-peer").first()).toBeVisible();
+
+  await page.getByTestId("atlas-compare-inspect").first().click();
+  await expect(page.getByTestId("viewer")).toBeVisible();
+  await expect(page.getByTestId("atlas-viewer-aside")).toContainText("0.970");
+  await page.getByTestId("atlas-viewer-drop").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("viewer")).toHaveCount(0);
+
+  await expect(page.getByTestId("atlas-review-commit")).toContainText("确认移除 1 张");
+  await page.getByTestId("atlas-review-commit").click();
+  await expect.poll(() => backend.removed.has("o1")).toBe(true);
 });

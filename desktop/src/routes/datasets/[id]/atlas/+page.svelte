@@ -3,6 +3,10 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
+  import CheckIcon from "@lucide/svelte/icons/check";
+  import CrosshairIcon from "@lucide/svelte/icons/crosshair";
+  import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
+  import XIcon from "@lucide/svelte/icons/x";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
 
@@ -31,14 +35,19 @@
     runDatasetSameFaceAudit,
   } from "#lib/api/queries/knowledge.ts";
   import { knowledgeTarget, resolveKnowledgeTagsQuery } from "#lib/api/queries/knowledge-studio.ts";
+  import { assetContentPath } from "#lib/api/queries/library.ts";
   import AtlasPanel from "#lib/components/atlas/atlas-panel.svelte";
+  import AtlasReviewWorkbench from "#lib/components/atlas/atlas-review-workbench.svelte";
   import AtlasStage from "#lib/components/atlas/atlas-stage.svelte";
   import AtlasStatus from "#lib/components/atlas/atlas-status.svelte";
   import AtlasTagDialog from "#lib/components/atlas/atlas-tag-dialog.svelte";
   import EraDriftStrip from "#lib/components/atlas/era-drift-strip.svelte";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import Segmented from "#lib/components/segmented.svelte";
+  import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Kbd } from "#lib/components/ui/kbd/index.ts";
+  import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
   import {
     applySelection,
     buildAtlasModel,
@@ -62,20 +71,33 @@
     type AtlasViewState,
     type KeepPlan,
   } from "#lib/domain/atlas-ops.ts";
+  import {
+    buildAttentionQueues,
+    findStyleFarIndices,
+    formatYearMonth,
+    publishedAtOf,
+    type AttentionQueue,
+    type CompareRefMode,
+    type EraWindowReviewDraft,
+    type ProvenanceTimestampLookup,
+    type ReviewSubView,
+  } from "#lib/domain/atlas-review.ts";
   import { KEY_ZOOM_STEP } from "#lib/domain/atlas-view.ts";
-  import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
+  import { analyzeDatasetCoverage, type CoverageAsset, type FormClusterStatus } from "#lib/domain/coverage.ts";
   import { analyzeEraDrift, type EraDriftAsset } from "#lib/domain/era-drift.ts";
   import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import type { Job } from "#lib/events/bus.ts";
   import { useEvent } from "#lib/events/context.svelte.ts";
-  import { buildColorOverlay } from "#lib/gfx/atlas/scene.ts";
+  import { buildColorOverlay, CLUSTER_PALETTE, clusterColorIndex, rgbCss } from "#lib/gfx/atlas/scene.ts";
   import { useBindings, useEscape } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
-  // 双透镜语义地图：
-  // - 内容透镜 (DINOv2) ↔ 画风透镜 (Kaloscope 2.0)，切换透镜保留 selectedIds 支持双空间联动最远点采样；
-  // - 四种着色模式（簇 / 时间轴 / 来源站点 / 风格核心距离）同步传入 Canvas2D / WebGL2；
-  // - 时代漂移时间轴（Era Drift）、形态/服装矩阵、四维覆盖雷达与 Reverse-CCIP 同脸审计 + 定向补采。
+  // 双透镜语义地图 + 暗房审查工作台：
+  // - 「图谱探索」：DINOv2 构图视图 ↔ Kaloscope 画风视图，空间定位、套索、四类着色与时代漂移；
+  // - 「审查台」：统一承接所有程序指出的关注项（过占比簇、离群图、画风偏离、同脸簇、服装分布、时代窗外、
+  //   当前选区与已移除项），支持完整比例网格、保留/待移除分栏、同步缩放并排对照与全屏原图查看，逐张改判后统一确认。
+
+  type WorkspaceMode = "map" | "review";
 
   const api = useApi();
   const client = useQueryClient();
@@ -86,8 +108,21 @@
   const brief = $derived(readTrainingBrief(dataset.detail?.config));
 
   let lens = $state<AtlasLens>("content");
+  let workspaceMode = $state<WorkspaceMode>("map");
   let colorMode = $state<AtlasColorMode>("cluster");
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
+  let stagedDropIds = $state.raw<ReadonlySet<string>>(new Set());
+  let suggestedDropIds = $state.raw<ReadonlySet<string>>(new Set());
+  let stagedRestoreIds = $state.raw<ReadonlySet<string>>(new Set());
+  let activeQueueId = $state<string | null>(null);
+  let customClusterQueueId = $state<number | null>(null);
+  let customFormQueue = $state.raw<{ readonly id: string; readonly label: string; readonly assetIds: readonly string[]; readonly status: FormClusterStatus; readonly clusterId?: number } | null>(null);
+  let eraDraft = $state.raw<EraWindowReviewDraft | null>(null);
+  let reviewSubView = $state<ReviewSubView>("grid");
+  let compareRefMode = $state<CompareRefMode>("nearest_kept");
+  let reviewFocusIndex = $state(-1);
+  let reviewRangeAnchor = $state<number | null>(null);
+
   let carriedSelection = $state(false);
   let pendingDecision = $state.raw<{ datasetId: string; ids: ReadonlySet<string>; restoring: boolean } | null>(null);
   let plan = $state.raw<(KeepPlan & { readonly model: AtlasModel }) | null>(null);
@@ -100,6 +135,12 @@
   let job = $state.raw<Job | null>(null);
   let tagOpen = $state(false);
   let stage = $state<ReturnType<typeof AtlasStage>>();
+  let reviewWorkbench = $state<ReturnType<typeof AtlasReviewWorkbench>>();
+
+  // 全屏原图查看器状态（图谱探索与审查工作台共用）。
+  let viewerOpen = $state(false);
+  let viewerIndices = $state.raw<number[]>([]);
+  let viewerIndex = $state(0);
 
   const query = createQuery(() => atlasQuery(api, id, lens));
   const atlas = $derived(query.data?.atlas.dataset_id === id ? query.data.atlas : undefined);
@@ -118,6 +159,7 @@
     ...datasetSameFaceAuditQuery(api, id),
     enabled: hasMap && datasetKind === "style",
   }));
+
   // 未安装离线包时仍要解析个人标签偏好。
   const topDatasetTags = $derived.by(() => {
     const items = captionsQ.data?.list.items;
@@ -148,7 +190,17 @@
     void id;
     clearSelection();
     lens = "content";
+    workspaceMode = "map";
     colorMode = "cluster";
+    activeQueueId = null;
+    customClusterQueueId = null;
+    customFormQueue = null;
+    eraDraft = null;
+    stagedRestoreIds = new Set();
+    reviewSubView = "grid";
+    reviewFocusIndex = -1;
+    reviewRangeAnchor = null;
+    viewerOpen = false;
     tagOpen = false;
     job = null;
     runError = null;
@@ -159,6 +211,11 @@
     const hadSelection = selectedIds.size > 0;
     lens = next;
     plan = null;
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
+    eraDraft = null;
+    customClusterQueueId = null;
+    customFormQueue = null;
     job = null;
     runError = null;
     carriedSelection = hadSelection;
@@ -191,7 +248,14 @@
   });
   const selection = $derived(model ? partitionSelection(model, pending, selected) : { live: [], removed: [] });
 
-  // 切透镜后如果保留了跨透镜选中集合，自动更新 keepN 落入合法范围。
+  // 地图上的红圈标记直接反映当前暂存待移除项（包含多样性预览与审查台改判）。
+  const dropIndices = $derived.by(() => {
+    if (!model) return new Set<number>();
+    if (stagedDropIds.size > 0) return indicesOf(stagedDropIds, model);
+    return new Set(activePlan?.drop ?? []);
+  });
+
+  // 切透镜或换选区后让 keepN 保持合法范围。
   $effect(() => {
     const live = selection.live.length;
     if (live >= 2 && (keepN < 1 || keepN > live)) {
@@ -199,17 +263,8 @@
     }
   });
 
-  const captionExcluded = $derived.by(() => {
-    if (!model || !atlas?.items) return [];
-    const current = model;
-    const items = atlas.items;
-    return selection.live.flatMap((index) => {
-      const item = items[current.vectorRow[index]!];
-      return item?.caption_writable === false ? [item.name ?? item.asset_id] : [];
-    });
-  });
   const flags = $derived(
-    model ? buildFlags(model, { ...pending, selected, drop: new Set(activePlan?.drop ?? []), showRemoved }) : null,
+    model ? buildFlags(model, { ...pending, selected, drop: dropIndices, showRemoved }) : null,
   );
   const liveTotal = $derived(model ? liveCount(model, pending) : 0);
 
@@ -225,7 +280,7 @@
   );
   const progress = $derived(atlasProgress(atlas, job));
 
-  // ---- 着色叠层、时代漂移与覆盖/审计计算 ----
+  // ---- 着色叠层、时代漂移、覆盖分析与关注队列 ----
 
   const provenanceByAsset = $derived(provenanceQ.data?.by_asset ?? {});
 
@@ -250,6 +305,12 @@
     }
     return map;
   });
+
+  const tagsOf = (index: number): readonly string[] => {
+    if (!model || index < 0 || index >= model.count) return [];
+    const assetId = model.ids[index]!;
+    return captionsByAsset.get(assetId)?.tags ?? provenanceByAsset[assetId]?.tags ?? [];
+  };
 
   const eraAssets = $derived.by<EraDriftAsset[]>(() => {
     if (model?.lens !== "style" || !model.eraDrift) return [];
@@ -308,9 +369,135 @@
     });
   });
 
+  const clusterLabel = (cluster: number) =>
+    model?.clusterTags.get(cluster)?.join(" · ") ?? m.atlas_cluster_label({ n: cluster + 1 });
+
+  const styleFarIndices = $derived(model ? findStyleFarIndices(model, pending) : []);
+
+  const attentionQueues = $derived.by<AttentionQueue[]>(() => {
+    if (!model) return [];
+    const base = buildAttentionQueues({
+      model,
+      pending,
+      liveTotal,
+      selectedLive: selection.live,
+      coverage: coverageReport,
+      sameFaceAudit: sameFaceQ.data ?? null,
+      eraDraft,
+      clusterLabel,
+      labels: {
+        selection: (count) => m.atlas_review_queue_selection({ count }),
+        selectionDetail: m.atlas_review_queue_selection_detail(),
+        overCluster: (name) => m.atlas_review_queue_over({ name }),
+        overClusterDetail: (share, keep) => m.atlas_review_queue_over_detail({ share, keep }),
+        outliers: m.atlas_review_queue_outliers(),
+        outliersDetail: (count, score) => m.atlas_review_queue_outliers_detail({ count, score }),
+        styleFar: m.atlas_review_queue_style_far(),
+        styleFarDetail: (count, dist) => m.atlas_review_queue_style_far_detail({ count, dist }),
+        sameFace: (clusterId) => m.atlas_review_queue_same_face({ id: clusterId }),
+        sameFaceDetail: (share, distance) => m.atlas_review_queue_same_face_detail({ share, distance }),
+        formTail: (name) => m.atlas_review_queue_form_tail({ name }),
+        formTailDetail: (count) => m.atlas_review_queue_form_tail_detail({ count }),
+        formDominant: (name) => m.atlas_review_queue_form_dom({ name }),
+        formDominantDetail: (share) => m.atlas_review_queue_form_dom_detail({ share }),
+        eraWindow: (label) => m.atlas_review_queue_era({ label }),
+        eraWindowDetail: (keep, drop) => m.atlas_review_queue_era_detail({ keep, drop }),
+        removed: m.atlas_review_queue_removed(),
+        removedDetail: (count) => m.atlas_review_queue_removed_detail({ count }),
+      },
+    });
+    if (customClusterQueueId !== null) {
+      const existing = base.some((q) => q.id === `over:${customClusterQueueId}`);
+      if (!existing) {
+        const members = clusterMembers(model, customClusterQueueId, (idx) => !isRemoved(model, pending, idx));
+        if (members.length > 0) {
+          const info = model.clusterList.find((c) => c.id === customClusterQueueId);
+          base.push({
+            id: `cluster:${customClusterQueueId}`,
+            kind: "cluster",
+            label: clusterLabel(customClusterQueueId),
+            detail: m.atlas_summary({ count: members.length, clusters: 1 }),
+            severity: "neutral",
+            indices: members,
+            defaultRefMode: "nearest_kept",
+            defaultSubView: "grid",
+            suggestedKeepCount: info ? keepTarget(liveTotal, members.length, model.shareThreshold) : undefined,
+            clusterId: customClusterQueueId,
+          });
+        }
+      }
+    }
+    if (customFormQueue && !base.some((q) => q.id === customFormQueue!.id)) {
+      const indices: number[] = [];
+      for (const assetId of customFormQueue.assetIds) {
+        const idx = model.indexOf.get(assetId);
+        if (idx !== undefined && !isRemoved(model, pending, idx)) indices.push(idx);
+      }
+      if (indices.length > 0) {
+        base.push({
+          id: customFormQueue.id,
+          kind: "cluster",
+          label: customFormQueue.label,
+          detail: m.atlas_review_queue_form_tail_detail({ count: indices.length }),
+          severity: "neutral",
+          indices,
+          defaultRefMode: "queue_peers",
+          defaultSubView: "grid",
+          clusterId: customFormQueue.clusterId,
+        });
+      }
+    }
+    return base;
+  });
+
+  const activeQueue = $derived.by<AttentionQueue | null>(() => {
+    if (!attentionQueues.length) return null;
+    if (activeQueueId) {
+      const found = attentionQueues.find((q) => q.id === activeQueueId);
+      if (found) return found;
+    }
+    return attentionQueues.find((q) => !q.removedMode) ?? attentionQueues[0] ?? null;
+  });
+
+  // 审查队列内的有效存活下标（用于加标签边界检测）。
+  const activeActionIndices = $derived.by<readonly number[]>(() => {
+    if (workspaceMode === "review" && activeQueue && !activeQueue.removedMode) {
+      return activeQueue.indices;
+    }
+    return selection.live;
+  });
+
+  const captionExcluded = $derived.by(() => {
+    if (!model || !atlas?.items) return [];
+    const current = model;
+    const items = atlas.items;
+    return activeActionIndices.flatMap((index) => {
+      const item = items[current.vectorRow[index]!];
+      return item?.caption_writable === false ? [item.name ?? item.asset_id] : [];
+    });
+  });
+
+  // 统计当前图谱上程序指出的关注项总数（不含普通选区和已移除）。
+  const flaggedAttentionCount = $derived(
+    attentionQueues.filter((q) => q.kind !== "selection" && q.kind !== "removed" && q.kind !== "cluster").length,
+  );
+
   const lensOptions = $derived<{ value: AtlasLens; label: string }[]>([
     { value: "content", label: m.atlas_lens_content() },
     { value: "style", label: m.atlas_lens_style() },
+  ]);
+
+  const workspaceOptions = $derived<{ value: WorkspaceMode; label: string }[]>([
+    { value: "map", label: m.atlas_mode_map() },
+    {
+      value: "review",
+      label:
+        selectedIds.size > 0
+          ? m.atlas_mode_review_count({ count: selectedIds.size })
+          : flaggedAttentionCount > 0
+            ? m.atlas_mode_review_count({ count: flaggedAttentionCount })
+            : m.atlas_mode_review(),
+    },
   ]);
 
   const colorOptions = $derived<{ value: AtlasColorMode; label: string; disabled?: boolean }[]>([
@@ -320,9 +507,10 @@
     { value: "style_distance", label: m.atlas_color_style_distance(), disabled: !model?.hasStyleDistance },
   ]);
 
-  const clusterLabel = (cluster: number) =>
-    model?.clusterTags.get(cluster)?.join(" · ") ?? m.atlas_cluster_label({ n: cluster + 1 });
   const thumbnailUrl = (index: number) => api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? ""));
+  const reviewThumbUrl = (index: number, size: 256 | 512 = 512) =>
+    api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? "", size));
+  const contentUrl = (index: number) => api.resourceUrl(assetContentPath(model?.ids[index] ?? ""));
   const thumbnailByAssetId = (assetId: string) => api.resourceUrl(atlasThumbnailPath(assetId, 256));
 
   const refresh = (datasetId = id, targetLens?: AtlasLens) => invalidateAtlas(client, datasetId, targetLens);
@@ -357,6 +545,8 @@
     selectedIds = new Set([...next].map((index) => current.ids[index]!));
     carriedSelection = false;
     plan = null;
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
     const live = partitionSelection(current, pending, next).live.length;
     keepN = Math.max(1, Math.min(live, keep ?? Math.round(live / 2)));
   }
@@ -387,6 +577,8 @@
 
   function clearSelection() {
     selectedIds = new Set();
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
     carriedSelection = false;
     plan = null;
   }
@@ -397,8 +589,8 @@
   }
 
   function setKeepN(value: number) {
-    const live = selection.live.length;
-    keepN = Number.isFinite(value) ? Math.max(1, Math.min(live, Math.round(value))) : 1;
+    const cap = workspaceMode === "review" && activeQueue ? activeQueue.indices.length : selection.live.length;
+    keepN = Number.isFinite(value) ? Math.max(1, Math.min(Math.max(1, cap), Math.round(value))) : 1;
     plan = null;
   }
 
@@ -406,7 +598,399 @@
     if (!model) return;
     const result = keepDiverse(model, selection.live, keepN);
     plan = result ? { ...result, model } : null;
+    if (result) {
+      const drops = new Set(idsOf(result.drop));
+      stagedDropIds = drops;
+      suggestedDropIds = new Set(drops);
+    } else {
+      stagedDropIds = new Set();
+      suggestedDropIds = new Set();
+    }
   }
+
+  // ---- 审查工作台激活与队列切换 ----
+
+  function activateReviewQueue(
+    queue: AttentionQueue,
+    options: { readonly subView?: ReviewSubView; readonly focusIdx?: number; readonly preserveStaged?: boolean } = {},
+  ) {
+    if (!model) return;
+    activeQueueId = queue.id;
+    reviewRangeAnchor = null;
+    compareRefMode = queue.defaultRefMode;
+    reviewSubView = options.subView ?? queue.defaultSubView;
+    reviewFocusIndex = options.focusIdx ?? queue.indices[0] ?? -1;
+
+    if (queue.removedMode) {
+      stagedRestoreIds = new Set();
+      workspaceMode = "review";
+      return;
+    }
+
+    if (!options.preserveStaged) {
+      // 同步选中集合，使地图返回时保持一致。
+      selectedIds = new Set(queue.indices.map((idx) => model!.ids[idx]!));
+      if (queue.initialDropIndices?.length) {
+        const drops = new Set(idsOf(queue.initialDropIndices));
+        stagedDropIds = drops;
+        suggestedDropIds = new Set(drops);
+        plan = null;
+      } else if (queue.kind === "over_cluster" && model.vectors && queue.suggestedKeepCount && queue.indices.length >= 2) {
+        keepN = queue.suggestedKeepCount;
+        const result = keepDiverse(model, queue.indices, queue.suggestedKeepCount);
+        plan = result ? { ...result, model } : null;
+        const drops = result ? new Set(idsOf(result.drop)) : new Set<string>();
+        stagedDropIds = drops;
+        suggestedDropIds = new Set(drops);
+      } else {
+        plan = null;
+        stagedDropIds = new Set();
+        suggestedDropIds = new Set();
+        keepN = Math.max(1, Math.min(queue.indices.length, queue.suggestedKeepCount ?? Math.round(queue.indices.length / 2)));
+      }
+    }
+    workspaceMode = "review";
+  }
+
+  function openReviewForSelection(preferSplit = false) {
+    if (!model) return;
+    if (selection.live.length > 0) {
+      activeQueueId = "selection";
+      reviewFocusIndex = selection.live[0] ?? -1;
+      reviewRangeAnchor = null;
+      compareRefMode = stagedDropIds.size > 0 || activePlan ? "nearest_kept" : "core_reference";
+      reviewSubView = preferSplit || stagedDropIds.size > 0 || activePlan ? "split" : "grid";
+      if (activePlan && stagedDropIds.size === 0) {
+        const drops = new Set(idsOf(activePlan.drop));
+        stagedDropIds = drops;
+        suggestedDropIds = new Set(drops);
+      }
+      workspaceMode = "review";
+      return;
+    }
+    if (selection.removed.length > 0) {
+      const removedQ = attentionQueues.find((q) => q.removedMode);
+      if (removedQ) {
+        stagedRestoreIds = new Set(idsOf(selection.removed));
+        activeQueueId = removedQ.id;
+        reviewFocusIndex = selection.removed[0] ?? removedQ.indices[0] ?? -1;
+        reviewSubView = "grid";
+        workspaceMode = "review";
+        return;
+      }
+    }
+    const first = attentionQueues.find((q) => !q.removedMode) ?? attentionQueues[0];
+    if (first) activateReviewQueue(first);
+    else workspaceMode = "review";
+  }
+
+  function openReviewForOutliers(focusIdx?: number) {
+    const q = attentionQueues.find((item) => item.id === "outliers");
+    if (!q) return;
+    activateReviewQueue(q, {
+      focusIdx: focusIdx ?? q.indices[0],
+      subView: focusIdx !== undefined ? "compare" : "grid",
+    });
+  }
+
+  function openReviewForStyleFar() {
+    const q = attentionQueues.find((item) => item.id === "style-far");
+    if (q) activateReviewQueue(q, { subView: "grid" });
+  }
+
+  function openReviewForSameFace(clusterId: number, assetIds: readonly string[]) {
+    const existing = attentionQueues.find((item) => item.id === `same-face:${clusterId}`);
+    if (existing) {
+      activateReviewQueue(existing);
+      return;
+    }
+    if (!model) return;
+    const indices = assetIds.flatMap((aid) => {
+      const idx = model!.indexOf.get(aid);
+      return idx !== undefined && !isRemoved(model!, pending, idx) ? [idx] : [];
+    });
+    if (!indices.length) return;
+    select(indices, "replace");
+    openReviewForSelection(false);
+  }
+
+  function openReviewForForm(clusterId: string | number, label: string, assetIds: readonly string[], status: FormClusterStatus) {
+    const existing = attentionQueues.find((item) => item.id === `form:${clusterId}`);
+    if (existing) {
+      activateReviewQueue(existing);
+      return;
+    }
+    if (!model) return;
+    customFormQueue = {
+      id: `form-custom:${clusterId}`,
+      label,
+      assetIds,
+      status,
+      clusterId: typeof clusterId === "number" ? clusterId : undefined,
+    };
+    const indices = assetIds.flatMap((aid) => {
+      const idx = model!.indexOf.get(aid);
+      return idx !== undefined && !isRemoved(model!, pending, idx) ? [idx] : [];
+    });
+    if (!indices.length) return;
+    activeQueueId = `form-custom:${clusterId}`;
+    selectedIds = new Set(indices.map((idx) => model!.ids[idx]!));
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
+    plan = null;
+    reviewFocusIndex = indices[0] ?? -1;
+    compareRefMode = "queue_peers";
+    reviewSubView = "grid";
+    workspaceMode = "review";
+  }
+
+  function openReviewForCluster(clusterId: number) {
+    const overQ = attentionQueues.find((item) => item.id === `over:${clusterId}`);
+    if (overQ) {
+      activateReviewQueue(overQ);
+      return;
+    }
+    if (!model) return;
+    customClusterQueueId = clusterId;
+    const members = clusterMembers(model, clusterId, (idx) => !isRemoved(model, pending, idx));
+    if (!members.length) return;
+    activeQueueId = `cluster:${clusterId}`;
+    selectedIds = new Set(members.map((idx) => model!.ids[idx]!));
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
+    plan = null;
+    keepN = Math.max(1, Math.min(members.length, keepTarget(liveTotal, members.length, model.shareThreshold)));
+    reviewFocusIndex = members[0] ?? -1;
+    compareRefMode = "nearest_kept";
+    reviewSubView = "grid";
+    workspaceMode = "review";
+  }
+
+  function openReviewForEraWindow(draft: {
+    readonly label: string;
+    readonly includedAssetIds: readonly string[];
+    readonly excludedAssetIds: readonly string[];
+  }) {
+    if (!model) return;
+    const includedIndices = draft.includedAssetIds.flatMap((aid) => {
+      const idx = model!.indexOf.get(aid);
+      return idx !== undefined && !isRemoved(model!, pending, idx) ? [idx] : [];
+    });
+    const excludedIndices = draft.excludedAssetIds.flatMap((aid) => {
+      const idx = model!.indexOf.get(aid);
+      return idx !== undefined && !isRemoved(model!, pending, idx) ? [idx] : [];
+    });
+    eraDraft = { label: draft.label, includedIndices, excludedIndices };
+    const combined = [...excludedIndices, ...includedIndices];
+    if (!combined.length) return;
+    activeQueueId = "era-window";
+    selectedIds = new Set(combined.map((idx) => model!.ids[idx]!));
+    const drops = new Set(idsOf(excludedIndices));
+    stagedDropIds = drops;
+    suggestedDropIds = new Set(drops);
+    plan = null;
+    reviewFocusIndex = excludedIndices[0] ?? includedIndices[0] ?? -1;
+    compareRefMode = "core_reference";
+    reviewSubView = excludedIndices.length > 0 ? "split" : "grid";
+    workspaceMode = "review";
+  }
+
+  function switchWorkspace(next: WorkspaceMode) {
+    if (next === workspaceMode) return;
+    if (next === "review") {
+      openReviewForSelection(false);
+    } else {
+      workspaceMode = "map";
+    }
+  }
+
+  function backToMap(focusIdx?: number) {
+    workspaceMode = "map";
+    if (focusIdx !== undefined && model && focusIdx >= 0 && focusIdx < model.count) {
+      queueMicrotask(() => stage?.focus(focusIdx));
+    }
+  }
+
+  // ---- 审查台单张/批量改判 ----
+
+  function setVerdictForIndex(index: number, marked: boolean) {
+    if (!model || index < 0 || index >= model.count) return;
+    const assetId = model.ids[index]!;
+    reviewFocusIndex = index;
+    if (isRemoved(model, pending, index)) {
+      const next = new Set(stagedRestoreIds);
+      if (marked) next.add(assetId);
+      else next.delete(assetId);
+      stagedRestoreIds = next;
+    } else {
+      const next = new Set(stagedDropIds);
+      if (marked) next.add(assetId);
+      else next.delete(assetId);
+      stagedDropIds = next;
+      plan = null;
+    }
+  }
+
+  function toggleReviewItem(index: number, shiftKey: boolean, visibleOrder: readonly number[]) {
+    if (!model || index < 0 || index >= model.count) return;
+    const isRemovedQ = Boolean(activeQueue?.removedMode);
+    const currentSet = isRemovedQ ? stagedRestoreIds : stagedDropIds;
+    const targetMarked = !currentSet.has(model.ids[index]!);
+    const next = new Set(currentSet);
+
+    if (shiftKey && reviewRangeAnchor !== null) {
+      const from = visibleOrder.indexOf(reviewRangeAnchor);
+      const to = visibleOrder.indexOf(index);
+      if (from >= 0 && to >= 0) {
+        const [start, end] = from <= to ? [from, to] : [to, from];
+        for (let pos = start; pos <= end; pos += 1) {
+          const aid = model.ids[visibleOrder[pos]!]!;
+          if (targetMarked) next.add(aid);
+          else next.delete(aid);
+        }
+      } else if (targetMarked) {
+        next.add(model.ids[index]!);
+      } else {
+        next.delete(model.ids[index]!);
+      }
+    } else if (targetMarked) {
+      next.add(model.ids[index]!);
+    } else {
+      next.delete(model.ids[index]!);
+    }
+
+    reviewFocusIndex = index;
+    reviewRangeAnchor = index;
+    if (isRemovedQ) {
+      stagedRestoreIds = next;
+    } else {
+      stagedDropIds = next;
+      plan = null;
+    }
+  }
+
+  function bulkVerdict(indices: readonly number[], action: "keep" | "drop" | "invert") {
+    if (!model) return;
+    const isRemovedQ = Boolean(activeQueue?.removedMode);
+    const next = new Set(isRemovedQ ? stagedRestoreIds : stagedDropIds);
+    for (const idx of indices) {
+      const aid = model.ids[idx]!;
+      if (action === "drop") next.add(aid);
+      else if (action === "keep") next.delete(aid);
+      else if (next.has(aid)) next.delete(aid);
+      else next.add(aid);
+    }
+    if (isRemovedQ) {
+      stagedRestoreIds = next;
+    } else {
+      stagedDropIds = next;
+      plan = null;
+    }
+  }
+
+  function proposeDiverseInReview(indices: readonly number[]) {
+    if (!model || indices.length < 2) return;
+    const result = keepDiverse(model, indices, keepN);
+    if (!result) return;
+    plan = { ...result, model };
+    const drops = new Set(idsOf(result.drop));
+    stagedDropIds = drops;
+    suggestedDropIds = new Set(drops);
+    if (reviewSubView === "grid") reviewSubView = "split";
+  }
+
+  function commitReviewDecisions() {
+    if (!model || !activeQueue || busy) return;
+    if (activeQueue.removedMode) {
+      const ids = activeQueue.indices
+        .map((idx) => model!.ids[idx]!)
+        .filter((aid) => stagedRestoreIds.has(aid));
+      if (!ids.length) return;
+      stagedRestoreIds = new Set();
+      void decide(id, ids, true, true);
+    } else {
+      const ids = activeQueue.indices
+        .map((idx) => model!.ids[idx]!)
+        .filter((aid) => stagedDropIds.has(aid));
+      if (!ids.length) return;
+      stagedDropIds = new Set();
+      suggestedDropIds = new Set();
+      plan = null;
+      void decide(id, ids, false, true);
+    }
+  }
+
+  // ---- 全屏原图查看器 ----
+
+  function openViewer(indices: readonly number[], targetIndex: number) {
+    if (!model || !indices.length) return;
+    viewerIndices = [...indices];
+    const pos = indices.indexOf(targetIndex);
+    viewerIndex = pos >= 0 ? pos : 0;
+    viewerOpen = true;
+  }
+
+  const viewerItems = $derived.by<ViewerItem[]>(() => {
+    if (!model) return [];
+    const current = model;
+    return viewerIndices.map((idx) => {
+      const assetId = current.ids[idx]!;
+      const name = current.names[idx] ?? assetId;
+      const parts: string[] = [clusterLabel(current.clusters[idx]!)];
+      const outlierScore = current.outlier[idx] ?? 0;
+      if (outlierScore >= current.outlierThreshold) parts.push(m.atlas_outlier_score({ score: outlierScore.toFixed(2) }));
+      const styleDist = current.styleDistance[idx] ?? Number.NaN;
+      if (current.lens === "style" && Number.isFinite(styleDist)) {
+        parts.push(m.atlas_style_distance_metric({ dist: styleDist.toFixed(3) }));
+      }
+      const dateStr = formatYearMonth(publishedAtOf(current, idx, provenanceByAsset as ProvenanceTimestampLookup));
+      if (dateStr) parts.push(dateStr);
+      return {
+        id: assetId,
+        name,
+        src: contentUrl(idx),
+        thumb: reviewThumbUrl(idx, 512),
+        meta: parts.join(" · "),
+      };
+    });
+  });
+
+  const viewerCurrentModelIndex = $derived(viewerIndices[viewerIndex] ?? -1);
+
+  const viewerExtraBindings = [
+    {
+      id: "atlas.viewer.drop",
+      keys: "x",
+      label: m.atlas_review_flip_to_drop,
+      group: m.keys_group_viewer,
+      when: () => viewerOpen && viewerCurrentModelIndex >= 0,
+      run: () => {
+        if (viewerCurrentModelIndex < 0 || !model) return;
+        const assetId = model.ids[viewerCurrentModelIndex]!;
+        const isRem = isRemoved(model, pending, viewerCurrentModelIndex);
+        if (isRem) {
+          const next = new Set(stagedRestoreIds);
+          if (next.has(assetId)) next.delete(assetId);
+          else next.add(assetId);
+          stagedRestoreIds = next;
+        } else {
+          setVerdictForIndex(viewerCurrentModelIndex, !stagedDropIds.has(assetId));
+        }
+      },
+    },
+    {
+      id: "atlas.viewer.keep",
+      keys: "k",
+      label: m.atlas_key_keep,
+      group: m.keys_group_viewer,
+      when: () => viewerOpen && viewerCurrentModelIndex >= 0 && !activeQueue?.removedMode,
+      run: () => {
+        if (viewerCurrentModelIndex >= 0) setVerdictForIndex(viewerCurrentModelIndex, false);
+      },
+    },
+  ];
+
+  // ---- 运行、同脸审计、移除/恢复与标注 ----
 
   async function run(force: boolean) {
     if (busy) return;
@@ -475,7 +1059,14 @@
     if (!ids.length || busy) return;
     busy = true;
     pendingDecision = { datasetId, ids: new Set(ids), restoring };
-    if (undoable) clearSelection();
+    if (undoable && workspaceMode === "map") clearSelection();
+    else if (undoable) {
+      const nextSel = new Set(selectedIds);
+      for (const aid of ids) {
+        if (!restoring) nextSel.delete(aid);
+      }
+      selectedIds = nextSel;
+    }
     try {
       const mutate = restoring ? restoreToAtlas : removeFromAtlas;
       const result = await mutate(api, datasetId, ids);
@@ -519,11 +1110,6 @@
     if (activePlan) void decide(id, idsOf(activePlan.drop), false, true);
   }
 
-  function excludeOutsideEra(excludedAssetIds: readonly string[]) {
-    if (!excludedAssetIds.length) return;
-    void decide(id, excludedAssetIds, false, true);
-  }
-
   async function undoTags(batchId: string) {
     try {
       await undoCaptionBatch(api, batchId);
@@ -533,21 +1119,47 @@
     }
   }
 
-  const previewTags = (tags: string[]) => addAtlasTags(api, id, idsOf(selection.live), tags, true);
+  const previewTags = (tags: string[]) => addAtlasTags(api, id, idsOf(activeActionIndices), tags, true);
 
   async function applyTags(tags: string[]) {
-    const result = await addAtlasTags(api, id, idsOf(selection.live), tags, false);
+    const result = await addAtlasTags(api, id, idsOf(activeActionIndices), tags, false);
     const batchId = result.batch_id;
     const message = m.atlas_tag_done({ count: result.stats.written });
     if (batchId) toast(message, { action: { label: m.atlas_undo(), onClick: () => void undoTags(batchId) } });
     else toast(message);
   }
 
+  // ---- 键盘编排（图谱探索 + 审查工作台） ----
+
   const canRun = () => viewState !== "running" && viewState !== "loading" && viewState !== "unavailable";
-  const mapReady = () => hasMap;
+  const mapReady = () => hasMap && workspaceMode === "map";
+  const reviewReady = () => hasMap && workspaceMode === "review" && activeQueue !== null && activeQueue.indices.length > 0;
   const group = m.atlas_title;
+  const swatch = (cluster: number) => rgbCss(CLUSTER_PALETTE[clusterColorIndex(cluster, CLUSTER_PALETTE.length)]!);
+
+  function stepReviewFocus(delta: number) {
+    const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
+    if (!order.length) return;
+    if (reviewSubView === "compare") {
+      reviewWorkbench?.stepCompare(delta);
+      return;
+    }
+    const pos = order.indexOf(reviewFocusIndex);
+    const nextPos = pos < 0 ? 0 : Math.max(0, Math.min(order.length - 1, pos + delta));
+    reviewFocusIndex = order[nextPos]!;
+  }
 
   useBindings("page", () => [
+    {
+      id: "atlas.workspace.toggle",
+      keys: "r",
+      label: m.atlas_key_review,
+      group,
+      run: () => switchWorkspace(workspaceMode === "map" ? "review" : "map"),
+      when: () => hasMap,
+      palette: true,
+    },
+    // 图谱探索快捷键
     { id: "atlas.tool.pan", keys: "v", label: m.atlas_key_pan, group, run: () => void (tool = "pan"), when: mapReady },
     { id: "atlas.tool.lasso", keys: "l", label: m.atlas_key_lasso, group, run: () => void (tool = "lasso"), when: mapReady },
     { id: "atlas.reset", keys: "0", label: m.atlas_key_reset, group, run: () => stage?.reset(), when: mapReady },
@@ -559,20 +1171,100 @@
     { id: "atlas.pan.down", keys: "arrowdown", label: m.atlas_key_pan_down, group, run: () => stage?.pan(0, 1), when: mapReady },
     { id: "atlas.select.all", keys: "mod+a", label: m.atlas_key_select_all, group, run: selectAll, when: mapReady, inInput: false },
     {
+      id: "atlas.map.viewer",
+      keys: "space",
+      label: m.atlas_key_viewer,
+      group,
+      run: () => {
+        const list = selection.live.length ? selection.live : selection.removed;
+        if (list.length) openViewer(list, list[0]!);
+      },
+      when: () => mapReady() && selectedIds.size > 0,
+    },
+    {
       id: "atlas.remove",
       keys: ["x", "delete"],
       label: m.atlas_key_remove,
       group,
       run: removeSelected,
-      when: () => selection.live.length > 0 && !busy,
+      when: () => mapReady() && selection.live.length > 0 && !busy,
     },
+    // 审查工作台快捷键
+    { id: "atlas.review.prev", keys: ["arrowleft", "h"], label: m.viewer_prev, group, run: () => stepReviewFocus(-1), when: reviewReady },
+    { id: "atlas.review.next", keys: ["arrowright", "l"], label: m.viewer_next, group, run: () => stepReviewFocus(1), when: reviewReady },
+    {
+      id: "atlas.review.drop",
+      keys: ["x", "delete"],
+      label: m.atlas_review_flip_to_drop,
+      group,
+      run: () => {
+        const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
+        const target = reviewFocusIndex >= 0 ? reviewFocusIndex : order[0];
+        if (target === undefined) return;
+        if (reviewSubView === "compare" && !activeQueue?.removedMode) {
+          setVerdictForIndex(target, true);
+        } else {
+          toggleReviewItem(target, false, order);
+        }
+      },
+      when: reviewReady,
+    },
+    {
+      id: "atlas.review.keep",
+      keys: "k",
+      label: m.atlas_key_keep,
+      group,
+      run: () => {
+        const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
+        const target = reviewFocusIndex >= 0 ? reviewFocusIndex : order[0];
+        if (target !== undefined) setVerdictForIndex(target, false);
+      },
+      when: () => reviewReady() && !activeQueue?.removedMode,
+    },
+    {
+      id: "atlas.review.compare",
+      keys: "c",
+      label: m.atlas_key_compare,
+      group,
+      run: () => {
+        if (reviewSubView === "compare") {
+          reviewSubView = stagedDropIds.size > 0 && !activeQueue?.removedMode ? "split" : "grid";
+        } else {
+          const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
+          if (reviewFocusIndex < 0 && order.length) reviewFocusIndex = order[0]!;
+          reviewSubView = "compare";
+        }
+      },
+      when: reviewReady,
+    },
+    {
+      id: "atlas.review.viewer",
+      keys: "space",
+      label: m.atlas_key_viewer,
+      group,
+      run: () => {
+        const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
+        const target = reviewFocusIndex >= 0 ? reviewFocusIndex : order[0];
+        if (target !== undefined) openViewer(order, target);
+      },
+      when: reviewReady,
+    },
+    {
+      id: "atlas.review.zoom.reset",
+      keys: "0",
+      label: m.atlas_compare_reset_zoom,
+      group,
+      run: () => reviewWorkbench?.resetCompareZoom(),
+      when: () => reviewReady() && reviewSubView === "compare",
+    },
+    // 双态通用快捷键
     {
       id: "atlas.tag",
       keys: "t",
       label: m.atlas_key_tag,
       group,
       run: () => void (tagOpen = true),
-      when: () => selection.live.length > 0,
+      when: () => activeActionIndices.length > 0 && !activeQueue?.removedMode,
     },
     {
       id: "atlas.run",
@@ -593,8 +1285,18 @@
   ]);
 
   useEscape("selection", () => {
+    if (workspaceMode === "review") {
+      if (reviewSubView === "compare") {
+        reviewSubView = stagedDropIds.size > 0 && !activeQueue?.removedMode ? "split" : "grid";
+        return true;
+      }
+      workspaceMode = "map";
+      return true;
+    }
     if (activePlan) {
       plan = null;
+      stagedDropIds = new Set();
+      suggestedDropIds = new Set();
       return true;
     }
     if (selectedIds.size) {
@@ -605,8 +1307,14 @@
   });
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="atlas-page" data-state={viewState} data-lens={lens}>
-  <!-- 双透镜切换与着色叠加顶栏 -->
+<div
+  class="flex min-h-0 flex-1 flex-col"
+  data-testid="atlas-page"
+  data-state={viewState}
+  data-lens={lens}
+  data-workspace={workspaceMode}
+>
+  <!-- 双透镜切换、工作区切换与着色叠加顶栏 -->
   <div
     class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg1/55 px-5 py-1.5"
     data-testid="atlas-topbar"
@@ -625,17 +1333,32 @@
 
     {#if hasMap}
       <div class="flex items-center gap-2">
-        <span class="text-2xs text-fg3">{m.atlas_color_label()}</span>
+        <span class="text-2xs text-fg3">{m.atlas_mode_label()}</span>
         <Segmented
           size="sm"
-          label={m.atlas_color_label()}
-          value={colorMode}
-          options={colorOptions}
-          onchange={(next) => (colorMode = next)}
-          data-testid="atlas-color-mode"
+          label={m.atlas_mode_label()}
+          value={workspaceMode}
+          options={workspaceOptions}
+          onchange={switchWorkspace}
+          data-testid="atlas-workspace-mode"
         />
       </div>
+
+      {#if workspaceMode === "map"}
+        <div class="flex items-center gap-2">
+          <span class="text-2xs text-fg3">{m.atlas_color_label()}</span>
+          <Segmented
+            size="sm"
+            label={m.atlas_color_label()}
+            value={colorMode}
+            options={colorOptions}
+            onchange={(next) => (colorMode = next)}
+            data-testid="atlas-color-mode"
+          />
+        </div>
+      {/if}
     {/if}
+
     <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="atlas-next-stage">
       {m.atlas_next_stage()}<ArrowRightIcon data-icon="inline-end" />
     </Button>
@@ -654,65 +1377,247 @@
     onretry={() => void query.refetch()}
   />
 
-  {#if hasMap && eraReport}
+  {#if hasMap && eraReport && workspaceMode === "map"}
     <EraDriftStrip
       report={eraReport}
       assets={eraAssets}
       {busy}
       onselectwindow={(ids) => selectByAssetIds(ids)}
-      onexcludeoutside={excludeOutsideEra}
+      onreviewwindow={openReviewForEraWindow}
     />
   {/if}
 
   {#if hasMap && model && flags}
-    <div class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_328px]">
-      <AtlasStage
-        bind:this={stage}
+    {#if workspaceMode === "review"}
+      <AtlasReviewWorkbench
+        bind:this={reviewWorkbench}
         {model}
-        {flags}
-        {colorOverlay}
-        {tool}
-        ontool={(next) => (tool = next)}
-        onselect={select}
-        resolveUrl={api.resourceUrl}
-        {thumbnailUrl}
-        {clusterLabel}
-      />
-      <AtlasPanel
-        {model}
-        {liveTotal}
-        method={atlas?.run?.method ?? null}
-        {datasetKind}
-        {lens}
-        {carriedSelection}
-        {selection}
+        {pending}
+        queues={attentionQueues}
+        {activeQueue}
+        subView={reviewSubView}
+        {compareRefMode}
+        focusIndex={reviewFocusIndex}
+        {stagedDropIds}
+        {suggestedDropIds}
+        {stagedRestoreIds}
         {keepN}
-        plan={activePlan}
-        {showRemoved}
         {busy}
-        coverage={coverageReport}
-        sameFaceAudit={sameFaceQ.data ?? null}
-        {sameFaceBusy}
-        {thumbnailUrl}
-        {thumbnailByAssetId}
+        {provenanceByAsset}
+        {tagsOf}
         {clusterLabel}
+        thumbUrl={reviewThumbUrl}
+        {contentUrl}
+        onselectqueue={(q) => activateReviewQueue(q)}
+        onselectcluster={openReviewForCluster}
+        onsubview={(next) => (reviewSubView = next)}
+        onrefmode={(next) => (compareRefMode = next)}
+        onfocuschange={(idx) => (reviewFocusIndex = idx)}
+        ontoggleitem={toggleReviewItem}
+        onsetverdict={setVerdictForIndex}
+        onbulkverdict={bulkVerdict}
         onkeepn={setKeepN}
-        onpreview={previewKeep}
-        onapply={applyKeep}
-        oncancelplan={() => (plan = null)}
-        onclear={clearSelection}
+        onproposediverse={proposeDiverseInReview}
+        oncommit={commitReviewDecisions}
         ontag={() => (tagOpen = true)}
-        onremove={removeSelected}
-        onrestore={restoreSelected}
-        onselectcluster={selectCluster}
-        onselectassets={selectByAssetIds}
-        onfocus={focusAsset}
-        onshowremoved={(show) => (showRemoved = show)}
-        onrunsameface={(force) => void runSameFaceAudit(force)}
-        onbackfill={openBackfill}
+        onbacktomap={backToMap}
+        oninspect={openViewer}
       />
-    </div>
+    {:else}
+      <div class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_336px]">
+        <AtlasStage
+          bind:this={stage}
+          {model}
+          {flags}
+          {colorOverlay}
+          {tool}
+          ontool={(next) => (tool = next)}
+          onselect={select}
+          oninspect={(idx) => openViewer(selection.live.includes(idx) ? selection.live : [idx], idx)}
+          resolveUrl={api.resourceUrl}
+          {thumbnailUrl}
+          {clusterLabel}
+        />
+        <AtlasPanel
+          {model}
+          {liveTotal}
+          method={atlas?.run?.method ?? null}
+          {datasetKind}
+          {lens}
+          {carriedSelection}
+          {selection}
+          {keepN}
+          plan={activePlan}
+          {styleFarIndices}
+          {showRemoved}
+          {busy}
+          coverage={coverageReport}
+          sameFaceAudit={sameFaceQ.data ?? null}
+          {sameFaceBusy}
+          {thumbnailUrl}
+          {thumbnailByAssetId}
+          {clusterLabel}
+          onkeepn={setKeepN}
+          onpreview={previewKeep}
+          onapply={applyKeep}
+          oncancelplan={() => {
+            plan = null;
+            stagedDropIds = new Set();
+            suggestedDropIds = new Set();
+          }}
+          onclear={clearSelection}
+          ontag={() => (tagOpen = true)}
+          onremove={removeSelected}
+          onrestore={restoreSelected}
+          onselectcluster={selectCluster}
+          onselectassets={selectByAssetIds}
+          onfocus={focusAsset}
+          onshowremoved={(show) => (showRemoved = show)}
+          onrunsameface={(force) => void runSameFaceAudit(force)}
+          onbackfill={openBackfill}
+          onopenreviewselection={openReviewForSelection}
+          onopenreviewoutliers={openReviewForOutliers}
+          onopenreviewstylefar={openReviewForStyleFar}
+          onopenreviewsameface={openReviewForSameFace}
+          onopenreviewform={openReviewForForm}
+          oninspectselection={(idx) => openViewer(selection.live.length ? selection.live : selection.removed, idx)}
+        />
+      </div>
+    {/if}
   {/if}
 </div>
 
-<AtlasTagDialog bind:open={tagOpen} count={selection.live.length} excluded={captionExcluded} preview={previewTags} apply={applyTags} />
+<AtlasTagDialog
+  bind:open={tagOpen}
+  count={activeActionIndices.length}
+  excluded={captionExcluded}
+  preview={previewTags}
+  apply={applyTags}
+/>
+
+<Viewer
+  items={viewerItems}
+  bind:index={viewerIndex}
+  bind:open={viewerOpen}
+  extraBindings={viewerExtraBindings}
+  onclose={(idx) => {
+    const target = viewerIndices[idx];
+    if (target !== undefined) reviewFocusIndex = target;
+  }}
+>
+  {#snippet actions(_item, idx)}
+    {@const modelIdx = viewerIndices[idx]}
+    {#if model && modelIdx !== undefined}
+      {@const assetId = model.ids[modelIdx]!}
+      {@const isRem = isRemoved(model, pending, modelIdx)}
+      {#if isRem}
+        {@const markedRestore = stagedRestoreIds.has(assetId)}
+        <Button
+          variant={markedRestore ? "primary" : "outline"}
+          size="sm"
+          onclick={() => setVerdictForIndex(modelIdx, !markedRestore)}
+          data-testid="atlas-viewer-verdict"
+        >
+          <RotateCcwIcon />{markedRestore ? m.atlas_review_stamp_restore() : m.atlas_review_flip_to_restore()} <Kbd>X</Kbd>
+        </Button>
+      {:else}
+        {@const markedDrop = stagedDropIds.has(assetId)}
+        <Button
+          variant={!markedDrop ? "secondary" : "ghost"}
+          size="sm"
+          class={!markedDrop ? "border-ok/45 bg-ok-12 text-ok hover:bg-ok-12" : "text-fg3"}
+          onclick={() => setVerdictForIndex(modelIdx, false)}
+          data-testid="atlas-viewer-keep"
+        >
+          <CheckIcon />{m.atlas_review_stamp_keep()} <Kbd>K</Kbd>
+        </Button>
+        <Button
+          variant={markedDrop ? "destructive" : "outline"}
+          size="sm"
+          onclick={() => setVerdictForIndex(modelIdx, !markedDrop)}
+          data-testid="atlas-viewer-drop"
+        >
+          <XIcon />{markedDrop ? m.atlas_review_stamp_drop() : m.atlas_review_flip_to_drop()} <Kbd>X</Kbd>
+        </Button>
+      {/if}
+      <Button
+        variant="ghost"
+        size="sm"
+        onclick={() => {
+          viewerOpen = false;
+          backToMap(modelIdx);
+        }}
+        data-testid="atlas-viewer-locate"
+      >
+        <CrosshairIcon />{m.atlas_review_locate()}
+      </Button>
+    {/if}
+  {/snippet}
+
+  {#snippet aside(_item, idx)}
+    {@const modelIdx = viewerIndices[idx]}
+    {#if model && modelIdx !== undefined}
+      {@const assetId = model.ids[modelIdx]!}
+      {@const cluster = model.clusters[modelIdx]!}
+      {@const outlierScore = model.outlier[modelIdx] ?? 0}
+      {@const styleDist = model.styleDistance[modelIdx] ?? Number.NaN}
+      {@const dateText = formatYearMonth(publishedAtOf(model, modelIdx, provenanceByAsset as ProvenanceTimestampLookup))}
+      {@const prov = provenanceByAsset[assetId]}
+      {@const authorText = model.authors[modelIdx] ?? prov?.author ?? null}
+      {@const siteText = model.sites[modelIdx] ?? prov?.site ?? null}
+      {@const itemTags = tagsOf(modelIdx)}
+      <div class="flex flex-col gap-4 p-4 text-xs" data-testid="atlas-viewer-aside">
+        <section class="flex flex-col gap-2">
+          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_viewer_aside_meta()}</h3>
+          <dl class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
+            <dt class="text-fg3">{m.atlas_viewer_aside_cluster()}</dt>
+            <dd class="flex min-w-0 items-center gap-1.5 text-fg">
+              <span class="size-2 shrink-0 rounded-full" style:background={swatch(cluster)} aria-hidden="true"></span>
+              <span class="truncate">{clusterLabel(cluster)}</span>
+            </dd>
+
+            <dt class="text-fg3">{m.atlas_viewer_aside_outlier()}</dt>
+            <dd class="font-mono tabular-nums {outlierScore >= model.outlierThreshold ? 'font-medium text-warn' : 'text-fg2'}">
+              {outlierScore.toFixed(3)}
+            </dd>
+
+            {#if model.lens === "style" && Number.isFinite(styleDist)}
+              <dt class="text-fg3">{m.atlas_viewer_aside_style_dist()}</dt>
+              <dd class="font-mono text-fg2 tabular-nums">{styleDist.toFixed(3)}</dd>
+            {/if}
+
+            {#if dateText}
+              <dt class="text-fg3">{m.atlas_viewer_aside_date()}</dt>
+              <dd class="font-mono text-fg2 tabular-nums">{dateText}</dd>
+            {/if}
+
+            {#if authorText}
+              <dt class="text-fg3">{m.atlas_viewer_aside_author()}</dt>
+              <dd class="truncate text-fg2">{authorText}</dd>
+            {/if}
+
+            {#if siteText}
+              <dt class="text-fg3">{m.atlas_viewer_aside_site()}</dt>
+              <dd class="text-fg2">{siteText}</dd>
+            {/if}
+          </dl>
+        </section>
+
+        <section class="flex flex-col gap-2 border-t border-line pt-3">
+          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">
+            {m.atlas_viewer_aside_tags({ count: itemTags.length })}
+          </h3>
+          {#if itemTags.length === 0}
+            <p class="text-2xs text-fg3">{m.atlas_viewer_aside_tags_empty()}</p>
+          {:else}
+            <div class="flex flex-wrap gap-1">
+              {#each itemTags as tag (tag)}
+                <Badge variant="outline" class="font-mono text-[10px] leading-4 text-fg2">{tag}</Badge>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      </div>
+    {/if}
+  {/snippet}
+</Viewer>

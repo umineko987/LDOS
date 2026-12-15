@@ -55,13 +55,14 @@
     tool: AtlasTool;
     ontool: (tool: AtlasTool) => void;
     onselect: (indices: number[], mode: SelectMode) => void;
+    oninspect?: (index: number) => void;
     /** 把雪碧图的 API 路径变成完整 URL。 */
     resolveUrl: (path: string) => string;
     thumbnailUrl: (index: number) => string;
     clusterLabel: (cluster: number) => string;
   }
 
-  let { model, flags, colorOverlay = null, tool, ontool, onselect, resolveUrl, thumbnailUrl, clusterLabel }: Props = $props();
+  let { model, flags, colorOverlay = null, tool, ontool, onselect, oninspect, resolveUrl, thumbnailUrl, clusterLabel }: Props = $props();
 
   const EMPTY = new Int32Array(0);
   const HOVER_SLOP = 3;
@@ -257,6 +258,13 @@
     hover = hit(x, y);
   }
 
+  function ondblclick(event: MouseEvent) {
+    if (!oninspect) return;
+    const [x, y] = local(event);
+    const index = hit(x, y);
+    if (index >= 0) oninspect(index);
+  }
+
   function onpointercancel() {
     drag = null;
     dragging = false;
@@ -377,6 +385,7 @@
   {onpointermove}
   {onpointerup}
   {onpointercancel}
+  {ondblclick}
   onpointerleave={() => {
     if (!drag) hover = -1;
   }}

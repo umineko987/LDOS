@@ -26,6 +26,7 @@
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
+  import type { KeyBinding } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -54,6 +55,7 @@
     hasMore = false,
     onendreached,
     onclose,
+    extraBindings,
   }: {
     items: readonly ViewerItem[];
     index?: number;
@@ -64,6 +66,7 @@
     hasMore?: boolean;
     onendreached?: () => void;
     onclose?: (index: number) => void;
+    extraBindings?: readonly KeyBinding[];
   } = $props();
 
   const current = $derived(items[index] ?? null);
@@ -223,6 +226,7 @@
           pan = RESET;
         },
       },
+      ...untrack(() => extraBindings ?? []),
     ],
   });
 </script>

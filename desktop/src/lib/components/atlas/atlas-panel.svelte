@@ -1,7 +1,9 @@
 <script lang="ts">
   import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
+  import Columns2Icon from "@lucide/svelte/icons/columns-2";
   import InfoIcon from "@lucide/svelte/icons/info";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
+  import Maximize2Icon from "@lucide/svelte/icons/maximize-2";
   import ShieldAlertIcon from "@lucide/svelte/icons/shield-alert";
 
   import type { DatasetKind } from "#lib/api/queries/datasets.ts";
@@ -26,8 +28,8 @@
   import { m } from "#lib/paraglide/messages.js";
 
   // 地图右侧面板：
-  // 1) 总览与簇：摘要、选择与跨透镜最远点采样、过占比提示、离群图、簇列表；
-  // 2) 覆盖与审计：角色形态矩阵+ 四维覆盖雷达 + 定向补采，或画风 Reverse-CCIP 同脸审计 + 主体多样性 + 定向补采。
+  // 1) 总览与簇：选区缩略预览与审查台直达、跨透镜最远点采样、过占比提示、离群图、画风偏离边缘、簇列表；
+  // 2) 覆盖与审计：角色形态矩阵（可直达审查台）+ 四维覆盖雷达 + 定向补采，或画风同脸审计（可直达对比审查）+ 主体多样性。
 
   interface Props {
     model: AtlasModel;
@@ -39,6 +41,7 @@
     selection: { readonly live: readonly number[]; readonly removed: readonly number[] };
     keepN: number;
     plan: KeepPlan | null;
+    styleFarIndices?: readonly number[];
     showRemoved: boolean;
     busy: boolean;
     coverage?: DatasetCoverageReport | null;
@@ -61,6 +64,12 @@
     onshowremoved: (show: boolean) => void;
     onrunsameface?: (force: boolean) => void;
     onbackfill?: (query: string, site: "danbooru" | "pixiv") => void;
+    onopenreviewselection?: (split?: boolean) => void;
+    onopenreviewoutliers?: (focusIdx?: number) => void;
+    onopenreviewstylefar?: () => void;
+    onopenreviewsameface?: (clusterId: number, assetIds: readonly string[]) => void;
+    onopenreviewform?: (clusterId: string | number, label: string, assetIds: readonly string[], status: FormClusterStatus) => void;
+    oninspectselection?: (index: number) => void;
   }
 
   let {
@@ -73,6 +82,7 @@
     selection,
     keepN,
     plan,
+    styleFarIndices = [],
     showRemoved,
     busy,
     coverage = null,
@@ -95,9 +105,16 @@
     onshowremoved,
     onrunsameface,
     onbackfill,
+    onopenreviewselection,
+    onopenreviewoutliers,
+    onopenreviewstylefar,
+    onopenreviewsameface,
+    onopenreviewform,
+    oninspectselection,
   }: Props = $props();
 
   const MAX_OUTLIERS = 24;
+  const MAX_PREVIEW_STRIP = 6;
   type PanelTab = "overview" | "audit";
   let tab = $state<PanelTab>("overview");
   let ccipReady = $state(false);
@@ -141,11 +158,15 @@
   ]);
 
   const selectedCount = $derived(selection.live.length + selection.removed.length);
+  const previewIndices = $derived(
+    (selection.live.length ? selection.live : selection.removed).slice(0, MAX_PREVIEW_STRIP),
+  );
   const clusters = $derived(model.clusterList.filter((cluster) => cluster.liveSize > 0));
   const over = $derived(
     model.clusterList.filter((cluster) => cluster.overRepresented).sort((a, b) => b.liveShare - a.liveShare),
   );
   const outliers = $derived(model.outliers.slice(0, MAX_OUTLIERS));
+  const styleFarPreview = $derived(styleFarIndices.slice(0, MAX_PREVIEW_STRIP));
   const percent = (share: number) => Math.round(share * 100);
   const swatch = (cluster: number) => rgbCss(CLUSTER_PALETTE[clusterColorIndex(cluster, CLUSTER_PALETTE.length)]!);
 
@@ -257,6 +278,52 @@
           <Button variant="ghost" size="xs" onclick={onclear}>{m.atlas_clear()} <Kbd>Esc</Kbd></Button>
         </div>
 
+        <!-- 选中缩略预览条：点击单张即开原图，直接进入审查台对比 -->
+        {#if previewIndices.length > 0}
+          <div class="flex items-center gap-1">
+            {#each previewIndices as idx (idx)}
+              <button
+                type="button"
+                class="size-10 flex-none overflow-hidden rounded-sm border border-line bg-bg0 transition-colors hover:border-gold"
+                title={model.names[idx] ?? model.ids[idx] ?? ""}
+                onclick={() => oninspectselection?.(idx)}
+              >
+                <img crossorigin="anonymous" src={thumbnailUrl(idx)} alt="" loading="lazy" class="size-full object-cover" />
+              </button>
+            {/each}
+            {#if selectedCount > previewIndices.length}
+              <span class="px-1 font-mono text-2xs text-fg3 tabular-nums">+{selectedCount - previewIndices.length}</span>
+            {/if}
+          </div>
+        {/if}
+
+        {#if onopenreviewselection}
+          <div class="flex items-center gap-1.5">
+            <Button
+              variant="primary"
+              size="sm"
+              class="flex-1"
+              onclick={() => onopenreviewselection(Boolean(plan))}
+              data-testid="atlas-open-review"
+            >
+              <Columns2Icon />
+              {m.atlas_review_open_selection({ count: selectedCount })}
+              <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">R</Kbd>
+            </Button>
+            {#if selection.live.length === 1 && oninspectselection}
+              <Button
+                variant="outline"
+                size="sm"
+                onclick={() => oninspectselection(selection.live[0]!)}
+                title={m.atlas_viewer_open()}
+                data-testid="atlas-inspect-single"
+              >
+                <Maximize2Icon />
+              </Button>
+            {/if}
+          </div>
+        {/if}
+
         {#if carriedSelection}
           <p class="rounded-sm border border-info/30 bg-info-12 px-2 py-1 text-2xs leading-4 text-info" data-testid="atlas-dual-space-hint">
             {m.atlas_dual_space_hint({ count: selection.live.length })}
@@ -285,7 +352,17 @@
               <p class="text-xs leading-5 text-fg2" data-testid="atlas-keep-hint">
                 {m.atlas_keep_hint({ keep: plan.keep.length, drop: plan.drop.length })}
               </p>
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if onopenreviewselection}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onclick={() => onopenreviewselection(true)}
+                    data-testid="atlas-keep-review"
+                  >
+                    <Columns2Icon />{m.atlas_keep_review()}
+                  </Button>
+                {/if}
                 <Button
                   variant="destructive"
                   size="sm"
@@ -336,7 +413,19 @@
 
     {#if outliers.length}
       <section class="flex flex-col gap-2" data-testid="atlas-outliers" data-count={model.outliers.length}>
-        <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_outliers({ count: model.outliers.length })}</h3>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_outliers({ count: model.outliers.length })}</h3>
+          {#if onopenreviewoutliers}
+            <Button
+              variant="outline"
+              size="xs"
+              onclick={() => onopenreviewoutliers()}
+              data-testid="atlas-outliers-review"
+            >
+              <Columns2Icon />{m.atlas_outliers_review({ count: model.outliers.length })}
+            </Button>
+          {/if}
+        </div>
         <div class="flex flex-wrap gap-1.5">
           {#each outliers as index (index)}
             <button
@@ -344,12 +433,48 @@
               class="size-[46px] overflow-hidden rounded-sm border border-line bg-bg3 transition-colors duration-(--t-color) hover:border-line3 focus-visible:border-fg"
               title={m.atlas_outlier_score({ score: model.outlier[index]!.toFixed(2) })}
               onclick={() => onfocus(index)}
+              ondblclick={() => onopenreviewoutliers?.(index)}
               data-asset={model.ids[index]}
             >
               <img crossorigin="anonymous" src={thumbnailUrl(index)} alt="" loading="lazy" class="size-full object-cover" />
             </button>
           {/each}
         </div>
+      </section>
+    {/if}
+
+    {#if lens === "style" && styleFarIndices.length > 0}
+      <section
+        class="flex flex-col gap-2 rounded-lg border border-warn/30 bg-bg2/55 p-3"
+        data-testid="atlas-style-far"
+        data-count={styleFarIndices.length}
+      >
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-xs font-medium text-fg">{m.atlas_style_far_title({ count: styleFarIndices.length })}</h3>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          {#each styleFarPreview as index (index)}
+            <button
+              type="button"
+              class="size-[42px] overflow-hidden rounded-sm border border-line bg-bg0 transition-colors hover:border-line3"
+              title={m.atlas_style_distance_metric({ dist: (model.styleDistance[index] ?? 0).toFixed(3) })}
+              onclick={() => onfocus(index)}
+            >
+              <img crossorigin="anonymous" src={thumbnailUrl(index)} alt="" loading="lazy" class="size-full object-cover" />
+            </button>
+          {/each}
+        </div>
+        {#if onopenreviewstylefar}
+          <Button
+            variant="outline"
+            size="xs"
+            class="self-start"
+            onclick={onopenreviewstylefar}
+            data-testid="atlas-style-far-review"
+          >
+            <Columns2Icon />{m.atlas_style_far_review({ count: styleFarIndices.length })}
+          </Button>
+        {/if}
       </section>
     {/if}
 
@@ -481,17 +606,30 @@
                         </span>
                       </div>
                     </div>
-                    {#if onselectassets}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onclick={() => selectAssetsAndOverview(cluster.asset_ids)}
-                        data-testid="atlas-same-face-select"
-                      >
-                        {m.atlas_same_face_select()}
-                      </Button>
-                    {/if}
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      {#if onopenreviewsameface}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="primary"
+                          onclick={() => onopenreviewsameface(cluster.cluster_id, cluster.asset_ids)}
+                          data-testid="atlas-same-face-review"
+                        >
+                          <Columns2Icon />{m.atlas_same_face_review()}
+                        </Button>
+                      {/if}
+                      {#if onselectassets}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onclick={() => selectAssetsAndOverview(cluster.asset_ids)}
+                          data-testid="atlas-same-face-select"
+                        >
+                          {m.atlas_same_face_select()}
+                        </Button>
+                      {/if}
+                    </div>
                   </li>
                 {/each}
               </ul>
@@ -589,6 +727,19 @@
                           <span class="font-mono">{form.count} ({percent(form.share)}%)</span>
                         </div>
                       </button>
+                      {#if onopenreviewform}
+                        <div class="flex items-center justify-end">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onclick={() => onopenreviewform(form.clusterId, form.label, form.assetIds, form.status)}
+                            data-testid="atlas-form-review"
+                          >
+                            <Columns2Icon />{m.atlas_form_review()}
+                          </Button>
+                        </div>
+                      {/if}
                     </div>
                   {/each}
                 </div>
