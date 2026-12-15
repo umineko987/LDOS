@@ -5,11 +5,11 @@ import { mockInstall, mockModelsBackend, type ModelItem } from "./fixtures/setti
 import { expect, test } from "./fixtures/test";
 import { FakeTriage, TRIAGE_MODELS, type FakeTriageInit } from "./fixtures/triage";
 
-// 24 张图里标出 4 张：两张黑白、一张草稿、一张不像角色。命中的图默认剔除。
+// 24 张图里标出 4 张，其中一张同时命中黑白与草稿，仍只需确认一次。
 const FLAGS: FakeTriageInit["clean"] = [
   { asset: "a2-002", reasons: ["monochrome"] },
   { asset: "a2-005", reasons: ["rough"] },
-  { asset: "a2-009", reasons: ["monochrome"] },
+  { asset: "a2-009", reasons: ["monochrome", "rough"] },
   { asset: "a2-013", reasons: ["filter_character"] },
 ];
 
@@ -38,7 +38,7 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   await expect(options.getByTestId("clean-filter_sketch")).toHaveAttribute("aria-checked", "true");
   await expect(options.getByTestId("clean-filter_character")).toHaveAttribute("aria-checked", "false");
   await expect(options.getByTestId("clean-filter_monochrome")).toHaveAccessibleDescription(/黑白|单色|CPU/);
-  await expect(options.getByTestId("clean-filter_sketch")).toHaveAccessibleDescription(/草稿|未完稿|若同时命中，只显示为草稿/);
+  await expect(options.getByTestId("clean-filter_sketch")).toHaveAccessibleDescription(/若同时命中黑白和草稿.*只需确认一次/);
   await expect(options.getByTestId("clean-tech-filter_monochrome")).not.toHaveAttribute("open", "");
   await options.getByTestId("clean-tech-filter_monochrome").locator("summary").click();
   await expect(options.getByTestId("clean-tech-filter_monochrome")).toContainText(/mobilenetv3_large_100_dist.*0\.50/);
@@ -62,6 +62,7 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   await expect(page.getByTestId("clean-deck").getByTestId("deck-card")).toHaveCount(4);
   await expect(card(page, 0).getByTestId("clean-reason-chip")).toHaveText("黑白");
   await expect(card(page, 1).getByTestId("clean-reason-chip")).toHaveText("草稿");
+  await expect(card(page, 2).getByTestId("clean-reason-chip")).toHaveText(["黑白", "草稿"]);
   for (const index of [0, 1, 2, 3]) await expect(card(page, index)).not.toHaveAttribute("data-kept", "true");
 
   // 3、4 改成保留，Enter 提交：剔除 1、2 两张。
@@ -89,6 +90,31 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   await expect(removed(page)).toHaveCount(0);
 });
 
+test("清洗前直接按图片推荐参考图，两个入口均使用默认推荐数量", async ({ page }) => {
+  await setup(page);
+  const requests: unknown[] = [];
+  await page.route("**/clean/recommend-anchors", async (route) => {
+    requests.push(route.request().postDataJSON());
+    const ids = ["a2-001", "a2-002"];
+    await route.fulfill({ json: {
+      asset_ids: ids,
+      recommended_asset_ids: ids,
+      clusters_covered: [0, 1],
+      total_clusters: 2,
+      recommendations: ids.map((asset_id, index) => ({
+        asset_id, rank: index + 1, score: 0.9, reason: index ? "cluster_coverage" : "core_medoid",
+        components: { medoid: 0.85, resolution: 1 },
+      })),
+    } });
+  });
+  await page.getByTestId("clean-filter_character").click();
+  await page.getByTestId("clean-recommend-anchors").click();
+  await expect(page.getByTestId("clean-references")).toHaveText("参考图 2 张");
+  await page.getByTestId("clean-references").click();
+  await expect(page.getByTestId("clean-recommended-item")).toHaveCount(2);
+  await page.getByTestId("clean-references-recommend").click();
+  await expect.poll(() => requests).toEqual([{}, {}]);
+});
 test("按开启的清洗选项安装独立模型", async ({ page }) => {
   const models = TRIAGE_MODELS.map<ModelItem>((item) =>
     item.key === "monochrome" || item.key === "completeness" ? { ...item, status: "missing", installed_bytes: 0 } : item,
@@ -121,10 +147,19 @@ test("按原因筛选；重新运行只提交独立勾选的角色筛选和参�
 
   await page.getByTestId("clean-reason").getByRole("button", { name: "黑白" }).click();
   await expect(page.getByTestId("clean-deck").getByTestId("deck-card")).toHaveCount(2);
+  await expect(card(page, 1).getByTestId("clean-reason-chip")).toHaveText(["黑白", "草稿"]);
+  await page.getByTestId("clean-reason").getByRole("button", { name: "草稿" }).click();
+  await expect(page.getByTestId("clean-deck").getByTestId("deck-card")).toHaveCount(2);
+  await expect(card(page, 0).getByTestId("clean-reason-chip")).toHaveText("草稿");
+  await expect(card(page, 1).getByTestId("clean-reason-chip")).toHaveText(["黑白", "草稿"]);
   await page.getByTestId("clean-reason").getByRole("button", { name: "不像角色" }).click();
   await expect(page.getByTestId("clean-deck").getByTestId("deck-card")).toHaveCount(1);
 
   // 两个默认开关都可以关闭；至少要选一个过滤器。
+  await page.getByTestId("clean-rerun").click();
+  await page.getByTestId("triage-cancel").click();
+  await expect(page.getByTestId("clean-toolbar")).toBeVisible();
+  expect(triage.runs).toEqual([]);
   await page.getByTestId("clean-rerun").click();
   await page.getByTestId("clean-filter_monochrome").click();
   await page.getByTestId("clean-filter_sketch").click();

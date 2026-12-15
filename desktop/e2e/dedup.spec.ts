@@ -82,6 +82,24 @@ test("运行去重，键盘比对一组并采用，漏斗减少，撤销后恢�
   await expect(page.getByTestId("dedup-progress")).toHaveText("已决定 0 / 2 组");
 });
 
+test("重新去重先调整选项，取消或操作隐藏的卡组不会提交", async ({ page }) => {
+  const triage = await setup(page, { ready: ["dedup"] });
+  await page.getByTestId("dedup-rerun").click();
+  await expect(page.getByTestId("triage-status").getByRole("heading")).toHaveText("重新去重");
+  await page.keyboard.press("2");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("triage-cancel").click();
+  await expect(page.getByTestId("dedup-toolbar")).toBeVisible();
+  expect(triage.runs).toEqual([]);
+  expect(triage.applies).toEqual([]);
+  await page.getByTestId("dedup-rerun").click();
+  await page.getByTestId("dedup-opt-exact").click();
+  await page.getByTestId("triage-run").click();
+  await expect(page.getByTestId("dedup-toolbar")).toBeVisible();
+  expect(triage.runs).toEqual([
+    { stage: "dedup", body: { options: { exact_dedup: false, compression_dedup: true, similarity_groups: true } } },
+  ]);
+});
 test("每组至少留一张；空格在查看器里看原图", async ({ page }) => {
   await setup(page, { ready: ["dedup"] });
   await expect(page.getByTestId("dedup-counter")).toHaveText("第 1 / 2 组");

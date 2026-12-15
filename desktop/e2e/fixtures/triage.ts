@@ -224,7 +224,7 @@ export class FakeTriage {
     const source = this.datasets.datasets.get(this.datasetId)?.members.find((item: DatasetMember) => item.asset_id === asset);
     if (!source) throw new Error(`数据集里没有 ${asset}`);
     const kept = group.kept.has(asset);
-    const classification = group.reasons.find((reason): reason is "monochrome" | "rough" => reason === "monochrome" || reason === "rough");
+    const classifications = group.reasons.filter((reason): reason is "monochrome" | "rough" => reason === "monochrome" || reason === "rough");
     return {
       asset_id: asset,
       name: source.name,
@@ -236,7 +236,7 @@ export class FakeTriage {
       size_bytes: source.size_bytes,
       thumbnail_url: source.thumbnail_url,
       image_url: `/api/v1/gallery/reviews/${this.stages[stage].run?.ref_id}/images/${asset}`,
-      classification: classification ?? null,
+      classifications,
       decision: group.decided && !kept ? "exclude" : null,
       disposition: group.decided ? (kept ? "kept" : "rejected") : "pending",
       selected: group.decided ? kept : group.suggested.includes(asset),

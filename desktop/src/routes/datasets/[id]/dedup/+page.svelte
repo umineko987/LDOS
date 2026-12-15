@@ -52,6 +52,7 @@
   let compressionDedup = $state(true);
   let similarityGroups = $state(true);
   let running = $state(false);
+  let configuring = $state(false);
   let view = $state<"deck" | "auto">("deck");
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
@@ -141,6 +142,7 @@
         },
       };
       client.setQueryData(triageKeys.summary(id, "dedup"), await runTriageStage(api, id, "dedup", body));
+      configuring = false;
       view = "deck";
       void invalidateTriage(client, id, "dedup");
     } catch (error) {
@@ -171,39 +173,48 @@
   useTriageKeys(session, {
     prefix: "dedup",
     group: m.keys_group_dedup,
-    enabled: () => ready && view === "deck" && group !== undefined,
+    enabled: () => ready && !configuring && view === "deck" && group !== undefined,
     onpreview: preview,
     extra: () => [
-      { id: "dedup.zoom.reset", keys: "0", label: m.dedup_key_reset_zoom, group: m.keys_group_dedup, when: () => ready && view === "deck", run: () => deck?.reset() },
-      { id: "dedup.run", label: m.triage_rerun, group: m.keys_group_dedup, palette: true, when: () => phase !== "running" && !running, run: () => void run() },
+      { id: "dedup.zoom.reset", keys: "0", label: m.dedup_key_reset_zoom, group: m.keys_group_dedup, when: () => ready && !configuring && view === "deck", run: () => deck?.reset() },
+      { id: "dedup.rerun", label: m.triage_rerun, group: m.keys_group_dedup, palette: true, when: () => ready && !configuring && !running && !session.busy, run: () => void (configuring = true) },
     ],
   });
 </script>
 
 {#snippet runOptions()}
-  <div class="flex flex-col gap-2 text-xs" data-testid="dedup-options">
-    <label class="flex cursor-pointer items-center gap-2 text-fg">
-      <Checkbox checked={exactDedup} onCheckedChange={(next) => (exactDedup = next === true)} data-testid="dedup-opt-exact" />
-      <span>{m.dedup_option_exact()}</span>
-    </label>
-    <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
-      <Checkbox
-        checked={effectiveCompression}
-        disabled={!canCompression}
-        onCheckedChange={(next) => (compressionDedup = next === true)}
-        data-testid="dedup-opt-compression"
-      />
-      <span>{m.dedup_option_compression()}</span>
-    </label>
-    <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
-      <Checkbox
-        checked={effectiveSimilarity}
-        disabled={!canSimilarity}
-        onCheckedChange={(next) => (similarityGroups = next === true)}
-        data-testid="dedup-opt-similarity"
-      />
-      <span>{m.dedup_option_similarity()}</span>
-    </label>
+  <div class="flex flex-col gap-2.5 text-xs" data-testid="dedup-options">
+    <div class="flex flex-col gap-0.5">
+      <label class="flex cursor-pointer items-center gap-2 text-fg">
+        <Checkbox checked={exactDedup} onCheckedChange={(next) => (exactDedup = next === true)} data-testid="dedup-opt-exact" />
+        <span>{m.dedup_option_exact()}</span>
+      </label>
+      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_exact_hint()}</p>
+    </div>
+    <div class="flex flex-col gap-0.5">
+      <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+        <Checkbox
+          checked={effectiveCompression}
+          disabled={!canCompression}
+          onCheckedChange={(next) => (compressionDedup = next === true)}
+          data-testid="dedup-opt-compression"
+        />
+        <span>{m.dedup_option_compression()}</span>
+      </label>
+      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_compression_hint()}</p>
+    </div>
+    <div class="flex flex-col gap-0.5">
+      <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+        <Checkbox
+          checked={effectiveSimilarity}
+          disabled={!canSimilarity}
+          onCheckedChange={(next) => (similarityGroups = next === true)}
+          data-testid="dedup-opt-similarity"
+        />
+        <span>{m.dedup_option_similarity()}</span>
+      </label>
+      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_similarity_hint()}</p>
+    </div>
   </div>
 {/snippet}
 
@@ -216,7 +227,7 @@
     </div>
   {/if}
 
-  {#if !ready || summary.isError}
+  {#if !ready || summary.isError || configuring}
     <TriageStatus
       {phase}
       summary={summary.data}
@@ -224,11 +235,12 @@
       loading={summary.isPending}
       busy={running}
       canRun={canRunDedup}
-      title={m.dedup_idle_title()}
-      hint={m.dedup_idle_body()}
+      title={configuring ? m.dedup_rerun_title() : m.dedup_idle_title()}
+      hint={configuring ? m.dedup_rerun_body() : m.dedup_idle_body()}
       runLabel={m.dedup_run()}
       onrun={() => void run()}
       onretry={() => void summary.refetch()}
+      oncancel={configuring ? () => (configuring = false) : undefined}
       options={runOptions}
     />
   {:else}
@@ -249,7 +261,7 @@
       </span>
       {#if session.pending > 0}<span class="text-2xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
       <span class="grow"></span>
-      <Button variant="ghost" size="sm" onclick={() => void run()} disabled={running} data-testid="dedup-rerun">
+      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="dedup-rerun">
         <RotateCcwIcon />{m.triage_rerun()}
       </Button>
     </div>

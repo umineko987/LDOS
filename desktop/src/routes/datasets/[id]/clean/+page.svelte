@@ -70,7 +70,7 @@
     if (!modelsReady || running || recommending) return;
     recommending = true;
     try {
-      const res = await recommendDatasetAnchors(api, id, { top_k: Math.min(8, MAX_REFERENCES) });
+      const res = await recommendDatasetAnchors(api, id);
       const ids = (res.recommended_asset_ids?.length ? res.recommended_asset_ids : res.asset_ids ?? []).slice(0, MAX_REFERENCES);
       recommendedAnchors = res.recommendations ?? [];
       if (ids.length === 0) {
@@ -229,7 +229,7 @@
     extra: () => [
       { id: "clean.keep-all", label: m.clean_keep_all, group, palette: true, when: deckActive, run: () => setAll(true) },
       { id: "clean.drop-all", label: m.clean_drop_all, group, palette: true, when: deckActive, run: () => setAll(false) },
-      { id: "clean.rerun", label: m.triage_rerun, group, palette: true, when: () => ready && !configuring && !running, run: () => void (configuring = true) },
+      { id: "clean.rerun", label: m.triage_rerun, group, palette: true, when: () => ready && !configuring && !running && !session.busy, run: () => void (configuring = true) },
     ],
   });
 </script>
@@ -335,7 +335,7 @@
       </span>
       {#if session.pending > 0}<span class="text-2xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
       <span class="grow"></span>
-      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running} data-testid="clean-rerun">
+      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="clean-rerun">
         <RotateCcwIcon />{m.triage_rerun()}
       </Button>
     </div>

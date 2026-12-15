@@ -30,7 +30,7 @@ function member(asset_id: string, overrides: Partial<TriageMember> = {}): Triage
     selected: true,
     disposition: "pending",
     trashed: false,
-    classification: null,
+    classifications: [],
     quality: {},
     review_metrics: null,
     decision: null,
@@ -40,7 +40,7 @@ function member(asset_id: string, overrides: Partial<TriageMember> = {}): Triage
 }
 
 function item(asset_id: string, overrides: Partial<CleanItem> = {}): CleanItem {
-  return { ...member(asset_id), group_id: `g-${asset_id}`, group_kind: "duplicate", automatic: false, decided: false, reasons: ["monochrome"], ...overrides };
+  return { ...member(asset_id, { classifications: ["monochrome"] }), group_id: `g-${asset_id}`, group_kind: "duplicate", automatic: false, decided: false, reasons: ["monochrome"], ...overrides };
 }
 
 function group(group_id: string, members: TriageMember[], overrides: Partial<DedupGroup> = {}): DedupGroup {

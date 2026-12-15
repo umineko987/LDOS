@@ -19,7 +19,7 @@
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
-  // 角色过滤的参考图：从数据集成员里挑几张能代表这个角色的；支持调用后端知识引导自动推荐多形态单人正面锚点。
+  // 优先按视觉代表性和清晰度推荐，已有标签只提供补充线索。
   let {
     open = $bindable(false),
     dataset,
@@ -92,7 +92,7 @@
     recommending = true;
     recommendError = null;
     try {
-      const res = await recommendDatasetAnchors(api, dataset, { top_k: Math.min(8, max) });
+      const res = await recommendDatasetAnchors(api, dataset);
       const ids = (res.recommended_asset_ids?.length ? res.recommended_asset_ids : res.asset_ids ?? []).slice(0, max);
       localRecs = res.recommendations ?? [];
       onrecommended?.(localRecs);
