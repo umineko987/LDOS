@@ -150,8 +150,8 @@ class FilterPipelineTests(unittest.TestCase):
             def exclude(selected, options, references, **kwargs):
                 self.assertEqual(selected, infos[1:])
                 self.assertEqual(references, [])  # References cannot affect non-character filtering.
-                infos[1]["classification"] = "rough"
-                infos[2]["classification"] = "monochrome"
+                infos[1]["classifications"] = ["monochrome", "rough"]
+                infos[2]["classifications"] = ["monochrome"]
                 return []
             with mock.patch.object(review_filters, "require_filter_capabilities"), mock.patch.object(review_filters, "filter_images", side_effect=exclude):
                 automatic, candidates, filtered = worker.analyze_with_filters(
@@ -162,8 +162,8 @@ class FilterPipelineTests(unittest.TestCase):
             self.assertEqual(manifest["counts"]["automatic_rejected_images"], 1)
             self.assertEqual(manifest["counts"]["filtered_images"], 0)
             self.assertEqual(len(manifest["groups"]), 1)
-            self.assertEqual([item["metadata"].get("classification") for item in sorted(manifest["groups"][0]["items"], key=lambda item: item["relative_path"])],
-                             ["rough", "monochrome", None])
+            self.assertEqual([item["metadata"].get("classifications") for item in sorted(manifest["groups"][0]["items"], key=lambda item: item["relative_path"])],
+                             [["monochrome", "rough"], ["monochrome"], None])
             emitted = [i["id"] for g in manifest["groups"] for i in g["items"]]
             emitted += [i["id"] for g in manifest["auto_groups"] for i in g["rejected_items"]]
             emitted += [i["id"] for i in manifest["filtered_items"]]

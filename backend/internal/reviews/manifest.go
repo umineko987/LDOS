@@ -7,11 +7,33 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"ldos/backend/internal/store"
 )
 
+// Read the worker's optional auxiliary labels. Reject the entire field on
+// malformed input, including duplicate labels that would repeat UI keys.
+func classifications(metadata Row) ([]string, bool) {
+	raw, present := metadata["classifications"]
+	if !present {
+		return nil, true
+	}
+	values, ok := raw.([]any)
+	if !ok || len(values) > 2 {
+		return nil, false
+	}
+	labels := make([]string, 0, len(values))
+	for _, value := range values {
+		label, ok := value.(string)
+		if !ok || (label != "rough" && label != "monochrome") || slices.Contains(labels, label) {
+			return nil, false
+		}
+		labels = append(labels, label)
+	}
+	return labels, true
+}
 func validateManifest(input WorkerInput, m Manifest) error {
 	if m.SchemaVersion < 1 || m.SchemaVersion > 3 {
 		return fmt.Errorf("去重审核清单版本无效")
@@ -70,9 +92,12 @@ func validateManifest(input WorkerInput, m Manifest) error {
 				return e
 			}
 		}
-		classification := text(im.Metadata["classification"])
-		if classification != "" {
-			if options == nil || (classification != "rough" && classification != "monochrome") || classification == "rough" && !options.FilterSketch || classification == "monochrome" && !options.FilterMonochrome {
+		labels, valid := classifications(im.Metadata)
+		if !valid {
+			return fmt.Errorf("清单包含无效的辅助分类")
+		}
+		for _, label := range labels {
+			if options == nil || label == "rough" && !options.FilterSketch || label == "monochrome" && !options.FilterMonochrome {
 				return fmt.Errorf("清单包含无效或未启用的辅助分类")
 			}
 		}

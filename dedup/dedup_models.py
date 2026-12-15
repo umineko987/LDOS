@@ -60,10 +60,7 @@ KALOSCOPE_INPUT_SIZE = 448
 KALOSCOPE_CROP_PCT = 0.9
 KALOSCOPE_IMAGENET_MEAN = (0.485, 0.456, 0.406)
 KALOSCOPE_IMAGENET_STD = (0.229, 0.224, 0.225)
-KALOSCOPE_CACHE_KEY = "kaloscope_style_v1"
-KALOSCOPE_LOGIT_TEMPERATURE = 1.0
-KALOSCOPE_MAX_RAW_DIM = 1024
-KALOSCOPE_PROJECTED_DIM = 512
+KALOSCOPE_PROJECTED_DIM = 1536
 KALOSCOPE_PROJECTION_SEED = 20251126
 
 
@@ -182,6 +179,34 @@ def download_file(url: str, destination: Path, expected_sha256: str | None = Non
     return destination
 
 
+def kaloscope_repr_id(sha: str, *, fallback: bool = False) -> str:
+    algorithm = "centered_svd1024_int8" if sha == KALOSCOPE_ONNX_SHA256 and not fallback else "centered_rad1536_int8"
+    return f"kaloscope:{sha}:{algorithm}:v1"
+
+
+def kaloscope_cache_key(root: Path) -> str:
+    model, _ = kaloscope_model_paths(root)
+    _reject_managed_symlink(model)
+    with os.fdopen(os.open(model, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+        sha = hashlib.file_digest(source, "sha256").hexdigest()
+        if sha == KALOSCOPE_ONNX_SHA256:
+            import mmap
+            from kaloscope_projection import BN
+
+            with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return kaloscope_repr_id(sha, fallback=data.find(BN) < 0)
+        return kaloscope_repr_id(sha)
+
+
+def _pack_style(vector: np.ndarray) -> bytes:
+    scale = np.float32(np.max(np.abs(vector)) / 127) or np.float32(1)
+    return scale.tobytes() + np.rint(vector / scale).astype(np.int8).tobytes()
+
+
+def _unpack_style(blob: bytes) -> np.ndarray:
+    scale = np.frombuffer(blob, dtype=np.float32, count=1)[0]
+    return np.frombuffer(blob, dtype=np.int8, offset=4).astype(np.float32) * scale
+
 class EmbeddingCache:
     def __init__(self, database_path: Path):
         _private_directory(database_path.parent)
@@ -222,16 +247,24 @@ class EmbeddingCache:
         if row is None:
             return None
         dimension, vector = row
-        result = np.frombuffer(vector, dtype=np.float32).copy()
-        if result.size != dimension:
+        if model_key.startswith("kaloscope:"):
+            expected = 1024 if ":centered_svd1024_int8:" in model_key else KALOSCOPE_PROJECTED_DIM
+            if dimension != expected or len(vector) != 4 + dimension:
+                return None
+            result = _unpack_style(vector)
+            if not np.isfinite(result).all():
+                return None
+            return _l2_normalize_rows(result[None])[0]
+        if len(vector) != dimension * 4:
             return None
-        return result
+        return np.frombuffer(vector, dtype=np.float32).copy()
 
     def put_many(self, model_key: str, items: list[tuple[str, np.ndarray]]) -> None:
         rows = []
         for file_hash, vector in items:
             normalized = np.asarray(vector, dtype=np.float32).reshape(-1)
-            rows.append((model_key, file_hash, normalized.size, normalized.tobytes()))
+            blob = _pack_style(normalized) if model_key.startswith("kaloscope:") else normalized.tobytes()
+            rows.append((model_key, file_hash, normalized.size, blob))
         self.connection.executemany(
             "INSERT OR REPLACE INTO embeddings(model_key, file_hash, dimension, vector) "
             "VALUES (?, ?, ?, ?)",
@@ -723,42 +756,15 @@ def _sparse_rademacher_project(
     return projected
 
 
-def kaloscope_logits_to_embedding(
-    logits: np.ndarray,
-    *,
-    temperature: float = KALOSCOPE_LOGIT_TEMPERATURE,
-    max_raw_dim: int = KALOSCOPE_MAX_RAW_DIM,
-    projected_dim: int = KALOSCOPE_PROJECTED_DIM,
-) -> np.ndarray:
-    """Convert raw Kaloscope artist logits to L2-normalized style embeddings.
-
-    Computes temperature-scaled `log_softmax(logits / T)` and transforms it via
-    Positive Pointwise Mutual Information over the uniform artist prior:
-    `ppmi_c = max(log_softmax(logits / T)_c + log(C), 0.0)`.
-    This removes the constant negative offset and 39,200+ below-chance tail classes
-    that would otherwise dominate cosine similarity across 39,261 Danbooru artists,
-    while preserving rich continuous multi-artist neighborhood geometry (including for
-    unlisted or blended-style artists). Rows with flat logits fall back to centered
-    log-softmax. When class count exceeds `max_raw_dim`, applies a deterministic
-    fixed-seed sparse Rademacher projection to `projected_dim` (512) before L2-normalizing
-    so embeddings remain compact in `embeddings.sqlite3` and fast for CPU PCA/t-SNE.
-    """
+def kaloscope_logits_to_embedding(logits: np.ndarray) -> np.ndarray:
+    """Portable fallback for unpinned checkpoints, independent of the head layout."""
     arr = np.asarray(logits, dtype=np.float64)
     if arr.ndim == 1:
         arr = arr[None, :]
     if arr.ndim != 2 or arr.shape[1] == 0 or not np.isfinite(arr).all():
         raise RuntimeError("Kaloscope 风格模型 logits 输出无效")
-    temp = max(float(temperature), 1e-3)
-    log_probs = _stable_log_softmax(arr / temp, axis=1)
-    num_classes = arr.shape[1]
-    ppmi = np.maximum(log_probs + math.log(float(num_classes)), 0.0)
-    row_norms = np.linalg.norm(ppmi, axis=1)
-    if np.any(row_norms <= 1e-12):
-        centered = log_probs - log_probs.mean(axis=1, keepdims=True)
-        ppmi = np.where((row_norms <= 1e-12)[:, None], centered, ppmi)
-    if ppmi.shape[1] > max_raw_dim:
-        ppmi = _sparse_rademacher_project(ppmi, projected_dim)
-    return _l2_normalize_rows(ppmi)
+    centered = arr - arr.mean(axis=1, keepdims=True)
+    return _l2_normalize_rows(_sparse_rademacher_project(centered, KALOSCOPE_PROJECTED_DIM))
 
 
 def kaloscope_top_artists(
@@ -798,18 +804,7 @@ def _positive_int(value: Any) -> int | None:
 
 
 class KaloscopeStyleExtractor:
-    """ONNX Runtime style embedding & artist-affinity extractor for Kaloscope checkpoints.
-
-    Supports both:
-    - Single-output logits checkpoints (verified for `DraconicDragon/Kaloscope-onnx` v2.0
-      `v2.0/kaloscope_2-0.onnx`, LSNet-XL 448x448, 39,261 artist classes): builds compact
-      L2-normalized temperature-scaled artist-space embeddings plus top-K artist predictions.
-    - Dual-output or penultimate-embedding checkpoints exposing a feature tensor alongside
-      (or instead of) logits: uses the L2-normalized penultimate embedding directly while
-      still extracting top-K artist predictions when logits + `class_mapping.csv` are present.
-    """
-
-    cache_key = KALOSCOPE_CACHE_KEY
+    """Kaloscope style vectors and artist affinities in a model-specific cache space."""
 
     def __init__(
         self,
@@ -823,7 +818,6 @@ class KaloscopeStyleExtractor:
         verify_sha256: bool = False,
         intra_op_threads: int | None = None,
         top_k: int = 5,
-        temperature: float = KALOSCOPE_LOGIT_TEMPERATURE,
     ) -> None:
         import onnxruntime as ort
 
@@ -839,10 +833,8 @@ class KaloscopeStyleExtractor:
             raise RuntimeError("缺少 Kaloscope 风格模型，请先安装 kaloscope-style 模型") from error
         if not stat.S_ISREG(model_stat.st_mode) or model_stat.st_size <= 0:
             raise RuntimeError("缺少 Kaloscope 风格模型，请先安装 kaloscope-style 模型")
-        if verify_sha256:
-            verify_file(self.model_path, KALOSCOPE_ONNX_SHA256)
-            if self.mapping_path.is_file():
-                verify_file(self.mapping_path, KALOSCOPE_MAPPING_SHA256)
+        if verify_sha256 and self.mapping_path.is_file():
+            verify_file(self.mapping_path, KALOSCOPE_MAPPING_SHA256)
 
         self.class_mapping: dict[int, str] = (
             load_kaloscope_class_mapping(self.mapping_path) if self.mapping_path.is_file() else {}
@@ -851,7 +843,20 @@ class KaloscopeStyleExtractor:
         self.batch_size = max(1, int(batch_size))
         self.decode_workers = max(1, int(decode_workers))
         self.top_k = max(1, int(top_k))
-        self.temperature = float(temperature)
+        with os.fdopen(os.open(self.model_path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+            data = source.read()
+        sha = hashlib.sha256(data).hexdigest()
+        if verify_sha256 and sha != KALOSCOPE_ONNX_SHA256:
+            raise RuntimeError("Kaloscope 模型 SHA256 校验失败")
+        self.cache_key = kaloscope_repr_id(sha)
+        self.projection = None
+        if sha == KALOSCOPE_ONNX_SHA256:
+            import kaloscope_projection
+
+            folder = _private_directory(self.root / KALOSCOPE_SUBDIR)
+            data, self.projection = kaloscope_projection.prepare(data, folder, sha, self.cache_key, KALOSCOPE_INPUT_SIZE)
+            if self.projection is None:
+                self.cache_key = kaloscope_repr_id(sha, fallback=True)
 
         settings = ort.SessionOptions()
         threads = intra_op_threads if intra_op_threads and intra_op_threads > 0 else min(4, os.cpu_count() or 1)
@@ -860,7 +865,7 @@ class KaloscopeStyleExtractor:
         settings.log_severity_level = 3
         providers = resolve_onnx_providers(device)
         self.session: Any = ort.InferenceSession(
-            str(self.model_path),
+            data,
             sess_options=settings,
             providers=providers,
         )
@@ -962,18 +967,15 @@ class KaloscopeStyleExtractor:
         batch_size = int(batch.shape[0])
 
         logits = by_name.get(self.logits_output_name) if self.logits_output_name else None
-        if self.embedding_output_name is not None:
-            raw_emb = np.asarray(by_name[self.embedding_output_name], dtype=np.float32)
-            if raw_emb.ndim != 2 or raw_emb.shape[0] != batch_size or raw_emb.shape[1] == 0 or not np.isfinite(raw_emb).all():
-                raise RuntimeError("Kaloscope 风格特征输出无效")
-            vectors = _l2_normalize_rows(raw_emb)
+        if self.projection is not None:
+            matrix, offset = self.projection
+            bn = np.asarray(by_name[self.embedding_output_name], dtype=np.float32)
+            vectors = _l2_normalize_rows(bn @ matrix + offset)
         else:
-            if logits is None:
-                raise RuntimeError("Kaloscope 模型未返回有效输出")
-            raw_logits = np.asarray(logits, dtype=np.float64)
-            if raw_logits.ndim != 2 or raw_logits.shape[0] != batch_size:
-                raise RuntimeError("Kaloscope logits 输出形状无效")
-            vectors = kaloscope_logits_to_embedding(raw_logits, temperature=self.temperature)
+            raw = logits if logits is not None else by_name[self.embedding_output_name]
+            vectors = kaloscope_logits_to_embedding(raw)
+        if vectors.shape[0] != batch_size or not np.isfinite(vectors).all():
+            raise RuntimeError("Kaloscope 风格特征输出无效")
 
         predictions: list[list[dict[str, Any]]]
         if logits is not None and self.class_mapping:
@@ -1034,7 +1036,7 @@ class KaloscopeStyleExtractor:
             batch = np.stack([tensor for _index, _file_hash, tensor in items], axis=0).astype(np.float32, copy=False)
             vectors, preds = self._run_batch(batch, top_k=effective_top_k)
             for (index, file_hash, _tensor), vector, top_artists in zip(items, vectors, preds):
-                results[index] = vector.copy()
+                results[index] = _l2_normalize_rows(_unpack_style(_pack_style(vector))[None])[0]
                 pending_vectors.append((file_hash, vector))
                 if top_artists:
                     predictions_by_hash[file_hash] = top_artists

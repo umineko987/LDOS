@@ -304,7 +304,7 @@ func TestNativeNonDestructiveCleanDedupRestartUndoAndSharedSource(t *testing.T) 
 		// Clean mode: BasicDedup=false, FilterMonochrome=true, FilterSketch=true
 		if input.FilterConfig != nil && !input.FilterConfig.Options.BasicDedup {
 			if im, ok := byPath["b.png"]; ok {
-				im.Metadata["classification"] = "monochrome"
+				im.Metadata["classifications"] = []any{"monochrome", "rough"}
 				m.Groups = append(m.Groups, reviews.ManifestGroup{ID: "clean-b", Ordinal: len(m.Groups) + 1, Kind: "single", Items: []reviews.ManifestImage{im}})
 			}
 			if im, ok := byPath["c.png"]; ok && input.FilterConfig.Options.FilterCharacter {
@@ -435,6 +435,14 @@ func TestNativeNonDestructiveCleanDedupRestartUndoAndSharedSource(t *testing.T) 
 	nativeOK(t, err)
 	cleanSum := waitStage(b, did1, "clean")
 	cleanRunID := valueString(cleanSum["run"].(map[string]any)["run_id"])
+	for _, reason := range []string{"monochrome", "rough"} {
+		page, err := b.pipeline.stages.CleanItems(b.ctx, did1, datasetstages.PageOptions{Reason: reason, Limit: 10})
+		nativeOK(t, err)
+		items := page["items"].([]datasetstages.Row)
+		if len(items) != 1 || items[0]["asset_id"] != bID || !reflect.DeepEqual(items[0]["reasons"], []string{"monochrome", "rough"}) {
+			t.Fatalf("%s should return the same dual match once: %v", reason, page)
+		}
+	}
 	_, err = b.pipeline.stages.Apply(b.ctx, did1, "clean", cleanRunID, []datasetstages.GroupDecision{{GroupID: "clean-b", Keep: []string{}}})
 	nativeOK(t, err)
 

@@ -86,7 +86,7 @@ class StandaloneReviewWorkerTests(unittest.TestCase):
                     rejected = manifest["filtered_items"][0]
                     self.assertEqual(rejected["id"], "selected")
                     self.assertEqual(rejected["reason"], "filter_character")
-                    self.assertEqual(rejected["metadata"]["classification"], "rough")
+                    self.assertEqual(rejected["metadata"]["classifications"], ["monochrome", "rough"])
                     self.assertFalse((root / "absent-models").exists())
 
             animated = root / "animated.gif"

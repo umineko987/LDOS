@@ -369,9 +369,8 @@ func projectReview(review Row, page *Page, snapshots []Snapshot, gallery bool) (
 				height = m["height"]
 			}
 			metadata := Row{"w": bounded(width, 1000000), "h": bounded(height, 1000000)}
-			classification := text(m["classification"])
-			if classification == "rough" || classification == "monochrome" {
-				metadata["classification"] = classification
+			if labels, valid := classifications(m); valid && len(labels) > 0 {
+				metadata["classifications"] = labels
 			}
 			im := Row{"id": clip(text(image["id"]), 128), "ordinal": bounded(image["ordinal"], 100000), "readable": truth(image["readable"]), "recommended": truth(image["recommended"]), "selected": truth(image["selected"]), "metadata": metadata}
 			if gallery {

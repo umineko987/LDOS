@@ -414,9 +414,16 @@ func (s *Service) summaryLocked(ctx context.Context, id, stage string) (Row, err
 func emptyCounts() map[string]int {
 	return map[string]int{"input": 0, "groups": 0, "pending_groups": 0, "decided_groups": 0, "flagged": 0, "automatic_excluded": 0, "kept": 0, "rejected": 0, "failed": 0}
 }
-func flagged(r Row) bool {
-	c := text(object(r["metadata_json"])["classification"])
-	return text(r["kind"]) == "auto_filtered" || !truth(r["readable"]) || text(r["kind"]) == "unreadable" || c == "rough" || c == "monochrome"
+func cleanReasons(r Row) []string {
+	reasons := []string{}
+	if text(r["kind"]) == "auto_filtered" {
+		reasons = append(reasons, "filter_character")
+	}
+	reasons = append(reasons, stringsOf(object(r["metadata_json"])["classifications"])...)
+	if !truth(r["readable"]) || text(r["kind"]) == "unreadable" {
+		reasons = append(reasons, "unreadable")
+	}
+	return reasons
 }
 func (s *Service) counts(ctx context.Context, stage, reviewID string) (map[string]int, error) {
 	c := emptyCounts()
@@ -438,7 +445,7 @@ func (s *Service) counts(ctx context.Context, stage, reviewID string) (map[strin
 	flaggedGroups := map[string]bool{}
 	for _, i := range images {
 		auto := strings.HasPrefix(text(i["kind"]), "auto_")
-		if flagged(i) {
+		if len(cleanReasons(i)) > 0 {
 			if stage == "clean" {
 				c["flagged"]++
 			}

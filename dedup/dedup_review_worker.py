@@ -139,8 +139,8 @@ def public_image_info(info: dict[str, Any], root: Path, inputs: dict[str, dict[s
         "jpeg_quant_mean",
     )
     metadata = {field: json_value(info.get(field)) for field in fields}
-    if info.get("classification") in {"rough", "monochrome"}:
-        metadata["classification"] = info["classification"]
+    if info.get("classifications"):
+        metadata["classifications"] = info["classifications"]
     return {
         "id": selected["asset_id"] if selected else stable_id(relative_path, str(info.get("file_hash") or "")),
         "relative_path": relative_path,

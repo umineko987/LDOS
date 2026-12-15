@@ -51,17 +51,14 @@ func member(reviewID string, r Row, decisions map[string]Row) Row {
 	if format == "" {
 		format = text(r["asset_format"])
 	}
-	var classification, decision, metrics any
-	if c := text(metadata["classification"]); c == "rough" || c == "monochrome" {
-		classification = c
-	}
+	var decision, metrics any
 	if d := decisions[asset]; d != nil {
 		decision = d["decision"]
 	}
 	if m, ok := metadata["review_metrics"].(map[string]any); ok {
 		metrics = m
 	}
-	return Row{"asset_id": asset, "source_id": source, "name": name, "relative_path": relative, "thumbnail_url": "/api/v1/gallery/assets/" + asset + "/thumbnail?size=256", "image_url": "/api/v1/gallery/reviews/" + reviewID + "/images/" + asset, "width": width, "height": height, "size_bytes": size, "format": format, "readable": truth(r["readable"]), "recommended": truth(r["recommended"]), "selected": truth(r["selected"]), "disposition": text(r["disposition"]), "trashed": text(r["asset_lifecycle"]) == "trashed", "classification": classification, "quality": quality, "review_metrics": metrics, "decision": decision, "error": text(r["error"])}
+	return Row{"asset_id": asset, "source_id": source, "name": name, "relative_path": relative, "thumbnail_url": "/api/v1/gallery/assets/" + asset + "/thumbnail?size=256", "image_url": "/api/v1/gallery/reviews/" + reviewID + "/images/" + asset, "width": width, "height": height, "size_bytes": size, "format": format, "readable": truth(r["readable"]), "recommended": truth(r["recommended"]), "selected": truth(r["selected"]), "disposition": text(r["disposition"]), "trashed": text(r["asset_lifecycle"]) == "trashed", "classifications": stringsOf(metadata["classifications"]), "quality": quality, "review_metrics": metrics, "decision": decision, "error": text(r["error"])}
 }
 func pageValidate(o PageOptions, max int) error {
 	if o.State != "" && o.State != "all" && o.State != "pending" && o.State != "decided" {
@@ -162,20 +159,11 @@ func (s *Service) CleanItems(ctx context.Context, id string, o PageOptions) (Row
 	}
 	items := []Row{}
 	for _, r := range rows {
-		if !flagged(r) || o.State == "pending" && truth(r["decided"]) || o.State == "decided" && !truth(r["decided"]) {
+		if o.State == "pending" && truth(r["decided"]) || o.State == "decided" && !truth(r["decided"]) {
 			continue
 		}
-		reasons := []string{}
-		if text(r["kind"]) == "auto_filtered" {
-			reasons = append(reasons, "filter_character")
-		}
-		if c := text(object(r["metadata_json"])["classification"]); c == "rough" || c == "monochrome" {
-			reasons = append(reasons, c)
-		}
-		if !truth(r["readable"]) || text(r["kind"]) == "unreadable" {
-			reasons = append(reasons, "unreadable")
-		}
-		if o.Reason != "" && !slices.Contains(reasons, o.Reason) {
+		reasons := cleanReasons(r)
+		if len(reasons) == 0 || o.Reason != "" && !slices.Contains(reasons, o.Reason) {
 			continue
 		}
 		m := member(rid, r, decisions)

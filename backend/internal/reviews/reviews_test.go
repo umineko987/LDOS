@@ -631,6 +631,28 @@ func TestCrawlMoveResumeCollisionAndTaskArtifacts(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+func TestManifestValidatesEachClassification(t *testing.T) {
+	config := &FilterConfig{Options: FilterOptions{FilterMonochrome: true, FilterSketch: true}}
+	input := WorkerInput{ReviewID: "review", FilterConfig: config, Images: []Snapshot{{AssetID: "image", SourceID: "src", RelativePath: "a.png"}}}
+	metadata := Row{"classifications": []any{"monochrome", "rough"}}
+	image := ManifestImage{ID: "image", RelativePath: "src/a.png", Metadata: metadata}
+	m := Manifest{SchemaVersion: 3, ReviewID: input.ReviewID, FilterConfig: config, Counts: map[string]int{"images": 1},
+		Groups: []ManifestGroup{{ID: "g", Kind: "single", Items: []ManifestImage{image}}}}
+	if err := validateManifest(input, m); err != nil {
+		t.Fatal(err)
+	}
+	config.Options.FilterSketch = false
+	if err := validateManifest(input, m); err == nil {
+		t.Fatal("disabled second classification accepted")
+	}
+	config.Options.FilterSketch = true
+	for _, invalid := range []any{"rough", nil, []any{"rough", "rough"}, []any{"rough", "unknown"}, []any{1}} {
+		metadata["classifications"] = invalid
+		if err := validateManifest(input, m); err == nil {
+			t.Fatalf("invalid classifications accepted: %v", invalid)
+		}
+	}
+}
 func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 	f := newFixture(t, true)
 	f.crawl("crawl")
@@ -647,7 +669,7 @@ func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 	if e != nil || number(v["selected_image_count"]) != 2 || number(v["decided_group_count"]) != 0 {
 		t.Fatal(v, e)
 	}
-	f.exec("UPDATE crawl_review_images SET metadata_json=? WHERE id='image-1'", `{"w":800,"h":600,"classification":"rough","secret":"hidden"}`)
+	f.exec("UPDATE crawl_review_images SET metadata_json=? WHERE id='image-1'", `{"w":800,"h":600,"classifications":["monochrome","rough"],"secret":"hidden"}`)
 	for _, test := range []struct {
 		query  string
 		status int
@@ -657,12 +679,14 @@ func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 			t.Fatalf("%s: %d %s", test.query, w.Code, w.Body.String())
 		}
 	}
-	w := f.request("GET", "/api/v1/crawls/crawl/review?view=desktop&classification=rough", "")
-	if strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "relative_path") || !strings.Contains(w.Body.String(), `"classification":"rough"`) {
-		t.Fatal(w.Body.String())
+	for _, reason := range []string{"rough", "monochrome"} {
+		w := f.request("GET", "/api/v1/crawls/crawl/review?view=desktop&classification="+reason, "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "relative_path") || !strings.Contains(w.Body.String(), `"classifications":["monochrome","rough"]`) {
+			t.Fatal(w.Body.String())
+		}
 	}
 	for _, body := range []string{`{"groups":[]}`, `{"groups":[{"group_id":"group","selected_image_ids":["image-1","image-1"]}]}`, `{"groups":[{"group_id":"group","selected_image_ids":[],"extra":true}]}`} {
-		w = f.request("PUT", "/api/v1/crawls/crawl/review/decisions", body)
+		w := f.request("PUT", "/api/v1/crawls/crawl/review/decisions", body)
 		if w.Code != 410 || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
 			t.Fatal(w.Code, w.Body.String())
 		}

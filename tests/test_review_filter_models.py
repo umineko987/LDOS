@@ -39,11 +39,11 @@ class FilterInferenceTests(unittest.TestCase):
                 runtime.is_monochrome.side_effect = lambda image: image.getpixel((0, 0)) != (128, 128, 128)
                 result = filters.filter_images(infos, options(filter_monochrome=mono, filter_sketch=sketch), [], models=runtime)
                 self.assertEqual(result, [])
-                self.assertEqual([info.get("classification") for info in infos],
-                                 ["monochrome" if mono else None,
-                                  "rough" if sketch else ("monochrome" if mono else None), None])
+                mono_reasons = ["monochrome"] if mono else []
+                self.assertEqual([info["classifications"] for info in infos],
+                                 [mono_reasons, mono_reasons + (["rough"] if sketch else []), []])
                 self.assertEqual(runtime.completeness.call_count, 3 if sketch else 0)
-                self.assertEqual(runtime.is_monochrome.call_count, (2 if sketch else 3) if mono else 0)
+                self.assertEqual(runtime.is_monochrome.call_count, 3 if mono else 0)
                 runtime.feature.assert_not_called()
                 runtime.distances.assert_not_called()
 
@@ -74,13 +74,14 @@ class FilterInferenceTests(unittest.TestCase):
                 return Image.open(io.BytesIO(held.getvalue())) if path == infos[0]["path"] else Image.open(path)
             runtime = mock.Mock()
             runtime.completeness.side_effect = ["monochrome", "rough", "polished"]
-            runtime.is_monochrome.side_effect = [True, False]
+            runtime.is_monochrome.side_effect = [True, True, False]
             runtime.feature.return_value = np.ones(768, dtype=np.float32)
             runtime.distances.side_effect = [np.array([0.8]), np.array([0.8]), np.array([0.2])]
             result = filters.filter_images(infos, options(filter_monochrome=True, filter_sketch=True, filter_character=True),
                 [Image.new("RGB", (12, 12), "purple")], models=runtime, open_image=open_held)
             self.assertEqual([entry["reason"] for entry in result], ["filter_character", "filter_character"])
             self.assertEqual([entry["image"] for entry in result], infos[:2])
+            self.assertEqual(infos[1]["classifications"], ["monochrome", "rough"])
             self.assertNotIn("multi", calls)
             self.assertEqual(runtime.feature.call_count, 4)  # Reference + all three classified inputs still run CCIP.
 

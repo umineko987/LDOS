@@ -141,7 +141,10 @@ func (f *fixture) createReview(ctx context.Context, ids []string, cfg Row) (Row,
 			g, disposition, selected := "g", "kept", 1
 			metadata := Row{"w": 24, "h": 18, "sharpness": 1.25, "review_metrics": Row{"similarity": .9}}
 			if clean {
-				metadata["classification"] = "monochrome"
+				metadata["classifications"] = []string{"monochrome"}
+				if aid != "b" {
+					metadata["classifications"] = []string{"monochrome", "rough"}
+				}
 			}
 			if aid == "c" {
 				g = "auto"
@@ -498,10 +501,23 @@ func TestCleanFiltersAutomaticRestoreAndExpiredRuns(t *testing.T) {
 		t.Fatal(opts)
 	}
 	run := object(summary["run"])
+	if summary["counts"].(map[string]int)["flagged"] != 3 {
+		t.Fatalf("expected one flag per image: %v", summary["counts"])
+	}
 	page, e := f.s.CleanItems(context.Background(), "d", PageOptions{Limit: 100, Reason: "filter_character"})
 	must(t, e)
 	if page["total"] != 1 || page["items"].([]Row)[0]["asset_id"] != "c" {
 		t.Fatal(page)
+	}
+	auto := page["items"].([]Row)[0]
+	if !reflect.DeepEqual(auto["classifications"], []string{"monochrome", "rough"}) ||
+		!reflect.DeepEqual(auto["reasons"], []string{"filter_character", "monochrome", "rough"}) {
+		t.Fatal(auto)
+	}
+	page, e = f.s.CleanItems(context.Background(), "d", PageOptions{Limit: 1, Offset: 1, Reason: "rough"})
+	must(t, e)
+	if page["total"] != 2 || page["items"].([]Row)[0]["asset_id"] != "c" {
+		t.Fatalf("expected filter before pagination: %v", page)
 	}
 	applied, e := f.s.Apply(context.Background(), "d", "clean", text(run["run_id"]), []GroupDecision{{GroupID: "auto", Keep: []string{"c"}}})
 	must(t, e)

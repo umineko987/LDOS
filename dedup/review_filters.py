@@ -79,11 +79,12 @@ def filter_images(image_infos: list[dict[str, Any]], options: dict[str, Any], re
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
         reason = None
-        # The manifest has one review label. Preserve rough when both switches match.
+        classifications = []
+        if options["filter_monochrome"] and models.is_monochrome(image):
+            classifications.append("monochrome")
         if options["filter_sketch"] and models.completeness(image) == "rough":
-            info["classification"] = "rough"
-        elif options["filter_monochrome"] and models.is_monochrome(image):
-            info["classification"] = "monochrome"
+            classifications.append("rough")
+        info["classifications"] = classifications
         if options["filter_character"]:
             distances = models.distances(feature(image), reference_features)
             # OR references: any match OR any conservative-band case retains it.
