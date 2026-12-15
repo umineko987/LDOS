@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"ldos/backend/internal/proxyparse"
 )
 
 // Optional, offline migration oracle. Production never executes Python; normal Go
@@ -59,62 +56,6 @@ print(json.dumps([{'input': value, 'yaml': yaml.safe_dump(value, allow_unicode=T
 		}
 	}
 	t.Logf("matched %d offline PyYAML cases", len(cases))
-}
-
-func TestSubscriptionIdentityMatchesLegacyCore(t *testing.T) {
-	python := os.Getenv("LDOS_TEST_PYYAML_ORACLE")
-	if python == "" {
-		t.Skip("optional offline legacy core oracle")
-	}
-	legacyDir, err := filepath.Abs("../../../gallery-dl-backend")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const script = `
-import json, sys, yaml
-sys.path.insert(0, sys.argv[1])
-from gdl_backend.proxy_sources import parse_subscription_text
-from gdl_backend.proxy_core import build_transport_config
-config, endpoints = build_transport_config(parse_subscription_text(sys.stdin.read()), listen_host="127.0.0.1", base_port=29100)
-print(json.dumps([{"id": endpoint.id, "yaml": yaml.safe_dump(proxy, allow_unicode=True, sort_keys=True)} for proxy, endpoint in zip(config["proxies"], endpoints)]))
-`
-	for name, source := range map[string]string{"aliases": aliasSubscriptionFixture, "explicit-keys": explicitKeySubscriptionFixture(), "merge": mergeSubscriptionFixture} {
-		t.Run(name, func(t *testing.T) {
-			command := exec.Command(python, "-c", script, legacyDir)
-			command.Stdin = strings.NewReader(source)
-			output, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("legacy core oracle: %v\n%s", err, output)
-			}
-			var expected []struct {
-				ID   string `json:"id"`
-				YAML string `json:"yaml"`
-			}
-			if err := json.Unmarshal(output, &expected); err != nil {
-				t.Fatal(err)
-			}
-			config, endpoints, err := BuildConfig(proxyparse.ParseSubscription(source), "127.0.0.1", 29100)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(expected) == 0 || len(expected) != len(endpoints) {
-				t.Fatalf("node count: Go %d, Python %d", len(endpoints), len(expected))
-			}
-			for i, endpoint := range endpoints {
-				serialized, err := pythonYAML(config["proxies"].([]any)[i].(map[string]any))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if serialized != expected[i].YAML {
-					t.Errorf("identity YAML mismatch\ngot:\n%s\nwant:\n%s", serialized, expected[i].YAML)
-				}
-				if endpoint.ID != expected[i].ID {
-					t.Errorf("ID mismatch: Go %s, Python %s", endpoint.ID, expected[i].ID)
-				}
-				t.Logf("legacy ID %s; serialized identity:\n%s", expected[i].ID, expected[i].YAML)
-			}
-		})
-	}
 }
 
 func TestIdentityGraphPyYAMLOracle(t *testing.T) {

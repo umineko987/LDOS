@@ -1,0 +1,17 @@
+another: &id001
+  alpn: &id002
+  - h2
+  - http/1.1
+  headers: &id003
+    Host: edge.invalid
+extensions: *id001
+http-opts:
+  alpn: *id002
+  headers: *id003
+name: MERGE
+password: fixture
+port: 443
+server: fixture.invalid
+type: trojan
+ws-opts:
+  headers: *id003

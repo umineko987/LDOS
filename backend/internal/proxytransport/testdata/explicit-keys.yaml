@@ -1,0 +1,17 @@
+? ''
+: - one
+  - two
+? long long long long long long long long long long long long long long long long
+  long long long long long long long long long long long long long long long long
+  long long long end
+: - 1
+  - 2
+name: KEYS
+password: fixture
+port: 443
+server: fixture.invalid
+? 'two
+
+  lines'
+: key: value
+type: trojan
