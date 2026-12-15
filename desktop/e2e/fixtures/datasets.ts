@@ -292,7 +292,7 @@ export class FakeDatasets {
         ? {
             body: {
               items: [],
-              summary: { total: 0, enabled: 0, pending_items: 0, queued_items: 0, active_job_id: null },
+              summary: { total: 0, enabled: 0, pending_items: 0, queued_items: 0, auto_check: false, active_job_id: null },
             },
           }
         : missing(),

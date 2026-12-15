@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import signatures from "../../../../backend/internal/subscriptions/testdata/signatures.json";
+
 import {
   buildEhSearchSource,
   buildSubscriptionSeeds,
@@ -11,6 +13,7 @@ import {
   isSubscribableSource,
   latestCheckedAt,
   normalizeSourceSignature,
+  overdueSubscriptionCount,
   subscriptionStatusKind,
   subscriptionStatusTone,
   summarizeInboxSelection,
@@ -52,6 +55,10 @@ describe("isSubscribableSource", () => {
 });
 
 describe("normalizeSourceSignature & findMatchingSubscription", () => {
+  it.each(signatures)("与后端使用同一订阅签名 $key", ({ source, key }) => {
+    expect(isSubscribableSource(source)).toBe(Boolean(key));
+    expect(normalizeSourceSignature(source)).toBe(key);
+  });
   it("忽略 Danbooru 排序词与空格差异以准确匹配已订阅源", () => {
     const sig1 = normalizeSourceSignature({ site: "danbooru", kind: "search", query: "frieren order:score solo" });
     const sig2 = normalizeSourceSignature({ site: "danbooru", kind: "search", query: "solo   FRIEREN" });
@@ -68,9 +75,10 @@ describe("normalizeSourceSignature & findMatchingSubscription", () => {
     ).toBe("pixiv:timeline:42");
 
     const eh = buildEhSearchSource("artist:miku");
-    expect(normalizeSourceSignature(eh)).toBe("exhentai:eh_search:artist:miku");
-    expect(normalizeSourceSignature({ site: "exhentai", kind: "eh_search", url: "https://e-hentai.org/?f_search=artist%3Amiku" })).toBe(
-      "exhentai:eh_search:artist:miku",
+    expect(eh.url).toMatch(/^https:\/\/e-hentai\.org\//);
+    expect(normalizeSourceSignature(eh)).toBe("exhentai:eh_search:e-hentai.org:f_search=artist%3amiku");
+    expect(normalizeSourceSignature(buildEhSearchSource("artist:miku", true))).toBe(
+      "exhentai:eh_search:exhentai.org:f_search=artist%3amiku",
     );
     expect(normalizeSourceSignature({ site: "danbooru", kind: "pool", url: "https://danbooru.donmai.us/pools/77" })).toBe(
       "danbooru:pool:77",
@@ -82,12 +90,12 @@ describe("normalizeSourceSignature & findMatchingSubscription", () => {
       "pixiv:search:frieren",
     );
     expect(normalizeSourceSignature({ site: "pawchive", kind: "search", url: "https://pawchive.pw/posts?q=Miku" })).toBe(
-      "pawchive:search:miku",
+      "pawchive:search:q=miku",
     );
     expect(normalizeSourceSignature({ site: "pawchive", kind: "timeline", url: "https://www.pawchive.pw/patreon/user/1/" })).toBe(
-      "pawchive:timeline:pawchive.pw/patreon/user/1",
+      "pawchive:timeline:patreon:1",
     );
-    expect(normalizeSourceSignature({ site: "custom", kind: "feed", reference: "abc" })).toBe("custom:feed:abc");
+    expect(normalizeSourceSignature({ site: "custom", kind: "feed", reference: "abc" })).toBe("");
 
     const matched = findMatchingSubscription(
       { site: "danbooru", kind: "search", query: "solo frieren order:favcount" },
@@ -143,6 +151,17 @@ describe("buildSubscriptionSeeds", () => {
 });
 
 describe("subscriptionStatusKind & grouping", () => {
+  it("逐源计算满 7 天未检查的订阅，排除停用和未初始化的来源", () => {
+    const now = 1_800_000_000;
+    const due = { enabled: true, baseline_state: "ready", last_checked_at: now - 7 * 86400 };
+    expect(overdueSubscriptionCount([
+      due,
+      { ...due, last_checked_at: due.last_checked_at + 1 },
+      { ...due, last_checked_at: null },
+      { ...due, enabled: false },
+      { ...due, baseline_state: "needs_rebaseline" },
+    ], now)).toBe(1);
+  });
   it("按优先级推导状态和色阶", () => {
     const base = { enabled: true, baseline_state: "ready", last_check_status: "ok", has_resume_cursor: false };
     expect(subscriptionStatusKind(base)).toBe("ok");
@@ -151,6 +170,7 @@ describe("subscriptionStatusKind & grouping", () => {
     expect(subscriptionStatusKind({ ...base, last_check_status: "auth_required" })).toBe("auth_required");
     expect(subscriptionStatusTone("auth_required")).toBe("danger");
     expect(subscriptionStatusKind({ ...base, has_resume_cursor: true })).toBe("partial");
+    expect(subscriptionStatusKind({ ...base, last_check_status: "error", has_resume_cursor: true })).toBe("error");
     expect(subscriptionStatusTone("partial")).toBe("warn");
     expect(subscriptionStatusKind({ ...base, baseline_state: "needs_rebaseline", last_check_status: "never" })).toBe("needs_rebaseline");
     expect(subscriptionStatusKind({ ...base, baseline_state: "uninitialized", last_check_status: "never" })).toBe("uninitialized");

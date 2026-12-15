@@ -14,10 +14,12 @@
   import type { SubscriptionView } from "#lib/api/queries/subscriptions.ts";
   import { Badge } from "#lib/components/ui/badge/index.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.ts";
   import { formatAgo } from "#lib/domain/elapsed.ts";
   import {
     groupSubscriptionsBySite,
+    SUBSCRIPTION_OVERDUE_DAYS,
     subscriptionStatusKind,
     subscriptionStatusTone,
   } from "#lib/domain/subscriptions.ts";
@@ -39,6 +41,9 @@
     items,
     selectedSubscriptionId,
     totalPendingCount,
+    autoCheck,
+    savingAutoCheck,
+    onautocheck,
     busy = false,
     now,
     onselect,
@@ -53,6 +58,9 @@
     items: readonly SubscriptionView[];
     selectedSubscriptionId: string | null;
     totalPendingCount: number;
+    autoCheck: boolean;
+    savingAutoCheck: boolean;
+    onautocheck: (enabled: boolean) => void;
     busy?: boolean;
     now: number;
     onselect: (subscriptionId: string | null) => void;
@@ -309,4 +317,15 @@
       {/each}
     {/if}
   </div>
+
+  <label class="flex shrink-0 items-start gap-2 border-t border-line px-3 py-2.5 text-xs leading-relaxed text-fg2">
+    <Checkbox
+      class="mt-0.5"
+      data-testid="subs-auto-check"
+      checked={autoCheck}
+      disabled={savingAutoCheck}
+      onCheckedChange={(value) => onautocheck(value === true)}
+    />
+    {m.subs_auto_check({ days: SUBSCRIPTION_OVERDUE_DAYS })}
+  </label>
 </aside>

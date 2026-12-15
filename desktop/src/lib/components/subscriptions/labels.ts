@@ -124,6 +124,8 @@ export function runStatusTone(status: string): SubscriptionStatusTone {
 
 export function runTriggerLabel(trigger: string): string {
   switch (trigger) {
+    case "startup":
+      return m.subs_runs_trigger_startup();
     case "baseline":
       return m.subs_runs_trigger_baseline();
     case "resume":

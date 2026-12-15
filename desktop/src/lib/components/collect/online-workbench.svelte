@@ -175,7 +175,7 @@
   }));
   useSubscriptionEvents(() => datasetId);
   const subscribedSignatures = $derived(
-    new Set((subsQuery.data?.items ?? []).map((item) => normalizeSourceSignature(item.source))),
+    new Set((subsQuery.data?.items ?? []).map((item) => item.canonical_key)),
   );
 
   const entityKindOptions = $derived<{ value: CollectEntityKind; label: string }[]>([
@@ -739,14 +739,15 @@
   async function subscribeSources(sources: SubscriptionCreateItem[]) {
     const { created, skipped_keys } = await createSubscriptions(api, datasetId, { sources, skip_existing: true });
     invalidateSubscriptions(client, datasetId);
-    const pending = created.filter((sub) =>
-      sub.baseline_state !== "ready" || sub.last_check_status !== "ok" || sub.has_resume_cursor,
-    );
-    if (pending.length > 0) {
-      const first = pending[0]!;
-      toast.warning(m.collect_v2_sub_not_ready({ count: pending.length, label: first.label }), {
+    const pending = created.filter((sub) => sub.baseline_state !== "ready" && sub.last_check_status === "never");
+    const failed = created.filter((sub) => sub.last_check_status !== "never" && sub.last_check_status !== "ok");
+    if (failed.length > 0) {
+      const first = failed[0]!;
+      toast.warning(m.collect_v2_sub_not_ready({ count: failed.length, label: first.label }), {
         description: first.last_error_message || undefined,
       });
+    } else if (pending.length > 0) {
+      toast.info(m.collect_v2_sub_initializing({ count: pending.length }));
     } else if (created.length > 0) {
       toast.success(sources.length === 1
         ? m.collect_v2_sub_added({ label: created[0]!.label })
@@ -1157,7 +1158,7 @@
               type="button"
               size="xs"
               variant="outline"
-              onclick={() => pickEntity(cand.canonical_tag, cand.kind)}
+              onclick={() => pickEntity(cand.canonical_tag, cand.kind === "concept" ? "tag" : cand.kind)}
             >
               <span class="font-mono">{cand.canonical_tag}</span>
               {#if cand.other_names[0]}<span class="text-fg3">({cand.other_names[0]})</span>{/if}

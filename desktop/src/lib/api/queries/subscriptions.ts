@@ -132,6 +132,13 @@ export function createSubscriptions(
   );
 }
 
+export async function setSubscriptionAutoCheck(api: Api, datasetId: string, enabled: boolean): Promise<void> {
+  await api.client.PATCH("/api/v1/datasets/{dataset_id}/subscriptions", {
+    params: { path: { dataset_id: datasetId } },
+    body: { auto_check: enabled },
+  });
+}
+
 export function patchSubscription(
   api: Api,
   datasetId: string,

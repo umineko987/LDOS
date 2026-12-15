@@ -59,135 +59,116 @@ export interface SubscriptionSeedSpec {
   readonly seed_member_ids?: readonly string[];
 }
 
-const CLOSED_DANBOORU_ID_RE = /^id:(?:\d+(?:,\d+)*|\d+\.\.\d+)$/i;
 const DANBOORU_ORDER = /^order:/i;
+const EH_FILTERS = ["f_cats", "advsearch", "f_srdd", "f_spf", "f_spt", "f_sh", "f_sto", "f_sfl", "f_sfu", "f_sft"];
 
-/** 判断 Danbooru 查询是否限定为固定帖子 ID 清单/封闭区间（不会产生新更新）。 */
+/** Fixed posts or sorting without a search condition cannot produce a live feed. */
 export function isClosedDanbooruIdQuery(query: string): boolean {
   const tokens = query.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return false;
-  return tokens.some((tok) => CLOSED_DANBOORU_ID_RE.test(tok));
+  return tokens.length > 0 && (tokens.every((t) => DANBOORU_ORDER.test(t)) || tokens.some((t) =>
+    /^md5:/i.test(t) || /^id:\d+\.\.\d+$/i.test(t) || (/^id:/i.test(t) && !/^id:[<>]/i.test(t) && !t.includes("..")),
+  ));
 }
 
-/** 判断在线采集来源是否支持持久订阅（排除单作品、单画廊、固定 ID 清单）。 */
 export function isSubscribableSource(source: SubscribableSourceLike): boolean {
-  if (!source.site || !source.kind) return false;
-  if (source.kind === "single_work" || source.kind === "eh_gallery") return false;
-
-  const query = source.query?.trim() ?? "";
-  const url = source.url?.trim() ?? "";
-  const ref = source.reference?.trim() ?? "";
-
-  switch (source.site) {
-    case "danbooru":
-      if (source.kind === "search") return query.length > 0 && !isClosedDanbooruIdQuery(query);
-      if (source.kind === "pool" || source.kind === "favorite_group" || source.kind === "favorites") {
-        return ref.length > 0 || query.length > 0 || url.length > 0;
-      }
-      return false;
-    case "pixiv":
-      if (source.kind === "timeline") return url.length > 0 || ref.length > 0;
-      if (source.kind === "search") return query.length > 0 || url.length > 0;
-      return false;
-    case "twitter":
-      return source.kind === "timeline" && (url.length > 0 || ref.length > 0);
-    case "pawchive":
-      return (source.kind === "timeline" || source.kind === "search") && (url.length > 0 || query.length > 0 || ref.length > 0);
-    case "exhentai":
-      return source.kind === "eh_search" && (query.length > 0 || url.length > 0);
-    default:
-      return false;
-  }
+  return normalizeSourceSignature(source) !== "";
 }
 
-function normalizeDanbooruSearch(raw: string): string {
-  const tokens = raw
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.toLowerCase())
-    .filter((t) => t.length > 0 && !DANBOORU_ORDER.test(t));
-  return [...new Set(tokens)].sort().join(" ");
-}
-
-function normalizeUrlValue(raw: string): string {
+function parseUrl(raw: string): URL | undefined {
   try {
-    const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    const path = parsed.pathname.replace(/\/+$/, "");
-    return `${host}${path}${parsed.search}`.toLowerCase();
+    return new URL(raw);
   } catch {
-    return raw.trim().toLowerCase().replace(/\/+$/, "");
+    return undefined;
   }
 }
 
-/** 构造前端侧来源匹配签名，用于在在线采集工作台识别「此来源已在当前数据集订阅」。 */
+// Match url.Values.Encode followed by strings.ToLower in NormalizeSource.
+function encodedKey(params: URLSearchParams): string {
+  params.sort();
+  return params.toString().replaceAll("*", "%2A").replaceAll("%7E", "~").toLowerCase();
+}
+
+/** Mirror the server's canonical_key for collected sources. Empty denotes an unsupported feed. */
 export function normalizeSourceSignature(source: SubscribableSourceLike): string {
   const site = source.site.trim().toLowerCase();
   const kind = source.kind.trim().toLowerCase();
   const query = source.query?.trim() ?? "";
-  const url = source.url?.trim() ?? "";
+  const raw = source.url?.trim() ?? "";
   const ref = source.reference?.trim() ?? "";
+  const url = raw ? parseUrl(raw) : undefined;
+  const params = url?.searchParams;
 
   if (site === "danbooru") {
-    if (kind === "search") return `danbooru:search:${normalizeDanbooruSearch(query)}`;
+    if (kind === "search") {
+      const tags = query || params?.get("tags")?.trim();
+      if (!tags || isClosedDanbooruIdQuery(tags)) return "";
+      const terms = tags.toLowerCase().split(/\s+/).filter((t) => !DANBOORU_ORDER.test(t));
+      return `danbooru:search:${[...new Set(terms)].sort().join(" ")}`;
+    }
     if (kind === "pool" || kind === "favorite_group") {
-      const id = ref || /\/(\d+)/.exec(url)?.[1] || query;
-      return `danbooru:${kind}:${id.trim().toLowerCase()}`;
+      const id = /(?:^|\/)([1-9]\d{0,19})\/?$/.exec(parseUrl(ref)?.pathname || ref || url?.pathname || "")?.[1];
+      return id ? `danbooru:${kind}:${id}` : "";
     }
     if (kind === "favorites") {
-      const user = (ref || query.replace(/^ordfav:/i, "")).trim().toLowerCase();
-      return `danbooru:favorites:${user}`;
+      const target = parseUrl(ref) ?? url;
+      const uid = target?.searchParams.get("user_id") || /\/users\/(\d+)\/favorites/.exec(target?.pathname ?? "")?.[1];
+      if (uid) return `danbooru:favorites:uid:${uid}`;
+      const name = (ref && !parseUrl(ref) ? ref : target?.searchParams.get("tags") || query).replace(/^ordfav:/i, "");
+      return `danbooru:favorites:${name.toLowerCase() || "self"}`;
     }
   }
 
   if (site === "pixiv") {
     if (kind === "timeline") {
-      const uid = ref || /\/users\/(\d+)/.exec(url)?.[1] || normalizeUrlValue(url);
-      return `pixiv:timeline:${uid.trim().toLowerCase()}`;
+      const uid = /\/users\/(\d+)/.exec(url?.pathname ?? "")?.[1];
+      return uid ? `pixiv:timeline:${uid}` : "";
     }
     if (kind === "search") {
-      const q = query || decodeURIComponent(/\/tags\/([^/?#]+)/.exec(url)?.[1] ?? "");
-      return `pixiv:search:${q.trim().toLowerCase()}`;
+      const tag = /\/tags\/([^/]+)/.exec(url?.pathname ?? "")?.[1];
+      const q = params?.get("word")?.trim() || query || (tag && new URLSearchParams("word=" + tag).get("word"));
+      return q ? `pixiv:search:${q.toLowerCase()}` : "";
     }
   }
 
-  if (site === "twitter" && kind === "timeline") {
-    let handle = ref.replace(/^@/, "");
-    if (!handle && url) {
-      const match = /(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)/i.exec(url);
-      if (match) handle = match[1]!;
-    }
-    return `twitter:timeline:${(handle || normalizeUrlValue(url)).trim().toLowerCase()}`;
+  if ((site === "twitter" || site === "x") && kind === "timeline") {
+    const handle = /^@([A-Za-z0-9_]{1,15})$/.exec(raw)?.[1] || /^\/([A-Za-z0-9_]{1,15})(?:\/media)?\/?$/.exec(url?.pathname ?? "")?.[1];
+    return handle ? `twitter:timeline:${handle.toLowerCase()}` : "";
   }
 
   if (site === "exhentai" && kind === "eh_search") {
-    let q = query;
-    if (!q && url) {
-      try {
-        q = new URL(url).searchParams.get("f_search")?.trim() ?? "";
-      } catch {
-        q = "";
-      }
+    const host = url?.hostname === "g.e-hentai.org" || !raw ? "e-hentai.org" : url?.hostname;
+    if ((host !== "e-hentai.org" && host !== "exhentai.org") || (url && url.pathname !== "/")) return "";
+    const q = params?.get("f_search")?.trim() || query;
+    if (!q) return "";
+    const clean = new URLSearchParams({ f_search: q });
+    for (const key of EH_FILTERS) {
+      const value = params?.get(key)?.trim();
+      if (value && new TextEncoder().encode(value).length <= 64 && !/\p{Cc}/u.test(value)) clean.set(key, value);
     }
-    return `exhentai:eh_search:${(q || normalizeUrlValue(url)).trim().toLowerCase()}`;
+    return `exhentai:eh_search:${host}:${encodedKey(clean)}`;
   }
 
   if (site === "pawchive") {
     if (kind === "search") {
-      let q = query;
-      if (!q && url) {
-        try {
-          q = new URL(url).searchParams.get("q")?.trim() ?? "";
-        } catch {
-          q = "";
-        }
-      }
-      return `pawchive:search:${(q || normalizeUrlValue(url)).trim().toLowerCase()}`;
+      const q = raw ? params?.get("q")?.trim() : query;
+      const tag = params?.get("tag")?.trim();
+      if (!q && !tag) return "";
+      const clean = new URLSearchParams();
+      if (q) clean.set("q", q);
+      if (tag) clean.set("tag", tag);
+      return `pawchive:search:${encodedKey(clean)}`;
     }
-    return `pawchive:${kind}:${(url ? normalizeUrlValue(url) : ref || query).trim().toLowerCase()}`;
+    if (kind === "timeline") {
+      const match = /^\/([\w-]+)\/user\/([^/]+)\/?$/.exec(url?.pathname ?? "");
+      if (!match) return "";
+      try {
+        return `pawchive:timeline:${match[1]!.toLowerCase()}:${decodeURIComponent(match[2]!)}`;
+      } catch {
+        return "";
+      }
+    }
   }
-
-  return `${site}:${kind}:${(ref || query || normalizeUrlValue(url)).trim().toLowerCase()}`;
+  return "";
 }
 
 /** 在当前数据集的订阅列表中查找与某个在线采集源匹配的订阅。 */
@@ -196,21 +177,23 @@ export function findMatchingSubscription<T extends SubscriptionSourceLike>(
   subscriptions: readonly T[],
 ): T | undefined {
   const sig = normalizeSourceSignature(source);
-  return subscriptions.find((sub) => normalizeSourceSignature(sub.source) === sig);
+  if (!sig) return undefined;
+  return subscriptions.find((sub) => (sub.canonical_key ?? normalizeSourceSignature(sub.source)) === sig);
 }
 
 /** 为 ExHentai / E-Hentai 关键词搜索构造可订阅的 `eh_search` 来源规格。 */
-export function buildEhSearchSource(query: string, useExhentai = true) {
+export function buildEhSearchSource(query: string, useExhentai = false) {
   const trimmed = query.trim();
   const origin = useExhentai ? "https://exhentai.org" : "https://e-hentai.org";
+  const url = `${origin}/?f_search=${encodeURIComponent(trimmed)}`;
   return {
-    id: `exhentai:eh_search:${trimmed.toLowerCase()}`,
+    id: normalizeSourceSignature({ site: "exhentai", kind: "eh_search", url }),
     site: "exhentai" as const,
     kind: "eh_search" as const,
     label: trimmed,
     badge: "search",
     query: trimmed,
-    url: `${origin}/?f_search=${encodeURIComponent(trimmed)}`,
+    url,
     unit_kind: "work" as const,
     default_mode: "top_n" as const,
     default_top_n: 50,
@@ -257,13 +240,23 @@ export function buildSubscriptionSeeds(
   return { init_baseline: "fetch_now" };
 }
 
+export const SUBSCRIPTION_OVERDUE_DAYS = 7;
+
+export function overdueSubscriptionCount(
+  items: readonly { enabled: boolean; baseline_state: string; last_checked_at: number | null }[],
+  now: number,
+): number {
+  const cutoff = now - SUBSCRIPTION_OVERDUE_DAYS * 86400;
+  return items.filter((sub) => sub.enabled && sub.baseline_state === "ready" && sub.last_checked_at != null && sub.last_checked_at <= cutoff).length;
+}
+
 /** 推导订阅源的统一展示状态。 */
 export function subscriptionStatusKind(sub: SubscriptionStatusLike): SubscriptionStatusKind {
   if (!sub.enabled) return "disabled";
   if (sub.last_check_status === "auth_required") return "auth_required";
   if (sub.last_check_status === "rate_limited") return "rate_limited";
-  if (sub.last_check_status === "partial" || sub.has_resume_cursor) return "partial";
   if (sub.last_check_status === "error") return "error";
+  if (sub.last_check_status === "partial" || sub.has_resume_cursor) return "partial";
   if (sub.baseline_state === "needs_rebaseline") return "needs_rebaseline";
   if (sub.baseline_state === "uninitialized") return "uninitialized";
   if (sub.last_check_status === "ok") return "ok";

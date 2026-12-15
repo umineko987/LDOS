@@ -184,6 +184,7 @@ async function setupInbox(page: Page, options: {
   ];
 
   let activeJobId: string | null = null;
+  let autoCheck = false;
   const collectKeys: string[] = [];
   const decisionCalls: Schemas["SubscriptionInboxDecisionRequest"][] = [];
   const patchCalls: Schemas["SubscriptionPatchRequest"][] = [];
@@ -196,6 +197,10 @@ async function setupInbox(page: Page, options: {
     ignored: inbox.filter((i) => i.status === "ignored").length,
   });
 
+  await mockApi(page, "patch", "/api/v1/datasets/{dataset_id}/subscriptions", (req) => {
+    autoCheck = req.postDataJSON().auto_check;
+    return { status: 204 };
+  });
   await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/subscriptions", () => ({
     body: {
       items: subs.map((s) => ({
@@ -208,6 +213,7 @@ async function setupInbox(page: Page, options: {
         pending_items: countsOf().pending,
         queued_items: countsOf().queued,
         active_job_id: activeJobId,
+        auto_check: autoCheck,
       },
     },
   }));
@@ -352,6 +358,13 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   await strip.getByTestId("subs-strip-inbox").click();
   await expect(page).toHaveURL(`#/datasets/${dsId}/collect/subscriptions`);
   await expect(page.getByTestId("subscriptions-page")).toBeVisible();
+  await expect(page.getByTestId("subs-last-checked")).toContainText("7 天未检查");
+  const autoCheck = page.getByTestId("subs-auto-check");
+  await expect(autoCheck).not.toBeChecked();
+  await autoCheck.click();
+  await expect(autoCheck).toBeChecked();
+  await page.reload();
+  await expect(autoCheck).toBeChecked();
 
   // 左侧栏应展示 partial 续查按钮与 auth_required 去授权链接
   await expect(page.getByTestId("subs-row-resume-sub-pix-1")).toBeVisible();
@@ -362,7 +375,7 @@ test("采集页订阅条、待审箱多选采入/忽略撤销/编辑/检查记�
   await page.getByTestId("subs-row-resume-sub-pix-1").click();
   await expect.poll(() => checkCalls.at(-1)).toEqual({ subscription_ids: ["sub-pix-1"], mode: "resume" });
   await expect(page.getByTestId("subs-cancel-check")).toBeVisible();
-  await expect(page.locator("[data-sonner-toast]", { hasText: "已开始从断点续查" })).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已继续上次未完成的检查" })).toBeVisible();
   await page.getByTestId("subs-row-menu-sub-pix-1").click();
   await expect(page.getByRole("menuitem", { name: "编辑订阅" })).toBeDisabled();
   await page.keyboard.press("Escape");
@@ -451,7 +464,7 @@ async function setupOnline(page: Page, createdState: Partial<Schemas["Subscripti
   await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/subscriptions", () => ({
     body: {
       items: subscribedItems,
-      summary: { total: subscribedItems.length, enabled: subscribedItems.length, pending_items: 0, queued_items: 0, active_job_id: null },
+      summary: { total: subscribedItems.length, enabled: subscribedItems.length, pending_items: 0, queued_items: 0, auto_check: false, active_job_id: null },
     },
   }));
 
@@ -466,6 +479,7 @@ async function setupOnline(page: Page, createdState: Partial<Schemas["Subscripti
         kind: src.source.kind,
         label: src.label || src.source.label,
         source: src.source,
+        canonical_key: src.source.id,
         pending_count: 0,
         ...createdState,
       }),
@@ -579,6 +593,7 @@ test("在线采集工作台支持单源订阅、EH 搜索订阅与下单联动�
   await page.getByTestId("collect-subscribe-eh-search").click();
   await expect(page.getByTestId("collect-subscribed-eh-search")).toBeVisible();
   expect(createdPayloads[0]!.sources[0]!.source.kind).toBe("eh_search");
+  expect(createdPayloads[0]!.sources[0]!.source.url).toMatch(/^https:\/\/e-hentai\.org\//);
 
   // 勾选「同时订阅所选图源」后提交，携带已加载的 seed_head_ids 走 from_head 静默建基线
   await page.getByTestId("collect-subscribe-on-submit").click();
@@ -612,10 +627,15 @@ for (const { label, order, linked } of [
     } else {
       await page.getByTestId("collect-source-subscribe-danbooru:search:frieren").click();
     }
-    const warning = page.locator('[data-sonner-toast][data-type="warning"]');
-    await expect(warning).toContainText("尚未完成基线初始化");
-    if (!linked) await expect(warning).toContainText("读取最新作品失败");
-    await expect(page.locator("[data-sonner-toast]", { hasText: /静默建立基线|已同步订阅/ })).toHaveCount(0);
+    if (linked) {
+      await expect(page.locator('[data-sonner-toast][data-type="info"]', { hasText: "正在后台记录" })).toBeVisible();
+      await expect(page.locator('[data-sonner-toast][data-type="warning"]')).toHaveCount(0);
+    } else {
+      const warning = page.locator('[data-sonner-toast][data-type="warning"]');
+      await expect(warning).toContainText("尚未记录初始进度");
+      await expect(warning).toContainText("读取最新作品失败");
+    }
+    await expect(page.locator("[data-sonner-toast]", { hasText: /已记录当前进度|已同步订阅/ })).toHaveCount(0);
     expect(createdPayloads).toHaveLength(1);
     const source = createdPayloads[0]!.sources[0]!;
     expect(source.source.query).toBe(`frieren order:${order}`);

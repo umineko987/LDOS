@@ -103,6 +103,14 @@
       default: return SITE_LABELS[source.site] ?? source.site;
     }
   }
+  const selectionLabels = $derived({
+    skipped: m.collect_v2_source_skipped(),
+    explicit: (count: number) => m.collect_v2_summary_explicit({ count }),
+    topN: (count: number, modified: boolean) => m.collect_v2_summary_top_n({ count, mod: modified ? "*" : "" }),
+    all: m.collect_v2_summary_all(),
+    allTotal: (count: number) => m.collect_v2_summary_all_total({ count }),
+  });
+
   const unauthorizedSites = $derived(
     siteStatuses.filter((st) => !st.authorized && st.site !== "danbooru" && st.site !== "pawchive"),
   );
@@ -203,7 +211,7 @@
               {@const state = selections[source.id]}
               {@const active = source.id === activeSourceId}
               {@const checked = state?.enabled ?? false}
-              {@const summary = state ? describeSourceSelection(source, state) : m.collect_v2_source_skipped()}
+              {@const summary = state ? describeSourceSelection(source, state, selectionLabels) : m.collect_v2_source_skipped()}
               {@const subscribable = isSubscribableSource(source)}
               {@const subscribed = subscribable && subscribedSignatures.has(normalizeSourceSignature(source))}
               <div

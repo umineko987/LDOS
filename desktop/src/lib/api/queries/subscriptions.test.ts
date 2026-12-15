@@ -10,6 +10,7 @@ import {
   deleteSubscription,
   invalidateSubscriptions,
   patchSubscription,
+  setSubscriptionAutoCheck,
   startSubscriptionCheck,
   subscriptionInboxQuery,
   subscriptionKeys,
@@ -42,13 +43,14 @@ describe("subscriptions API queries", () => {
         if (req.method === "GET" && path.endsWith("/subscriptions")) {
           return jsonResponse({
             items: [],
-            summary: { total: 0, enabled: 0, pending_items: 0, queued_items: 0, active_job_id: null },
+            summary: { total: 0, enabled: 0, pending_items: 0, queued_items: 0, auto_check: false, active_job_id: null },
           });
         }
         if (req.method === "POST" && path.endsWith("/subscriptions")) {
           return jsonResponse({ created: [], skipped_keys: [] }, 201);
         }
         if (req.method === "PATCH") {
+          if (path.endsWith("/subscriptions")) return jsonResponse(null, 204);
           return jsonResponse({ id: "sub1", label: "Renamed" });
         }
         if (req.method === "DELETE") {
@@ -131,6 +133,8 @@ describe("subscriptions API queries", () => {
     await decideInboxItems(api, "ds1", { item_ids: ["i1"], action: "ignore" });
 
     await client.fetchQuery(subscriptionRunsQuery(api, "ds1", "sub1"));
+    await setSubscriptionAutoCheck(api, "ds1", true);
+    expect(requests.at(-1)?.body).toEqual({ auto_check: true });
 
     expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
       "GET /api/v1/datasets/ds1/subscriptions",
@@ -143,6 +147,7 @@ describe("subscriptions API queries", () => {
       "POST /api/v1/datasets/ds1/subscriptions/inbox/collect",
       "POST /api/v1/datasets/ds1/subscriptions/inbox/decision",
       "GET /api/v1/datasets/ds1/subscriptions/sub1/runs",
+      "PATCH /api/v1/datasets/ds1/subscriptions",
     ]);
 
     const inboxUrl = new URL(requests[6]!.url);

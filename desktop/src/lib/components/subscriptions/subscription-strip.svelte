@@ -4,11 +4,12 @@
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import SquareIcon from "@lucide/svelte/icons/square";
+  import { onMount } from "svelte";
 
   import type { SubscriptionSummary, SubscriptionView } from "#lib/api/queries/subscriptions.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import { subscriptionStatusKind, subscriptionStatusTone } from "#lib/domain/subscriptions.ts";
+  import { overdueSubscriptionCount, SUBSCRIPTION_OVERDUE_DAYS, subscriptionStatusKind, subscriptionStatusTone } from "#lib/domain/subscriptions.ts";
   import { jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -45,6 +46,12 @@
   const isRunning = $derived(Boolean(activeJobId) || checking);
   const inboxHref = $derived(`#/datasets/${encodeURIComponent(datasetId)}/collect/subscriptions`);
   const pendingCount = $derived(summary.pending_items);
+  let now = $state(Date.now() / 1000);
+  const overdueCount = $derived(overdueSubscriptionCount(items, now));
+  onMount(() => {
+    const timer = setInterval(() => { now = Date.now() / 1000; }, 60_000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <div
@@ -93,6 +100,11 @@
         </li>
       {/if}
     </ul>
+    {#if overdueCount > 0 && !isRunning}
+      <span class="text-2xs text-warn tabular-nums" data-testid="subs-overdue">
+        {m.subs_overdue({ count: overdueCount, days: SUBSCRIPTION_OVERDUE_DAYS })}
+      </span>
+    {/if}
   </div>
 
   <div class="flex flex-none items-center gap-2">

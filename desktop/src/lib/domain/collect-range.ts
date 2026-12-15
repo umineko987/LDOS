@@ -439,24 +439,41 @@ export function estimateSelectedCount(
   }
 }
 
+export interface SourceSelectionLabels {
+  readonly skipped: string;
+  readonly explicit: (count: number) => string;
+  readonly topN: (count: number, modified: boolean) => string;
+  readonly all: string;
+  readonly allTotal: (count: number) => string;
+}
+
+const DEFAULT_SELECTION_LABELS: SourceSelectionLabels = {
+  skipped: "已跳过",
+  explicit: (count) => `手选 ${count}`,
+  topN: (count, modified) => `前 ${count}${modified ? "*" : ""}`,
+  all: "全部",
+  allTotal: (count) => `全部 (${count})`,
+};
+
 export function describeSourceSelection(
   source: Pick<CollectSourceSpec, "unit_kind"> & { readonly total?: number | null },
   state: SourceSelectionState,
+  labels: SourceSelectionLabels = DEFAULT_SELECTION_LABELS,
 ): string {
-  if (!state.enabled) return "已跳过";
+  if (!state.enabled) return labels.skipped;
   const extraCount = Object.keys(state.includedItems).length;
   const excludedCount = state.excludedIds.length;
   switch (state.mode) {
     case "explicit":
-      return `手选 ${extraCount}`;
-    case "top_n": {
-      const mod = excludedCount > 0 || extraCount > 0 ? "*" : "";
-      return `前 ${state.topN}${mod}`;
-    }
+      return labels.explicit(extraCount);
+    case "top_n":
+      return labels.topN(state.topN, excludedCount > 0 || extraCount > 0);
     case "pages":
       return `P${state.pageStart}–${state.pageEnd}`;
     case "all":
-      return source.total && source.total > 0 ? `全部 (${Math.max(0, source.total - excludedCount)})` : "全部";
+      return source.total && source.total > 0
+        ? labels.allTotal(Math.max(0, source.total - excludedCount))
+        : labels.all;
   }
 }
 

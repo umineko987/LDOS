@@ -28,6 +28,7 @@
     INBOX_ACTION_LIMIT,
     invalidateSubscriptions,
     patchSubscription,
+    setSubscriptionAutoCheck,
     startSubscriptionCheck,
     subscriptionInboxQuery,
     subscriptionsQuery,
@@ -52,6 +53,8 @@
   import {
     createInboxCollectTracker,
     latestCheckedAt,
+    overdueSubscriptionCount,
+    SUBSCRIPTION_OVERDUE_DAYS,
     summarizeInboxSelection,
   } from "#lib/domain/subscriptions.ts";
   import { jobProgress } from "#lib/events/jobs.ts";
@@ -85,6 +88,7 @@
   let removingSub = $state<SubscriptionView | null>(null);
   let removingBusy = $state(false);
 
+  let savingAutoCheck = $state(false);
   let checkingBusy = $state(false);
   let cancellingBusy = $state(false);
   let inboxAction = $state<"collect" | "ignore" | "restore" | null>(null);
@@ -136,6 +140,7 @@
       pending_items: 0,
       queued_items: 0,
       active_job_id: null,
+      auto_check: false,
     },
   );
   const inboxPages = $derived(inboxQuery.data?.pages ?? []);
@@ -164,6 +169,7 @@
   const activeProgress = $derived(activeJob ? jobProgress(activeJob) : null);
   const isCheckRunning = $derived(Boolean(activeJobId) || checkingBusy);
 
+  const overdueCount = $derived(overdueSubscriptionCount(subList, now));
   const lastChecked = $derived(latestCheckedAt(subList));
   const lastCheckedLabel = $derived(
     lastChecked
@@ -237,6 +243,20 @@
   }
 
   // ---- 检查操作 ----
+
+  async function saveAutoCheck(enabled: boolean) {
+    if (savingAutoCheck) return;
+    savingAutoCheck = true;
+    const datasetId = id;
+    try {
+      await setSubscriptionAutoCheck(api, datasetId, enabled);
+      await invalidateSubscriptions(client, datasetId);
+    } catch (error) {
+      toast.error(apiErrorMessage(error));
+    } finally {
+      savingAutoCheck = false;
+    }
+  }
 
   async function runCheck(options: { subscriptionIds?: string[]; mode?: "incremental" | "resume" | "rebaseline" } = {}) {
     if (isCheckRunning) return;
@@ -500,7 +520,11 @@
       <span class="hidden h-3.5 w-px bg-line2 sm:inline-block" aria-hidden="true"></span>
       <h2 class="text-sm font-semibold text-fg">{m.subs_title()}</h2>
       <span class="text-2xs text-fg3 tabular-nums" data-testid="subs-last-checked">
-        {lastCheckedLabel}
+        {#if overdueCount > 0 && !isCheckRunning}
+          <span class="text-warn">{m.subs_overdue({ count: overdueCount, days: SUBSCRIPTION_OVERDUE_DAYS })}</span>
+        {:else}
+          {lastCheckedLabel}
+        {/if}
       </span>
     </div>
 
@@ -562,6 +586,9 @@
         items={subList}
         selectedSubscriptionId={selectedSubId}
         totalPendingCount={summary.pending_items}
+        autoCheck={summary.auto_check}
+        savingAutoCheck={savingAutoCheck || !subsQuery.data}
+        onautocheck={(enabled) => void saveAutoCheck(enabled)}
         busy={isCheckRunning}
         {now}
         onselect={selectSubscription}
