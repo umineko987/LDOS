@@ -843,10 +843,17 @@ func TestStopKillsProcessGroupAndPreventsLateWrites(t *testing.T) {
 	if e = syscall.Kill(pid, 0); !errors.Is(e, syscall.ESRCH) {
 		t.Fatal("leader remains", pid, e)
 	}
-	// A killed orphan may briefly be a zombie until PID 1 reaps it.
-	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
-	if len(data) > 0 && !strings.Contains(string(data), ") Z ") {
-		t.Fatal("child remains running", string(data))
+	// A killed orphan may briefly finish exiting or remain a zombie until PID 1 reaps it.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
+		if len(data) == 0 || strings.Contains(string(data), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child remains running", string(data))
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	_, e = f.s.RetryCrawl(f.ctx, "crawl")
 	if !errors.Is(e, context.Canceled) {
