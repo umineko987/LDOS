@@ -394,13 +394,13 @@ func TestValidateTreeReadsCurrentEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dir.Close()
-	if err := validateTree(t.Context(), dir, map[string]int64{"a.png": 1}); err != nil {
+	if err := validateTree(t.Context(), dir, map[string]exportFile{"a.png": {size: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(path, "a.txt"), []byte("caption"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateTree(t.Context(), dir, map[string]int64{"a.png": 1, "a.txt": 7}); err != nil {
+	if err := validateTree(t.Context(), dir, map[string]exportFile{"a.png": {size: 1}, "a.txt": {size: 7}}); err != nil {
 		t.Fatal(err)
 	}
 }

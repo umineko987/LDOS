@@ -56,6 +56,10 @@ func (s *Service) ListExports(ctx context.Context, id string, limit int) ([]Reco
 func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 	o := object(r["options_json"])
 	delete(o, "target_identity")
+	delete(o, "entity_tag")
+	proseBytes, metadataBytes := num(o["prose_bytes"]), num(o["metadata_bytes"])
+	delete(o, "prose_bytes")
+	delete(o, "metadata_bytes")
 	id := str(r["id"])
 	progress, e := s.deps.Store.QueryRow(ctx, "SELECT COUNT(*) AS staged,COALESCE(SUM(image_size_bytes+txt_size_bytes),0) AS bytes FROM dataset_export_items WHERE job_id=? AND copy_state='staged'", id)
 	if e != nil {
@@ -84,7 +88,23 @@ func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 	if str(r["error_class"]) != "" {
 		code = r["error_class"]
 	}
-	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": output, "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]), "copied_bytes": progress["bytes"], "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "gallery_location": galleryLocation, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
+	copied := num(progress["bytes"])
+	if staged := num(progress["staged"]); staged == num(r["sample_count"]) {
+		copied += proseBytes
+	} else if staged > 0 && proseBytes > 0 {
+		partial, err := s.deps.Store.QueryRow(ctx, `SELECT SUM(json_extract(c.value,'$.prose_bytes')) AS bytes
+			FROM dataset_export_events e, json_each(e.detail_json,'$.captions') c
+			JOIN dataset_export_items i ON i.job_id=e.job_id AND i.asset_id=c.key
+			WHERE e.job_id=? AND e.event_type='planned' AND i.copy_state='staged'`, id)
+		if err != nil {
+			return nil, err
+		}
+		copied += num(partial["bytes"])
+	}
+	if r["status"] == "succeeded" {
+		copied += metadataBytes
+	}
+	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": output, "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "prose_bytes": proseBytes, "metadata_bytes": metadataBytes, "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]) + proseBytes + metadataBytes, "copied_bytes": copied, "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "gallery_location": galleryLocation, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
 }
 
 func (s *Service) reviewExportLocation(ctx context.Context, id, output string, location Record) (any, error) {
@@ -205,6 +225,9 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 		o[k] = v
 	}
 	o["target_identity"] = p.identity
+	o["entity_tag"] = p.entityTag
+	o["prose_bytes"] = p.proseBytes
+	o["metadata_bytes"] = p.metadataBytes
 	jsonOptions, e := jsonText(o)
 	if e != nil {
 		return e
@@ -234,7 +257,10 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 				return e
 			}
 		}
-		detail, _ := jsonText(Record{"items": len(p.items), "collisions": len(p.collisions)})
+		detail, e := jsonText(Record{"items": len(p.items), "collisions": len(p.collisions), "captions": p.captions})
+		if e != nil {
+			return e
+		}
 		if _, e = tx.ExecContext(ctx, "INSERT INTO dataset_export_events(job_id,ts,event_type,detail_json) VALUES(?,?,'planned',?)", id, t, detail); e != nil {
 			return e
 		}

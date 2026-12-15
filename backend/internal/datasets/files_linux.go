@@ -2,6 +2,8 @@ package datasets
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -208,7 +210,13 @@ func removeContents(dir *os.File) error {
 	}
 	return nil
 }
-func validateTree(ctx context.Context, dir *os.File, expected map[string]int64) error {
+
+type exportFile struct {
+	size int64
+	hash string
+}
+
+func validateTree(ctx context.Context, dir *os.File, expected map[string]exportFile) error {
 	// On Btrfs a directory opened before the copies can omit the new entries.
 	// Open a fresh listing relative to the same pinned staging directory.
 	fd, e := unix.Openat(int(dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -228,7 +236,7 @@ func validateTree(ctx context.Context, dir *os.File, expected map[string]int64) 
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		size, ok := expected[entry.Name()]
+		file, ok := expected[entry.Name()]
 		if !ok {
 			return failure(409, "target_path_changed", "临时目录内容已变化")
 		}
@@ -238,12 +246,18 @@ func validateTree(ctx context.Context, dir *os.File, expected map[string]int64) 
 		}
 		var st unix.Stat_t
 		e = unix.Fstat(int(f.Fd()), &st)
+		if e == nil && (st.Size != file.size || st.Nlink != 1) {
+			e = failure(409, "target_path_changed", "临时文件已变化")
+		}
+		if e == nil && file.hash != "" {
+			digest := sha256.New()
+			if _, e = copyContext(ctx, digest, f); e == nil && hex.EncodeToString(digest.Sum(nil)) != file.hash {
+				e = failure(409, "target_path_changed", "临时文件已变化")
+			}
+		}
 		f.Close()
 		if e != nil {
 			return e
-		}
-		if st.Size != size || st.Nlink != 1 {
-			return failure(409, "target_path_changed", "临时文件已变化")
 		}
 	}
 	return nil

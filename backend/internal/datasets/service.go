@@ -14,6 +14,7 @@ import (
 
 	"ldos/backend/internal/activity"
 	"ldos/backend/internal/config"
+	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/store"
 )
 
@@ -45,13 +46,14 @@ type Crawls interface {
 }
 
 type Dependencies struct {
-	Store    *store.Store
-	Settings config.Settings
-	Jobs     *activity.Registry
-	Events   *activity.Bus
-	Catalog  Catalog
-	Images   Images
-	Crawls   Crawls
+	Store     *store.Store
+	Settings  config.Settings
+	Jobs      *activity.Registry
+	Events    *activity.Bus
+	Catalog   Catalog
+	Images    Images
+	Knowledge func() *knowledge.Service
+	Crawls    Crawls
 
 	// RegisterExport receives the final path and a borrowed descriptor for the durable copy.
 	// On success it returns the indexed source ID and directory ID of that copy.

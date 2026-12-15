@@ -160,6 +160,7 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 	}
 	b.datasets, err = datasets.New(ctx, datasets.Dependencies{Store: db, Settings: initial, Jobs: jobs, Events: events,
 		Catalog: datasetCatalog{b.gallery}, Images: datasetImages{b.gallery},
+		Knowledge: func() *knowledge.Service { return b.knowledge },
 		CancelActive: func(ctx context.Context, datasetID string) error {
 			var err error
 			if b.subscriptions != nil {

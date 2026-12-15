@@ -54,6 +54,10 @@ func TestHTTPRouteSurfaceAndErrorEnvelope(t *testing.T) {
 	if preview["dry_run"] != true || preview["job"] != nil {
 		t.Fatal(preview)
 	}
+	for _, key := range []string{"caption_mode", "hybrid_separator", "hybrid_order", "hybrid_tags", "missing_prose", "nl_trigger_placement", "include_metadata_jsonl"} {
+		invalid, _ := json.Marshal(Record{"target_path": f.target, "dry_run": true, key: "invalid"})
+		call("POST", prefix+"/exports", string(invalid), 422)
+	}
 	body, _ = json.Marshal(Record{"target_path": f.target, "folder_name": "http", "include_captions": false})
 	created := call("POST", prefix+"/exports", string(body), 202)
 	id := str(created["job"].(map[string]any)["export_id"])

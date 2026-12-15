@@ -7,16 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+	"ldos/backend/internal/gallerycatalog"
 )
 
 const captionMaxBytes = 1024 * 1024
@@ -154,22 +154,38 @@ func (s *Service) normalizeExport(d, raw Record) (Record, error) {
 			blacklist = append(blacklist, v)
 		}
 	}
-	return Record{"target_path": str(raw["target_path"]), "layout": layout, "repeats": repeats, "trigger_word": trigger, "folder_name": folder, "rename": rename, "include_captions": boolOption(raw, "include_captions", true), "pin_trigger": boolOption(raw, "pin_trigger", true), "tag_blacklist": blacklist, "underscore_to_space": boolOption(raw, "underscore_to_space", false)}, nil
+	o := Record{"target_path": str(raw["target_path"]), "layout": layout, "repeats": repeats, "trigger_word": trigger, "folder_name": folder, "rename": rename, "include_captions": boolOption(raw, "include_captions", true), "pin_trigger": boolOption(raw, "pin_trigger", true), "tag_blacklist": blacklist, "underscore_to_space": boolOption(raw, "underscore_to_space", false), "include_metadata_jsonl": boolOption(raw, "include_metadata_jsonl", false)}
+	if o["include_captions"] == false {
+		o["include_metadata_jsonl"] = false
+	}
+	for _, field := range captionOptions {
+		value := field.values[0]
+		if v, supplied := raw[field.name]; supplied {
+			value = str(v)
+			if !slices.Contains(field.values, value) {
+				return nil, validation()
+			}
+		}
+		o[field.name] = value
+	}
+	return o, nil
 }
 func transform(text string, o Record) string {
 	return TransformCaption(text, str(o["trigger_word"]), boolOption(o, "pin_trigger", true), stringList(o["tag_blacklist"]), boolOption(o, "underscore_to_space", false))
 }
 
 type exportPlan struct {
-	datasetID            string
-	options              Record
-	target, key          string
-	identity             fileIdentity
-	targetExists         bool
-	digest               string
-	items                []Record
-	collisions, blockers []Record
-	imageBytes, txtBytes int64
+	datasetID                                       string
+	entityTag                                       string
+	options                                         Record
+	target, key                                     string
+	identity                                        fileIdentity
+	targetExists                                    bool
+	digest                                          string
+	items                                           []Record
+	collisions, blockers                            []Record
+	imageBytes, txtBytes, proseBytes, metadataBytes int64
+	captions                                        map[string]captionSnapshot
 }
 
 func (s *Service) PreviewExport(ctx context.Context, id string, options Record) (Record, error) {
@@ -184,7 +200,7 @@ func (s *Service) PreviewExport(ctx context.Context, id string, options Record) 
 // the export stage's own exclusions. One query binds membership and decisions.
 func (s *Service) exportInput(ctx context.Context, id string) ([]Record, error) {
 	args := append(memberArgs(id), id, id)
-	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+" FROM gallery_assets a WHERE "+memberPredicate()+`
+	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+", src.root_path FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE "+memberPredicate()+`
 		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id
 		AND d.stage IN ('collect','clean','dedup','tag','export') AND d.decision='exclude')
@@ -249,20 +265,23 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 		return nil, e
 	}
 	p.digest = InputDigest("export", selected)
-	overlayRows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version FROM dataset_captions WHERE dataset_id=?", id)
-	if e != nil {
-		return nil, e
-	}
-	type overlayEntry struct {
-		text    string
-		version int64
-	}
-	overlays := make(map[string]overlayEntry, len(overlayRows))
-	for _, r := range overlayRows {
-		overlays[str(r["asset_id"])] = overlayEntry{text: str(r["caption_text"]), version: num(r["row_version"])}
+	p.captions = make(map[string]captionSnapshot, len(selected))
+	var provenance map[string]gallerycatalog.AssetProvenance
+	if o["include_metadata_jsonl"] == true {
+		ids := make([]string, len(selected))
+		for i, m := range selected {
+			ids[i] = str(m["asset_id"])
+		}
+		provenance, e = gallerycatalog.QueryAssetProvenance(ctx, s.deps.Store, ids)
+		if e != nil {
+			return nil, e
+		}
 	}
 	offline := []string{}
-	badCaptions := []string{}
+	captionBlockers := map[string][]string{}
+	reader := s.newExportReader(id, o)
+	reader.entityTag = exportEntityTag(d)
+	p.entityTag = reader.entityTag
 	sources := map[string]bool{}
 	roots, e := s.deps.Store.QueryRows(ctx, `SELECT DISTINCT s.id,s.availability,s.canonical_root_key,s.root_path FROM gallery_sources s WHERE s.id IN (SELECT source_id FROM dataset_roots WHERE dataset_id=? UNION SELECT source_id FROM dataset_pinned_assets WHERE dataset_id=?)`, id, id)
 	if e != nil {
@@ -313,44 +332,21 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 		if candidate != stem {
 			p.collisions = append(p.collisions, Record{"asset_id": a, "name": name, "output_name": output})
 		}
-		item := Record{"asset_id": a, "source_id": m["source_id"], "name": name, "source_relative_path": m["relative_path"], "output_relative_path": output, "txt_source_relative_path": str(m["txt_relative_path"]), "txt_output_relative_path": candidate + ".txt", "caption": "", "image_size_bytes": num(m["size_bytes"]), "expected_content_version": num(m["content_version"]), "expected_txt_version": num(m["txt_version"]), "image_sha256": str(m["content_sha256"]), "txt_sha256": "", "txt_size_bytes": int64(0)}
-		if !boolOption(o, "include_captions", true) {
-			item["txt_output_relative_path"] = ""
-		} else if ov, hasOverlay := overlays[a]; hasOverlay {
-			item["txt_source_relative_path"] = fmt.Sprintf("overlay:%d", ov.version)
-			caption := transform(ov.text, o)
-			item["caption"] = caption
-			if caption == "" {
-				item["txt_output_relative_path"] = ""
-			} else {
-				item["txt_size_bytes"] = int64(len(caption))
-				item["txt_sha256"] = hashBytes([]byte(caption))
+		item := Record{"asset_id": a, "source_id": m["source_id"], "name": name, "source_relative_path": m["relative_path"], "output_relative_path": output, "txt_source_relative_path": "", "txt_output_relative_path": "", "image_size_bytes": num(m["size_bytes"]), "expected_content_version": num(m["content_version"]), "expected_txt_version": num(m["txt_version"]), "image_sha256": str(m["content_sha256"]), "txt_sha256": "", "txt_size_bytes": int64(0)}
+		if sources[str(m["source_id"])] && o["include_captions"] == true {
+			unlock, err := s.lockSource(ctx, str(m["source_id"]))
+			if err != nil {
+				return nil, err
 			}
-		} else {
-			state := str(m["txt_state"])
-			switch state {
-			case "invalid_encoding", "io_error", "pair_conflict":
-				badCaptions = append(badCaptions, a)
-			default:
-				text := ""
-				if state == "missing" {
-					item["txt_source_relative_path"] = ""
-				}
-				if relative := str(item["txt_source_relative_path"]); relative != "" && sources[str(m["source_id"])] {
-					text, e = s.readCaption(ctx, str(m["source_id"]), relative)
-					if e != nil {
-						badCaptions = append(badCaptions, a)
-						break
-					}
-				}
-				caption := transform(text, o)
-				item["caption"] = caption
-				if caption == "" {
-					item["txt_output_relative_path"] = ""
-				} else {
-					item["txt_size_bytes"] = int64(len(caption))
-					item["txt_sha256"] = hashBytes([]byte(caption))
-				}
+			captions, err := reader.read(ctx, m, a)
+			unlock()
+			if err != nil {
+				return nil, err
+			}
+			if captions.blocker != "" {
+				captionBlockers[captions.blocker] = append(captionBlockers[captions.blocker], a)
+			} else {
+				p.addCaptions(item, candidate, captions, provenance[a])
 			}
 		}
 		p.imageBytes += num(item["image_size_bytes"])
@@ -360,46 +356,33 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 	if len(offline) > 0 {
 		p.blockers = append(p.blockers, Record{"code": "source_offline", "count": len(offline), "ids": offline[:min(50, len(offline))]})
 	}
-	if len(badCaptions) > 0 {
-		p.blockers = append(p.blockers, Record{"code": "caption_unreadable", "count": len(badCaptions), "ids": badCaptions[:min(50, len(badCaptions))]})
+	for _, code := range []string{"caption_unreadable", "prose_unreadable", "missing_prose"} {
+		if ids := captionBlockers[code]; len(ids) > 0 {
+			p.blockers = append(p.blockers, Record{"code": code, "count": len(ids), "ids": ids[:min(50, len(ids))]})
+		}
 	}
 	return p, nil
 }
-func (s *Service) readCaption(ctx context.Context, source, relative string) (string, error) {
-	f, e := s.openSource(ctx, source, relative)
-	if e != nil {
-		return "", e
-	}
-	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, captionMaxBytes+1))
-	if e != nil {
-		return "", e
-	}
-	if len(b) > captionMaxBytes {
-		return "", errors.New("caption_too_large")
-	}
-	text := strings.TrimPrefix(string(b), "\ufeff")
-	if !utf8.ValidString(text) {
-		return "", errors.New("caption_invalid_encoding")
-	}
-	return text, nil
-}
 func (p *exportPlan) public() Record {
 	items := []Record{}
-	captions := 0
+	captions, prose := 0, 0
 	for i, m := range p.items {
 		var captionPath any
 		if v := str(m["txt_output_relative_path"]); v != "" {
 			captions++
 			captionPath = v
 		}
+		var prosePath any
+		if v := str(m["prose_output_relative_path"]); v != "" {
+			prose++
+			prosePath = v
+		}
 		if i >= previewLimit {
 			continue
 		}
-		runes := []rune(str(m["caption"]))
-		items = append(items, Record{"asset_id": m["asset_id"], "name": m["name"], "source_relative_path": m["source_relative_path"], "output_relative_path": m["output_relative_path"], "caption_output_relative_path": captionPath, "caption_preview": string(runes[:min(300, len(runes))]), "size_bytes": m["image_size_bytes"]})
+		items = append(items, Record{"asset_id": m["asset_id"], "name": m["name"], "source_relative_path": m["source_relative_path"], "output_relative_path": m["output_relative_path"], "caption_output_relative_path": captionPath, "caption_preview": str(m["caption"]), "prose_output_relative_path": prosePath, "prose_preview": str(m["prose"]), "size_bytes": m["image_size_bytes"]})
 	}
-	return Record{"dataset_id": p.datasetID, "layout": p.options["layout"], "folder_name": p.options["folder_name"], "target_path": p.target, "output_path": filepath.Join(p.target, str(p.options["folder_name"])), "target_exists": p.targetExists, "options": p.options, "image_count": len(p.items), "caption_count": captions, "image_bytes": p.imageBytes, "txt_bytes": p.txtBytes, "total_bytes": p.imageBytes + p.txtBytes, "collision_count": len(p.collisions), "collisions": p.collisions[:min(previewLimit, len(p.collisions))], "blockers": p.blockers, "items": items}
+	return Record{"dataset_id": p.datasetID, "layout": p.options["layout"], "folder_name": p.options["folder_name"], "target_path": p.target, "output_path": filepath.Join(p.target, str(p.options["folder_name"])), "target_exists": p.targetExists, "options": p.options, "image_count": len(p.items), "caption_count": captions, "image_bytes": p.imageBytes, "txt_bytes": p.txtBytes, "prose_count": prose, "prose_bytes": p.proseBytes, "metadata_bytes": p.metadataBytes, "total_bytes": p.imageBytes + p.txtBytes + p.proseBytes + p.metadataBytes, "collision_count": len(p.collisions), "collisions": p.collisions[:min(previewLimit, len(p.collisions))], "blockers": p.blockers, "items": items}
 }
 func readIdentity(v any) (fileIdentity, error) {
 	switch a := v.(type) {
