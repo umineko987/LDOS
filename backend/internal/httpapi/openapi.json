@@ -7106,6 +7106,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7156,6 +7168,18 @@
             "schema": {
               "type": "string",
               "title": "Asset Id"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7242,6 +7266,55 @@
         }
       }
     },
+    "/api/v1/gallery/sources/{source_id}/captions/prose-ops": {
+      "post": {
+        "summary": "Replace text or clean prose annotations",
+        "operationId": "run_source_prose_ops",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseOpsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionBatchResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/gallery/sources/{source_id}/caption-batches": {
       "get": {
         "summary": "List Gallery Source Caption Batches",
@@ -7266,6 +7339,18 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7447,6 +7532,18 @@
               ],
               "title": "If-None-Match"
             }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7497,6 +7594,18 @@
             "schema": {
               "type": "string",
               "title": "Asset Id"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7583,6 +7692,104 @@
         }
       }
     },
+    "/api/v1/datasets/{dataset_id}/captions/prose-ops": {
+      "post": {
+        "summary": "Replace text or clean prose annotations",
+        "operationId": "run_dataset_prose_ops",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseOpsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionBatchResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/captions/import-prose": {
+      "post": {
+        "summary": "Preview or import prose annotations",
+        "operationId": "import_dataset_prose",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProseImportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{dataset_id}/caption-batches": {
       "get": {
         "summary": "List Dataset Caption Batches",
@@ -7607,6 +7814,18 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -9978,6 +10197,18 @@
               "type": "string",
               "title": "Dataset Id"
             }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -10042,6 +10273,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/pack/check": {
+      "post": {
+        "summary": "Check the official offline knowledge pack version",
+        "operationId": "check_knowledge_pack",
+        "responses": {
+          "200": {
+            "description": "Knowledge status with the latest compatible pack version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeStatus"
                 }
               }
             }
@@ -11093,6 +11352,54 @@
                 }
               }
             }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Set startup checks for overdue subscriptions in this dataset",
+        "operationId": "patch_dataset_subscription_settings",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "auto_check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "auto_check"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Subscription settings updated"
           },
           "default": {
             "description": "API error",
@@ -13223,6 +13530,13 @@
           "can_undo": {
             "type": "boolean",
             "title": "Can Undo"
+          },
+          "track": {
+            "type": "string",
+            "enum": [
+              "tags",
+              "prose"
+            ]
           }
         },
         "type": "object",
@@ -13239,6 +13553,117 @@
           "can_undo"
         ],
         "title": "CaptionBatchSummary"
+      },
+      "ProseOpsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "cleanup"
+            ]
+          },
+          "find": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50000
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "expected_versions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "action",
+          "dry_run"
+        ]
+      },
+      "ProseImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "caption",
+              "txt",
+              "jsonl"
+            ]
+          },
+          "include_layout": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "preview_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "format",
+          "dry_run"
+        ]
+      },
+      "ProseImportResult": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CaptionBatchResult"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "preview_token": {
+                "type": "string"
+              },
+              "unmatched_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ambiguous_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "layout_skipped": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tags_skipped": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "preview_token",
+              "unmatched_count",
+              "ambiguous_count",
+              "layout_skipped",
+              "tags_skipped"
+            ]
+          }
+        ]
       },
       "CaptionDiffSample": {
         "properties": {
@@ -14077,20 +14502,18 @@
             "type": "boolean",
             "title": "Trashed"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           },
           "quality": {
             "$ref": "#/components/schemas/TriageQualityResponse"
@@ -14153,6 +14576,7 @@
               ]
             },
             "type": "array",
+            "uniqueItems": true,
             "title": "Reasons"
           }
         },
@@ -14173,7 +14597,7 @@
           "selected",
           "disposition",
           "trashed",
-          "classification",
+          "classifications",
           "quality",
           "review_metrics",
           "decision",
@@ -16166,13 +16590,15 @@
             "type": "string",
             "enum": [
               "source_offline",
-              "caption_unreadable"
+              "caption_unreadable",
+              "prose_unreadable",
+              "missing_prose"
             ],
             "title": "Code"
           },
           "count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Count"
           },
           "ids": {
@@ -16278,32 +16704,32 @@
           },
           "total_items": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Items"
           },
           "staged_items": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Staged Items"
           },
           "image_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Bytes"
           },
           "txt_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Txt Bytes"
           },
           "total_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Bytes"
           },
           "copied_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Copied Bytes"
           },
           "error_code": {
@@ -16366,6 +16792,14 @@
               }
             ],
             "title": "Finished At"
+          },
+          "prose_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "metadata_bytes": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "type": "object",
@@ -16462,6 +16896,55 @@
           "underscore_to_space": {
             "type": "boolean",
             "title": "Underscore To Space"
+          },
+          "caption_mode": {
+            "type": "string",
+            "enum": [
+              "separate_files",
+              "tags_txt",
+              "nl_txt",
+              "hybrid_txt"
+            ]
+          },
+          "include_metadata_jsonl": {
+            "type": "boolean"
+          },
+          "hybrid_separator": {
+            "type": "string",
+            "enum": [
+              "newline",
+              "period"
+            ]
+          },
+          "hybrid_order": {
+            "type": "string",
+            "enum": [
+              "tags_first",
+              "nl_first"
+            ]
+          },
+          "hybrid_tags": {
+            "type": "string",
+            "enum": [
+              "full_cleaned",
+              "anchors_only"
+            ]
+          },
+          "missing_prose": {
+            "type": "string",
+            "enum": [
+              "block",
+              "empty",
+              "fallback_tags"
+            ]
+          },
+          "nl_trigger_placement": {
+            "type": "string",
+            "enum": [
+              "none",
+              "prefix",
+              "suffix"
+            ]
           }
         },
         "type": "object",
@@ -16514,8 +16997,17 @@
           },
           "size_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Size Bytes"
+          },
+          "prose_output_relative_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prose_preview": {
+            "type": "string"
           }
         },
         "type": "object",
@@ -16565,32 +17057,32 @@
           },
           "image_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Count"
           },
           "caption_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Caption Count"
           },
           "image_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Bytes"
           },
           "txt_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Txt Bytes"
           },
           "total_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Bytes"
           },
           "collision_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Collision Count"
           },
           "collisions": {
@@ -16613,6 +17105,18 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "prose_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prose_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "metadata_bytes": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "type": "object",
@@ -16655,8 +17159,8 @@
           },
           "repeats": {
             "type": "integer",
-            "maximum": 10000.0,
-            "minimum": 1.0,
+            "maximum": 10000,
+            "minimum": 1,
             "title": "Repeats",
             "default": 10
           },
@@ -16722,6 +17226,55 @@
             "type": "boolean",
             "title": "Dry Run",
             "default": false
+          },
+          "caption_mode": {
+            "type": "string",
+            "enum": [
+              "separate_files",
+              "tags_txt",
+              "nl_txt",
+              "hybrid_txt"
+            ]
+          },
+          "include_metadata_jsonl": {
+            "type": "boolean"
+          },
+          "hybrid_separator": {
+            "type": "string",
+            "enum": [
+              "newline",
+              "period"
+            ]
+          },
+          "hybrid_order": {
+            "type": "string",
+            "enum": [
+              "tags_first",
+              "nl_first"
+            ]
+          },
+          "hybrid_tags": {
+            "type": "string",
+            "enum": [
+              "full_cleaned",
+              "anchors_only"
+            ]
+          },
+          "missing_prose": {
+            "type": "string",
+            "enum": [
+              "block",
+              "empty",
+              "fallback_tags"
+            ]
+          },
+          "nl_trigger_placement": {
+            "type": "string",
+            "enum": [
+              "none",
+              "prefix",
+              "suffix"
+            ]
           }
         },
         "additionalProperties": false,
@@ -19076,20 +19629,18 @@
             "type": "integer",
             "title": "H"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           }
         },
         "additionalProperties": true,
@@ -27338,20 +27889,18 @@
             "type": "boolean",
             "title": "Trashed"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           },
           "quality": {
             "$ref": "#/components/schemas/TriageQualityResponse"
@@ -27405,7 +27954,7 @@
           "selected",
           "disposition",
           "trashed",
-          "classification",
+          "classifications",
           "quality",
           "review_metrics",
           "decision",
@@ -28883,8 +29432,7 @@
           },
           "dry_run": {
             "type": "boolean",
-            "title": "Dry Run",
-            "default": false
+            "title": "Dry Run"
           },
           "sample_limit": {
             "type": "integer",
@@ -28892,11 +29440,18 @@
             "minimum": 0,
             "title": "Sample Limit",
             "default": 20
+          },
+          "preview_token": {
+            "type": "string",
+            "description": "Required when applying. Use the token from the latest dry run for this track."
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "CaptionSyncToGalleryRequest"
+        "title": "CaptionSyncToGalleryRequest",
+        "required": [
+          "dry_run"
+        ]
       },
       "CaptionSyncToGalleryResponse": {
         "properties": {
@@ -28938,6 +29493,9 @@
             },
             "type": "array",
             "title": "Failed"
+          },
+          "preview_token": {
+            "type": "string"
           }
         },
         "type": "object",
@@ -28948,7 +29506,8 @@
           "samples",
           "skipped",
           "conflicts",
-          "failed"
+          "failed",
+          "preview_token"
         ],
         "title": "CaptionSyncToGalleryResponse"
       },
@@ -29333,7 +29892,8 @@
             "type": "string",
             "enum": [
               "character",
-              "artist"
+              "artist",
+              "concept"
             ]
           },
           "canonical_tag": {
@@ -29484,10 +30044,6 @@
               "type": "string"
             }
           },
-          "outfit_clusters": {
-            "type": "array",
-            "items": {}
-          },
           "style_medium_tags": {
             "type": "array",
             "items": {
@@ -29495,12 +30051,6 @@
             }
           },
           "notes": {
-            "type": "string"
-          },
-          "ccip_centroid_b64": {
-            "type": "string"
-          },
-          "kaloscope_centroid_b64": {
             "type": "string"
           },
           "source_dataset_id": {
@@ -30332,6 +30882,7 @@
             ]
           },
           "match_threshold": {
+            "default": 0.165,
             "anyOf": [
               {
                 "type": "number",
@@ -30831,6 +31382,10 @@
           "queued_items": {
             "type": "integer"
           },
+          "auto_check": {
+            "type": "boolean",
+            "description": "Check enabled, initialized subscriptions last checked at least seven days ago on backend startup. Off by default."
+          },
           "active_job_id": {
             "anyOf": [
               {
@@ -30847,6 +31402,7 @@
           "enabled",
           "pending_items",
           "queued_items",
+          "auto_check",
           "active_job_id"
         ],
         "title": "SubscriptionSummary"
@@ -30890,6 +31446,7 @@
             "maximum": 2000
           },
           "init_baseline": {
+            "description": "fetch_now schedules a background baseline. The created source initially has status never. Follow dataset.subscriptions.updated for completion or errors.",
             "type": "string",
             "enum": [
               "from_head",

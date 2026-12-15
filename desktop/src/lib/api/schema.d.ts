@@ -792,6 +792,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/datasets/{dataset_id}/captions/import-prose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview or import prose annotations */
+        post: operations["import_dataset_prose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datasets/{dataset_id}/captions/ops": {
         parameters: {
             query?: never;
@@ -803,6 +820,23 @@ export interface paths {
         put?: never;
         /** Run Dataset Caption Ops */
         post: operations["run_dataset_caption_ops_api_v1_datasets__dataset_id__captions_ops_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/captions/prose-ops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace text or clean prose annotations */
+        post: operations["run_dataset_prose_ops"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1291,7 +1325,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Set startup checks for overdue subscriptions in this dataset */
+        patch: operations["patch_dataset_subscription_settings"];
         trace?: never;
     };
     "/api/v1/datasets/{dataset_id}/subscriptions/check": {
@@ -2024,6 +2059,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/gallery/sources/{source_id}/captions/prose-ops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace text or clean prose annotations */
+        post: operations["run_source_prose_ops"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/gallery/sources/{source_id}/captions/{asset_id}": {
         parameters: {
             query?: never;
@@ -2243,6 +2295,23 @@ export interface paths {
         post?: never;
         /** Remove Offline Knowledge Pack */
         delete: operations["remove_knowledge_pack"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/pack/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the official offline knowledge pack version */
+        post: operations["check_knowledge_pack"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3490,6 +3559,8 @@ export interface components {
             stats: {
                 [key: string]: unknown;
             };
+            /** @enum {string} */
+            track?: "tags" | "prose";
             /** Undo Stats */
             undo_stats: {
                 [key: string]: unknown;
@@ -3680,11 +3751,10 @@ export interface components {
         CaptionSyncToGalleryRequest: {
             /** Asset Ids */
             asset_ids?: string[] | null;
-            /**
-             * Dry Run
-             * @default false
-             */
-            dry_run?: boolean;
+            /** Dry Run */
+            dry_run: boolean;
+            /** @description Required when applying. Use the token from the latest dry run for this track. */
+            preview_token?: string;
             /**
              * Sample Limit
              * @default 20
@@ -3701,6 +3771,7 @@ export interface components {
             dry_run: boolean;
             /** Failed */
             failed: components["schemas"]["CaptionReportItem"][];
+            preview_token: string;
             /** Samples */
             samples: components["schemas"]["CaptionDiffSample"][];
             /** Skipped */
@@ -3818,8 +3889,8 @@ export interface components {
             asset_id: string;
             /** Automatic */
             automatic: boolean;
-            /** Classification */
-            classification: ("rough" | "monochrome") | null;
+            /** Classifications */
+            classifications: ("monochrome" | "rough")[];
             /** Decided */
             decided: boolean;
             /** Decision */
@@ -4587,7 +4658,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "source_offline" | "caption_unreadable";
+            code: "source_offline" | "caption_unreadable" | "prose_unreadable" | "missing_prose";
             /** Count */
             count: number;
             /** Ids */
@@ -4632,9 +4703,11 @@ export interface components {
             image_bytes: number;
             /** Job Id */
             job_id: string;
+            metadata_bytes?: number;
             options: components["schemas"]["DatasetExportOptionsResponse"];
             /** Output Path */
             output_path: string;
+            prose_bytes?: number;
             /** Resumable */
             resumable: boolean;
             /** Staged Items */
@@ -4664,15 +4737,28 @@ export interface components {
         };
         /** DatasetExportOptionsResponse */
         DatasetExportOptionsResponse: {
+            /** @enum {string} */
+            caption_mode?: "separate_files" | "tags_txt" | "nl_txt" | "hybrid_txt";
             /** Folder Name */
             folder_name: string;
+            /** @enum {string} */
+            hybrid_order?: "tags_first" | "nl_first";
+            /** @enum {string} */
+            hybrid_separator?: "newline" | "period";
+            /** @enum {string} */
+            hybrid_tags?: "full_cleaned" | "anchors_only";
             /** Include Captions */
             include_captions: boolean;
+            include_metadata_jsonl?: boolean;
             /**
              * Layout
              * @enum {string}
              */
             layout: "kohya" | "flat";
+            /** @enum {string} */
+            missing_prose?: "block" | "empty" | "fallback_tags";
+            /** @enum {string} */
+            nl_trigger_placement?: "none" | "prefix" | "suffix";
             /** Pin Trigger */
             pin_trigger: boolean;
             /**
@@ -4703,6 +4789,8 @@ export interface components {
             name: string;
             /** Output Relative Path */
             output_relative_path: string;
+            prose_output_relative_path?: string | null;
+            prose_preview?: string;
             /** Size Bytes */
             size_bytes: number;
             /** Source Relative Path */
@@ -4733,9 +4821,12 @@ export interface components {
              * @enum {string}
              */
             layout: "kohya" | "flat";
+            metadata_bytes?: number;
             options: components["schemas"]["DatasetExportOptionsResponse"];
             /** Output Path */
             output_path: string;
+            prose_bytes?: number;
+            prose_count?: number;
             /** Target Exists */
             target_exists: boolean;
             /** Target Path */
@@ -4747,6 +4838,8 @@ export interface components {
         };
         /** DatasetExportRequest */
         DatasetExportRequest: {
+            /** @enum {string} */
+            caption_mode?: "separate_files" | "tags_txt" | "nl_txt" | "hybrid_txt";
             /**
              * Dry Run
              * @default false
@@ -4754,17 +4847,28 @@ export interface components {
             dry_run?: boolean;
             /** Folder Name */
             folder_name?: string | null;
+            /** @enum {string} */
+            hybrid_order?: "tags_first" | "nl_first";
+            /** @enum {string} */
+            hybrid_separator?: "newline" | "period";
+            /** @enum {string} */
+            hybrid_tags?: "full_cleaned" | "anchors_only";
             /**
              * Include Captions
              * @default true
              */
             include_captions?: boolean;
+            include_metadata_jsonl?: boolean;
             /**
              * Layout
              * @default kohya
              * @enum {string}
              */
             layout?: "kohya" | "flat";
+            /** @enum {string} */
+            missing_prose?: "block" | "empty" | "fallback_tags";
+            /** @enum {string} */
+            nl_trigger_placement?: "none" | "prefix" | "suffix";
             /**
              * Pin Trigger
              * @default true
@@ -5598,8 +5702,8 @@ export interface components {
         };
         /** DesktopReviewImageMetadata */
         DesktopReviewImageMetadata: {
-            /** Classification */
-            classification?: ("rough" | "monochrome") | null;
+            /** Classifications */
+            classifications?: ("monochrome" | "rough")[];
             /** H */
             h: number;
             /** W */
@@ -6634,7 +6738,7 @@ export interface components {
             e621_count: number;
             is_banned: boolean;
             /** @enum {string} */
-            kind: "character" | "artist";
+            kind: "character" | "artist" | "concept";
             other_names: string[];
             solo_count: number;
             source: string;
@@ -6681,16 +6785,13 @@ export interface components {
         /** KnowledgePersonalCard */
         KnowledgePersonalCard: {
             canonical_tag?: string;
-            ccip_centroid_b64?: string;
             id?: string;
             is_oc?: boolean;
-            kaloscope_centroid_b64?: string;
             /** @enum {string} */
             kind: "character" | "style" | "concept";
             looks?: string[];
             name: string;
             notes?: string;
-            outfit_clusters?: unknown[];
             source_dataset_id?: string;
             style_medium_tags?: string[];
             updated_at?: number;
@@ -7424,6 +7525,32 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        ProseImportRequest: {
+            dry_run: boolean;
+            /** @enum {string} */
+            format: "caption" | "txt" | "jsonl";
+            include_layout?: boolean;
+            path: string;
+            preview_token?: string;
+        };
+        ProseImportResult: components["schemas"]["CaptionBatchResult"] & {
+            ambiguous_count: number;
+            layout_skipped: number;
+            preview_token: string;
+            tags_skipped: number;
+            unmatched_count: number;
+        };
+        ProseOpsRequest: {
+            /** @enum {string} */
+            action: "replace" | "cleanup";
+            asset_ids?: string[];
+            dry_run: boolean;
+            expected_versions?: {
+                [key: string]: string;
+            };
+            find?: string;
+            replacement?: string;
+        };
         /** ProvenanceAuthorCount */
         ProvenanceAuthorCount: {
             author: string;
@@ -7780,6 +7907,7 @@ export interface components {
         SameFaceAuditRequest: {
             /** @default false */
             force?: boolean;
+            /** @default 0.165 */
             match_threshold?: number | null;
             max_sample?: number | null;
             min_cluster_size?: number | null;
@@ -8066,7 +8194,10 @@ export interface components {
         SubscriptionCreateItem: {
             check_limit?: number;
             entity_tag?: string;
-            /** @enum {string} */
+            /**
+             * @description fetch_now schedules a background baseline. The created source initially has status never. Follow dataset.subscriptions.updated for completion or errors.
+             * @enum {string}
+             */
             init_baseline?: "from_head" | "fetch_now" | "defer";
             label?: string;
             seed_head_ids?: string[];
@@ -8185,6 +8316,8 @@ export interface components {
         /** SubscriptionSummary */
         SubscriptionSummary: {
             active_job_id: string | null;
+            /** @description Check enabled, initialized subscriptions last checked at least seven days ago on backend startup. Off by default. */
+            auto_check: boolean;
             enabled: number;
             pending_items: number;
             queued_items: number;
@@ -8511,8 +8644,8 @@ export interface components {
         TriageMemberResponse: {
             /** Asset Id */
             asset_id: string;
-            /** Classification */
-            classification: ("rough" | "monochrome") | null;
+            /** Classifications */
+            classifications: ("monochrome" | "rough")[];
             /** Decision */
             decision: ("exclude" | "approve") | null;
             /**
@@ -10627,6 +10760,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                track?: "tags" | "prose";
             };
             header?: never;
             path: {
@@ -10658,7 +10792,9 @@ export interface operations {
     };
     list_dataset_captions_api_v1_datasets__dataset_id__captions_get: {
         parameters: {
-            query?: never;
+            query?: {
+                track?: "tags" | "prose";
+            };
             header?: {
                 "if-none-match"?: string | null;
             };
@@ -10731,6 +10867,41 @@ export interface operations {
             };
         };
     };
+    import_dataset_prose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProseImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProseImportResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     run_dataset_caption_ops_api_v1_datasets__dataset_id__captions_ops_post: {
         parameters: {
             query?: never;
@@ -10766,9 +10937,46 @@ export interface operations {
             };
         };
     };
-    sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post: {
+    run_dataset_prose_ops: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProseOpsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptionBatchResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post: {
+        parameters: {
+            query?: {
+                track?: "tags" | "prose";
+            };
             header?: never;
             path: {
                 dataset_id: string;
@@ -10803,7 +11011,9 @@ export interface operations {
     };
     edit_dataset_caption_api_v1_datasets__dataset_id__captions__asset_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                track?: "tags" | "prose";
+            };
             header?: never;
             path: {
                 dataset_id: string;
@@ -11880,6 +12090,41 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SubscriptionBatchCreateResponse"];
                 };
+            };
+            /** @description API error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    patch_dataset_subscription_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    auto_check: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Subscription settings updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description API error */
             default: {
@@ -13471,6 +13716,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                track?: "tags" | "prose";
             };
             header?: never;
             path: {
@@ -13504,6 +13750,7 @@ export interface operations {
         parameters: {
             query?: {
                 directory_id?: string;
+                track?: "tags" | "prose";
             };
             header?: {
                 "if-none-match"?: string | null;
@@ -13577,9 +13824,46 @@ export interface operations {
             };
         };
     };
-    edit_gallery_source_caption_api_v1_gallery_sources__source_id__captions__asset_id__put: {
+    run_source_prose_ops: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProseOpsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptionBatchResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_gallery_source_caption_api_v1_gallery_sources__source_id__captions__asset_id__put: {
+        parameters: {
+            query?: {
+                track?: "tags" | "prose";
+            };
             header?: never;
             path: {
                 source_id: string;
@@ -14132,6 +14416,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description API Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkbenchErrorResponse"];
+                };
+            };
+        };
+    };
+    check_knowledge_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Knowledge status with the latest compatible pack version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeStatus"];
                 };
             };
             /** @description API Error */
