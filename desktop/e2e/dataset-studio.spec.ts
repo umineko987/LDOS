@@ -234,6 +234,43 @@ test("导入 LabelFlow 时展示跳过的记录，确认沿用预览令牌且可
   await expect(page.getByTestId("prose-editor")).toHaveValue("");
   expect(captions.requests).toEqual([]);
 });
+test("导入自然语言描述时修剪路径前后空格", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "import-trim", members: 1 });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  captions.set(assetId(0), "sks, 1girl");
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  const requests: unknown[] = [];
+  const base = `/api/v1/datasets/${id}`;
+  await page.route((url) => url.pathname.startsWith(base) && url.searchParams.get("track") === "prose", (route) => {
+    if (route.request().url().includes("caption-batches")) return route.fulfill({ json: { items: [] } });
+    const item = { asset_id: assetId(0), name: "a.png", state: "missing", text: "", tags: [], version: "p1" };
+    return route.fulfill({ json: { dataset_id: id, etag: "p1", trigger_word: "", items: [item] } });
+  });
+  await page.route(`**${base}/captions/import-prose`, (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    return route.fulfill({ json: {
+      batch_id: body.dry_run ? null : "import-trim-1", dry_run: body.dry_run, preview_token: "preview-trim",
+      stats: { new: 1, changed: 0, total: 1, written: body.dry_run ? 0 : 1, conflicts: 0, failed: 0, skipped: 0 },
+      ambiguous_count: 0, unmatched_count: 0, layout_skipped: 0, tags_skipped: 0,
+      samples: [{ asset_id: assetId(0), before: [""], after: ["Trimmed prose."] }],
+    } });
+  });
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").locator('[data-value="prose"]').click();
+  await page.getByTestId("prose-import").click();
+  await page.getByTestId("prose-path").fill("  /data/prose-dir  ");
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-stats")).toBeVisible();
+  await page.getByTestId("prose-submit").click();
+  await expect(page.getByTestId("prose-dialog")).toHaveCount(0);
+  const expected = { path: "/data/prose-dir", format: "caption", include_layout: false };
+  expect(requests).toEqual([{ ...expected, dry_run: true }, { ...expected, dry_run: false, preview_token: "preview-trim" }]);
+});
 test("尚未运行打标时直接切到标签工作室：优雅降级且不崩溃", async ({ page }) => {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "no-tagger", members: 3, trigger_word: "sks" });

@@ -65,7 +65,8 @@
         await onwritten(result);
         onclose();
       } else if (importing) {
-        const request = { path, format, include_layout: format === "jsonl" && includeLayout };
+        const trimmedPath = path.trim();
+        const request = { path: trimmedPath, format, include_layout: format === "jsonl" && includeLayout };
         const imported = await importProse(api, ownerId, { ...request, dry_run: true });
         preview = {
           result: imported, imported,
