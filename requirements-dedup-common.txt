@@ -90,7 +90,7 @@ numpy==2.4.2 \
     --hash=sha256:fcf92bee92742edd401ba41135185866f7026c502617f422eb432cfeca4fe236 \
     --hash=sha256:fd49860271d52127d61197bb50b64f58454e9f578cb4b2c001a6de8b1f50b0b1
     # via
-    #   gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-common)
+    #   (pyproject.toml:dedup-common)
     #   onnxruntime
     #   opencv-python-headless
     # from https://pypi.org/simple
@@ -119,7 +119,7 @@ onnxruntime==1.24.4 \
     --hash=sha256:e6214096e14b7b52e3bee1903dc12dc7ca09cb65e26664668a4620cc5e6f9a90 \
     --hash=sha256:e99a48078baaefa2b50fe5836c319499f71f13f76ed32d0211f39109147a49e0 \
     --hash=sha256:fbff2a248940e3398ae78374c5a839e49a2f39079b488bc64439fa0ec327a3e4
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-common)
+    # via (pyproject.toml:dedup-common)
     # from https://pypi.org/simple
 opencv-python-headless==4.13.0.92 \
     --hash=sha256:0525a3d2c0b46c611e2130b5fdebc94cf404845d8fa64d2f3a3b679572a5bd22 \
@@ -130,7 +130,7 @@ opencv-python-headless==4.13.0.92 \
     --hash=sha256:77a82fe35ddcec0f62c15f2ba8a12ecc2ed4207c17b0902c7a3151ae29f37fb6 \
     --hash=sha256:a7cf08e5b191f4ebb530791acc0825a7986e0d0dee2a3c491184bd8599848a4b \
     --hash=sha256:eb60e36b237b1ebd40a912da5384b348df8ed534f6f644d8e0b4f103e272ba7d
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-common)
+    # via (pyproject.toml:dedup-common)
     # from https://pypi.org/simple
 packaging==26.3 \
     --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79 \
@@ -229,7 +229,7 @@ pillow==12.1.1 \
     --hash=sha256:fbfa2a7c10cc2623f412753cddf391c7f971c52ca40a3f65dc5039b2939e8563 \
     --hash=sha256:fc354a04072b765eccf2204f588a7a532c9511e8b9c7f900e1b64e3e33487090 \
     --hash=sha256:fc44ef1f3de4f45b50ccf9136999d71abb99dca7706bc75d222ed350b9fd2289
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-common)
+    # via (pyproject.toml:dedup-common)
     # from https://pypi.org/simple
 protobuf==7.36.2 \
     --hash=sha256:497d0463ff3316681da6c0b9e8d06cb465d61abce00b613ab42226175644d1bb \
@@ -250,5 +250,5 @@ sympy==1.14.0 \
 tqdm==4.67.3 \
     --hash=sha256:7d825f03f89244ef73f1d4ce193cb1774a8179fd96f31d7e1dcde62092b960bb \
     --hash=sha256:ee1e4c0e59148062281c49d80b25b67771a127c85fc9676d3be5f243206826bf
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-common)
+    # via (pyproject.toml:dedup-common)
     # from https://pypi.org/simple

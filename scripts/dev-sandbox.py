@@ -193,13 +193,6 @@ def build_sandbox_config(
         {
             "host": "127.0.0.1",
             "port": port,
-            "cors_origins": [
-                "mygo://localhost",
-                "http://mygo.localhost",
-                "tauri://localhost",
-                "http://tauri.localhost",
-                "http://localhost:1420",
-            ],
         }
     )
     template["gallery"].update(

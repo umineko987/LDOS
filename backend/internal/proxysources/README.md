@@ -1,6 +1,6 @@
 # Managed proxy sources
 
-`Store` is the Go port of `gdl_backend/proxy_source_store.py`. `New` freezes the supplied configuration baseline and uses `<runtimeDir>/proxy/managed-sources.json` (version 1) for a complete runtime override. Empty overrides retain `source=runtime`.
+`New` freezes the supplied configuration baseline and uses `<runtimeDir>/proxy/managed-sources.json` (version 1) for a complete runtime override. Empty overrides retain `source=runtime`.
 
 `Snapshot` falls back to the frozen baseline when the override is corrupt or unsafe, with `HasRuntimeOverride=true` and `RuntimeOverrideValid=false`. Mutations reject that override; `ResetOverride` can remove a corrupt regular file, but rejects symlinks and non-regular targets. Snapshot slices are copied and formatted snapshots omit private source values.
 

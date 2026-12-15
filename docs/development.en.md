@@ -69,10 +69,12 @@ Run from the repository root:
 ```sh
 (cd backend && go test -race -timeout 5m ./... && go vet ./...)
 (cd desktop && npm test && npm run check)
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-test.txt
+.venv/bin/python scripts/run-python-coverage.py dedup
+.venv/bin/python -m unittest discover -s dedup/tests -v
 python3 scripts/export_openapi.py --check
 ```
 
-Install `gallery-dl-backend/requirements-test.txt` in `.venv` for Python tests. Regression tests cover proxy startup, search deadlines and cancellation, queue refresh, and image and caption access after deduplication. Live site permissions and model quality require separate validation.
+The Go backend still uses `gallery-dl-backend/` for local configuration and data. Maintain Python dependency groups in the root `pyproject.toml` and check the locks with `./scripts/lock-dependencies.sh --check`. The `dedup` coverage command runs all tests under `tests/`, including the OpenAPI snapshot checks. It measures coverage for `dedup/dedup_*.py`. Live site permissions and model quality require separate validation.
 
 See the [Go backend README](../backend/README.md) for runtime boundaries and the [E2E README](../desktop/e2e/README.md) for browser tests.

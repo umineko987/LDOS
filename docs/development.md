@@ -70,10 +70,12 @@ npm run desktop:start
 ```sh
 (cd backend && go test -race -timeout 5m ./... && go vet ./...)
 (cd desktop && npm test && npm run check)
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-test.txt
+.venv/bin/python scripts/run-python-coverage.py dedup
+.venv/bin/python -m unittest discover -s dedup/tests -v
 python3 scripts/export_openapi.py --check
 ```
 
-Python 测试需在 `.venv` 安装 `gallery-dl-backend/requirements-test.txt`。回归覆盖代理启动、搜索超时及取消、队列刷新，以及去重后的图片和标注读取。真实站点授权及模型效果需单独验证。
+`gallery-dl-backend/` 仍是 Go 后端的配置和数据目录。Python 依赖组在仓库根目录的 `pyproject.toml` 中维护，使用 `./scripts/lock-dependencies.sh --check` 校验锁文件。`dedup` 覆盖率命令运行 `tests/` 下的全部测试，包括 OpenAPI 快照检查，覆盖率只统计 `dedup/dedup_*.py`。真实站点授权及模型效果需单独验证。
 
 后端模块与运行边界见 [Go 后端 README](../backend/README.md)，桌面浏览器测试入口见 [E2E README](../desktop/e2e/README.md)。

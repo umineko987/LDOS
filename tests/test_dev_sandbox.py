@@ -36,6 +36,9 @@ class DevSandboxTests(unittest.TestCase):
             self.assertEqual(cfg["default_output_root"], str(sandbox / "downloads"))
             self.assertFalse(Path(cfg["default_output_root"]).is_relative_to(sandbox / "runtime"))
             self.assertEqual(cfg["server"]["port"], 19876)
+            self.assertEqual(cfg["server"]["cors_origins"], [
+                "mygo://localhost", "http://mygo.localhost", "http://localhost:1420",
+            ])
             self.assertFalse(cfg["gallery"]["migrate_default_auth"])
             self.assertEqual(cfg["dedup"]["model_dir"], str(ROOT / ".models"))
             self.assertEqual(cfg["tagger"]["cache_path"], str(sandbox / "runtime" / "tags.sqlite3"))

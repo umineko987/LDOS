@@ -1,0 +1,41 @@
+# Python dependencies for the LDOS model workers and repository tests.
+# requirements*.txt 均由 scripts/lock-dependencies.sh 生成，禁止手工改锁文件。
+[dependency-groups]
+test = [
+  "coverage[toml]>=7.13,<8",
+]
+dedup-common = [
+  "numpy==2.4.2",
+  "opencv-python-headless==4.13.0.92",
+  "Pillow==12.1.1",
+  "tqdm==4.67.3",
+  "onnxruntime==1.24.4",
+]
+dedup-cpu = [
+  { include-group = "dedup-common" },
+  "torch==2.11.0",
+  "torchvision==0.26.0",
+]
+dedup-cuda = [
+  { include-group = "dedup-common" },
+  "torch==2.11.0 ; sys_platform == 'linux' or sys_platform == 'win32'",
+  "torchvision==0.26.0 ; sys_platform == 'linux' or sys_platform == 'win32'",
+]
+tagger-torch = [
+  { include-group = "dedup-cpu" },
+  "timm==1.0.27",
+  "transformers==4.57.6",
+  "safetensors>=0.6",
+]
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+precision = 6
+show_missing = true
+skip_empty = false
+
+[tool.coverage.json]
+pretty_print = true
