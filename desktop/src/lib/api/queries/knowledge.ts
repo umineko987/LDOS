@@ -60,8 +60,6 @@ export const knowledgeKeys = {
   entitySearch: (query: string, kind: KnowledgeSearchKind = "", limit = 12) =>
     [...knowledgeKeys.all, "entity-search", query.trim(), kind, limit] as const,
   entity: (kind: KnowledgeEntityKind, tag: string) => [...knowledgeKeys.all, "entity", kind, tag] as const,
-  tagsResolve: (datasetId: string, signature: string) =>
-    [...knowledgeKeys.all, "tags-resolve", datasetId, signature] as const,
   personal: () => [...knowledgeKeys.all, "personal"] as const,
   overrides: (scope = "") => [...knowledgeKeys.personal(), "overrides", scope] as const,
   cards: (kind: "" | KnowledgePersonalCardKind = "") => [...knowledgeKeys.personal(), "cards", kind] as const,
@@ -78,6 +76,9 @@ export function knowledgeStatusQuery(api: Api) {
   });
 }
 
+export function checkKnowledgePack(api: Api): Promise<KnowledgeStatus> {
+  return data(api.client.POST("/api/v1/knowledge/pack/check"));
+}
 export function installKnowledgePack(
   api: Api,
   body: KnowledgeInstallPackRequest,

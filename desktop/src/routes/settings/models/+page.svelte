@@ -10,10 +10,12 @@
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
+    checkKnowledgePack,
     clearAllPersonalOverrides,
     installKnowledgePack,
     invalidateKnowledge,
     invalidateKnowledgePersonal,
+    knowledgeKeys,
     knowledgeStatusQuery,
     removeKnowledgePack,
     type KnowledgeInstallPackRequest,
@@ -29,6 +31,7 @@
   import { m } from "#lib/paraglide/messages.js";
 
   import DownloadSettings from "./download-settings.svelte";
+  import PersonalPresets from "./personal-presets.svelte";
 
   // 设置 › 模型：模型表（含 Kaloscope 2.0）+ 领域知识包按需管理与个人知识层 + 下载设置。
   const api = useApi();
@@ -56,7 +59,7 @@
   }
 
   const MODEL_TECH: Partial<Record<string, string>> = {
-    sscd: "TorchScript · sscd_disc_mixup.torchscript.pt · 288 × 288",
+    sscd: "TorchScript · sscd_disc_mixup.torchscript.pt · 320 × 320",
     dino: "PyTorch · dinov2_vits14_pretrain.pth · 224 × 224",
     "kaloscope-style": "ONNX · kaloscope_2-0.onnx + class_mapping.csv · 448 × 448",
     completeness: "ONNX · completeness_mobilenetv3_v2.2_dist.onnx · 384 × 384",
@@ -82,12 +85,31 @@
   let remoteUrl = $state("");
   let remoteSha = $state("");
   let packBusy = $state(false);
+  let checking = $state(false);
   let packError = $state<string | null>(null);
   let clearingOverrides = $state(false);
 
   const packSizeLabel = $derived(kStatus?.installed ? formatBytes(kStatus.pack_size_bytes, i18n.current) : null);
-  const packLocked = $derived(packBusy || Boolean(kStatus?.installing));
+  const packLocked = $derived(checking || packBusy || Boolean(kStatus?.installing));
   const officialConfigured = $derived(Boolean(kStatus?.official_pack_configured));
+  const isCurrent = $derived(Boolean(kStatus?.official_pack_version && kStatus.official_pack_version === kStatus.meta?.pack_version));
+
+  async function handleCheck() {
+    if (packLocked) return;
+    checking = true;
+    packError = null;
+    try {
+      const status = await checkKnowledgePack(api);
+      client.setQueryData(knowledgeKeys.status(), status);
+      if (!status.official_pack_version) toast.info(m.knowledge_pinned());
+      else if (status.official_pack_version === status.meta?.pack_version) toast.success(m.knowledge_current());
+      else toast.info(m.knowledge_available({ version: status.official_pack_version }));
+    } catch (error) {
+      packError = apiErrorMessage(error);
+    } finally {
+      checking = false;
+    }
+  }
 
   async function runInstallPack(body: KnowledgeInstallPackRequest) {
     if (packLocked) return;
@@ -317,38 +339,15 @@
         {m.knowledge_load_failed({ reason: apiErrorMessage(knowledgeQ.error) })}
       </p>
     {:else if kStatus}
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="knowledge-pack-counts">
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_tags()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">{kStatus.counts.tags.toLocaleString()}</span>
+      {#if kStatus.installed}
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg2 tabular-nums" data-testid="knowledge-pack-counts">
+          <span>{m.knowledge_stat_tags()} {kStatus.counts.tags.toLocaleString()}</span>
+          <span>{m.knowledge_stat_characters()} {kStatus.counts.characters.toLocaleString()}</span>
+          <span>{m.knowledge_stat_artists()} {kStatus.counts.artists.toLocaleString()}</span>
+          <span>{m.knowledge_stat_relations()} {(kStatus.counts.tag_aliases + kStatus.counts.tag_implications).toLocaleString()}</span>
+          <span>{m.knowledge_stat_cache()} {kStatus.cache_entries.toLocaleString()}</span>
         </div>
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_characters()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">{kStatus.counts.characters.toLocaleString()}</span>
-        </div>
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_artists()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">{kStatus.counts.artists.toLocaleString()}</span>
-        </div>
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_relations()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">
-            {(kStatus.counts.tag_aliases + kStatus.counts.tag_implications).toLocaleString()}
-          </span>
-        </div>
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_cache()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">{kStatus.cache_entries.toLocaleString()}</span>
-        </div>
-        <div class="flex flex-col rounded-md border border-line bg-bg2/45 px-3 py-2">
-          <span class="text-2xs text-fg3">{m.knowledge_stat_personal()}</span>
-          <span class="font-mono text-sm font-medium text-fg tabular-nums">
-            {kStatus.personal_overrides.toLocaleString()}
-          </span>
-        </div>
-      </div>
-
-      <!-- 安装 / 更新面板：官方知识包为主，本地文件导入为辅，签名镜像 URL 折叠 -->
+      {/if}
       <div class="flex flex-col gap-3 border-t border-line pt-3">
         <div class="flex flex-wrap items-center gap-3">
           <Button
@@ -358,7 +357,7 @@
             onclick={() => void handleInstallOfficial()}
             data-testid="knowledge-pack-install"
           >
-            {#if packLocked}
+            {#if packLocked && !checking}
               <LoaderCircleIcon class="size-3.5 animate-spin" data-icon="inline-start" />
               {m.knowledge_status_installing()}
             {:else}
@@ -366,9 +365,14 @@
               {kStatus.installed ? m.knowledge_update_action() : m.knowledge_install_official_action()}
             {/if}
           </Button>
+          {#if officialConfigured}
+            <Button variant="outline" size="sm" disabled={packLocked} onclick={() => void handleCheck()} data-testid="knowledge-pack-check">
+              {checking ? m.knowledge_checking() : m.knowledge_check()}
+            </Button>
+          {/if}
           {#if officialConfigured && kStatus.official_pack_version}
-            <span class="font-mono text-2xs text-fg3">
-              {m.knowledge_version({ version: kStatus.official_pack_version })}
+            <span class="wrap-anywhere text-xs text-fg2" role="status">
+              {isCurrent ? m.knowledge_current() : m.knowledge_available({ version: kStatus.official_pack_version })}
             </span>
           {:else if !officialConfigured}
             <span class="text-2xs text-fg3" role="status" data-testid="knowledge-official-unconfigured">
@@ -377,50 +381,50 @@
           {/if}
         </div>
 
-        <form
-          class="flex flex-col gap-2 rounded-md border bg-bg2/40 p-3 {officialConfigured ? 'border-line' : 'border-line2'}"
-          onsubmit={handleInstallLocal}
-          data-testid="knowledge-local-form"
-        >
-          <div class="flex items-center gap-1.5 text-xs font-medium text-fg2">
-            <FolderInputIcon class="size-3.5 text-fg3" aria-hidden="true" />
-            <span>{m.knowledge_install_local_title()}</span>
-          </div>
-          <div class="grid max-w-[760px] gap-2 sm:grid-cols-[minmax(0,1fr)_200px_auto]">
-            <Input
-              autocomplete="off"
-              spellcheck={false}
-              class="h-8 font-mono text-xs"
-              placeholder={m.knowledge_install_local_path_placeholder()}
-              bind:value={localPath}
-              data-testid="knowledge-pack-local-path"
-            />
-            <Input
-              autocomplete="off"
-              spellcheck={false}
-              class="h-8 font-mono text-xs"
-              placeholder={m.knowledge_install_sha_placeholder()}
-              bind:value={localSha}
-              data-testid="knowledge-pack-local-sha"
-            />
-            <Button
-              type="submit"
-              variant={officialConfigured ? "outline" : "primary"}
-              size="sm"
-              disabled={!localPath.trim() || packLocked}
-              data-testid="knowledge-pack-install-local"
-            >
-              {m.knowledge_install_local_action()}
-            </Button>
-          </div>
-          <p class="text-2xs text-fg3">{m.knowledge_install_local_hint()}</p>
-        </form>
-
-        <details class="rounded-md border border-line bg-bg0/40 px-3 py-2" data-testid="knowledge-remote-details">
+        <details class="border-t border-line pt-3" data-testid="knowledge-advanced-sources">
           <summary class="cursor-pointer text-xs font-medium text-fg2 select-none hover:text-fg">
-            {m.knowledge_install_remote_title()}
+            {m.knowledge_advanced_sources()}
           </summary>
-          <form class="mt-2.5 flex flex-col gap-2" onsubmit={handleInstallRemote}>
+          <form
+            class="mt-3 flex flex-col gap-2"
+            onsubmit={handleInstallLocal}
+            data-testid="knowledge-local-form"
+          >
+            <div class="flex items-center gap-1.5 text-xs font-medium text-fg2">
+              <FolderInputIcon class="size-3.5 text-fg3" aria-hidden="true" />
+              <span>{m.knowledge_install_local_title()}</span>
+            </div>
+            <div class="grid max-w-[760px] gap-2 sm:grid-cols-[minmax(0,1fr)_200px_auto]">
+              <Input
+                autocomplete="off"
+                spellcheck={false}
+                class="h-8 font-mono text-xs"
+                placeholder={m.knowledge_install_local_path_placeholder()}
+                bind:value={localPath}
+                data-testid="knowledge-pack-local-path"
+              />
+              <Input
+                autocomplete="off"
+                spellcheck={false}
+                class="h-8 font-mono text-xs"
+                placeholder={m.knowledge_install_sha_placeholder()}
+                bind:value={localSha}
+                data-testid="knowledge-pack-local-sha"
+              />
+              <Button
+                type="submit"
+                variant={officialConfigured ? "outline" : "primary"}
+                size="sm"
+                disabled={!localPath.trim() || packLocked}
+                data-testid="knowledge-pack-install-local"
+              >
+                {m.knowledge_install_local_action()}
+              </Button>
+            </div>
+            <p class="text-2xs text-fg3">{m.knowledge_install_local_hint()}</p>
+          </form>
+          <form class="mt-4 flex flex-col gap-2" onsubmit={handleInstallRemote}>
+            <span class="text-xs font-medium text-fg2">{m.knowledge_install_remote_title()}</span>
             <div class="grid max-w-[760px] gap-2 sm:grid-cols-[minmax(0,1fr)_200px_auto]">
               <Input
                 type="url"
@@ -488,6 +492,7 @@
           {m.knowledge_clear_overrides()}
         </Button>
       </div>
+      <PersonalPresets count={kStatus.personal_cards} />
     {/if}
   </section>
 

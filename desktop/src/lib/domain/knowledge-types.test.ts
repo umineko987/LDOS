@@ -32,16 +32,18 @@ describe("knowledge-types guards & base prior tier inference", () => {
     expect(isDanbooruCategory("rating")).toBe(false);
   });
 
-  it("按 Danbooru 帖子数与单人图数推算先验档位", () => {
-    expect(inferBasePriorTier(1200, 500)).toBe("strong");
-    expect(inferBasePriorTier(300, 220)).toBe("strong");
-    expect(inferBasePriorTier(120, 30)).toBe("moderate");
-    expect(inferBasePriorTier(50, 45)).toBe("moderate");
-    expect(inferBasePriorTier(10, 5)).toBe("sparse");
-    expect(inferBasePriorTier(0, 1)).toBe("sparse");
-    expect(inferBasePriorTier(0, 0)).toBe("unlisted");
-    expect(inferBasePriorTier(null, undefined)).toBe("unlisted");
-    expect(inferBasePriorTier(Number.NaN, -5)).toBe("unlisted");
+  it("matches character and artist post-count tiers in the pack compiler and API", () => {
+    expect(inferBasePriorTier("character", 0, 999)).toBe("unlisted");
+    expect(inferBasePriorTier("character", 49)).toBe("sparse");
+    expect(inferBasePriorTier("character", 50)).toBe("moderate");
+    expect(inferBasePriorTier("character", 499, 220)).toBe("moderate");
+    expect(inferBasePriorTier("character", 500)).toBe("strong");
+    expect(inferBasePriorTier("artist", 0, 39)).toBe("sparse");
+    expect(inferBasePriorTier("artist", 30, 10)).toBe("moderate");
+    expect(inferBasePriorTier("artist", 290, 9)).toBe("moderate");
+    expect(inferBasePriorTier("artist", 290, 10)).toBe("strong");
+    expect(inferBasePriorTier("artist", null, undefined)).toBe("unlisted");
+    expect(inferBasePriorTier("artist", Number.NaN, -5)).toBe("unlisted");
   });
 });
 

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createApi } from "../client.ts";
 import {
   buildKnowledgeLookupFromResolved,
+  checkKnowledgePack,
   clearAllPersonalOverrides,
   createKnowledgePersonalCard,
   datasetProvenanceQuery,
@@ -87,11 +88,13 @@ describe("knowledge api queries", () => {
     expect(interval({ state: { data: { ...STATUS, installing: true } } })).toBe(KNOWLEDGE_STATUS_POLL_MS);
     expect(interval({ state: { data: STATUS } })).toBe(false);
 
+    expect(await checkKnowledgePack(api)).toEqual(STATUS);
     await installKnowledgePack(api, { mode: "official" });
     await installKnowledgePack(api, { mode: "seed_minimal" });
     await removeKnowledgePack(api);
     expect(requests.map((r) => [r.method, r.url.pathname, r.body])).toEqual([
       ["GET", "/api/v1/knowledge/status", null],
+      ["POST", "/api/v1/knowledge/pack/check", null],
       ["POST", "/api/v1/knowledge/pack/install", { mode: "official" }],
       ["POST", "/api/v1/knowledge/pack/install", { mode: "seed_minimal" }],
       ["DELETE", "/api/v1/knowledge/pack", null],

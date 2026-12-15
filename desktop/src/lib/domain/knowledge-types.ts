@@ -98,17 +98,19 @@ export function isDanbooruCategory(value: string): value is DanbooruCategory {
   return DANBOORU_CATEGORY_SET.has(value);
 }
 
-/** 按 Danbooru 帖子数与单人图数推算强 Booru 底模的先验覆盖档位。 */
+/** 与知识包编译器和后端 ComputeBasePriorTier 使用相同的帖子数分档。 */
 export function inferBasePriorTier(
+  kind: "character" | "artist" | "concept",
   danbooruCount: number | null | undefined,
-  soloCount?: number | null,
+  e621Count?: number | null,
 ): BasePriorTier {
-  const posts = typeof danbooruCount === "number" && Number.isFinite(danbooruCount) ? Math.max(0, danbooruCount) : 0;
-  const solo = typeof soloCount === "number" && Number.isFinite(soloCount) ? Math.max(0, soloCount) : 0;
-  if (posts >= 500 || solo >= 200) return "strong";
-  if (posts >= 80 || solo >= 40) return "moderate";
-  if (posts >= 1 || solo >= 1) return "sparse";
-  return "unlisted";
+  const count = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? Math.max(0, n) : 0);
+  const artist = kind === "artist";
+  const posts = count(danbooruCount) + (artist ? count(e621Count) : 0);
+  if (posts <= 0) return "unlisted";
+  if (posts < (artist ? 40 : 50)) return "sparse";
+  if (posts < (artist ? 300 : 500)) return "moderate";
+  return "strong";
 }
 
 // ---- 内置轻量级槽位回退词典（离线知识包未安装时提供强 Booru 防呆保护） ----
