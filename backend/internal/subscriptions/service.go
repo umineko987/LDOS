@@ -57,6 +57,7 @@ type activeDatasetCheck struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	sources map[string]activeSourceCheck // protected by Service.mu
+	pending []Subscription               // fetch_now requests received during this job
 }
 
 type activeSourceCheck struct {
@@ -75,6 +76,8 @@ type Service struct {
 	collectMu  sync.Mutex
 	stopping   bool
 	activeJobs map[string]*activeDatasetCheck
+	sites      map[string]*siteChecks
+	workers    chan struct{}
 	wg         sync.WaitGroup
 }
 
@@ -93,6 +96,8 @@ func New(parent context.Context, deps Dependencies) (*Service, error) {
 		ctx:        ctx,
 		cancel:     cancel,
 		activeJobs: make(map[string]*activeDatasetCheck),
+		sites:      make(map[string]*siteChecks),
+		workers:    make(chan struct{}, MaxCrossSiteWorkers),
 	}, nil
 }
 
@@ -102,7 +107,10 @@ func (s *Service) Start() error {
 	if err := s.failRunningRunsOnStartup(s.ctx); err != nil {
 		return err
 	}
-	return s.ReconcileAllQueued(s.ctx)
+	if err := s.ReconcileAllQueued(s.ctx); err != nil {
+		return err
+	}
+	return s.checkOverdueOnStartup()
 }
 
 // Stop cancels all in-flight checks and waits for them to drain.
@@ -283,9 +291,14 @@ func (s *Service) List(ctx context.Context, datasetID string) (ListSubscriptions
 	if err != nil {
 		return ListSubscriptionsResponse{}, err
 	}
+	startup, err := s.deps.Store.QueryRow(ctx, `SELECT dataset_id FROM dataset_subscription_startup WHERE dataset_id=?`, datasetID)
+	if err != nil {
+		return ListSubscriptionsResponse{}, err
+	}
 	summary := SubscriptionSummary{
 		Total:       len(items),
 		ActiveJobID: s.activeJobIDFor(datasetID),
+		AutoCheck:   startup != nil,
 	}
 	for _, it := range items {
 		if it.Enabled {
@@ -395,6 +408,23 @@ func (s *Service) Create(ctx context.Context, datasetID string, req CreateSubscr
 	}
 
 	created := make([]Subscription, 0, len(plan))
+	var baselines []Subscription
+	defer func() {
+		// Even if a later insert fails or the request disconnects, every
+		// committed fetch_now source still gets its baseline.
+		if len(baselines) > 0 {
+			s.mu.Lock()
+			if active := s.activeJobs[datasetID]; active != nil {
+				active.pending = append(active.pending, baselines...)
+			} else if !s.stopping {
+				s.startCheckLocked(datasetID, baselines, "baseline")
+			}
+			s.mu.Unlock()
+		}
+		if len(created) > 0 {
+			s.publishSubscriptionsUpdated(datasetID, "", "updated")
+		}
+	}()
 	now := nowTS()
 	for _, p := range plan {
 		sub := Subscription{
@@ -431,21 +461,11 @@ func (s *Service) Create(ctx context.Context, datasetID string, req CreateSubscr
 		}
 
 		if p.initBaseline == "fetch_now" {
-			baseCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_ = s.runSubscriptionCheck(baseCtx, sub, "baseline")
-			cancel()
+			baselines = append(baselines, sub)
 		}
-
-		fresh, err := s.getSubscription(ctx, datasetID, sub.ID)
-		if err != nil {
-			return CreateSubscriptionsResponse{}, err
-		}
-		created = append(created, *fresh)
+		created = append(created, sub)
 	}
 
-	if len(created) > 0 {
-		s.publishSubscriptionsUpdated(datasetID, "", "updated")
-	}
 	return CreateSubscriptionsResponse{
 		Created:     created,
 		SkippedKeys: skippedKeys,
@@ -642,6 +662,11 @@ func (s *Service) StartCheck(ctx context.Context, datasetID string, req StartChe
 		return StartCheckResponse{}, problem(409, "subscription_check_active", "该数据集已有正在进行的订阅检查任务", map[string]any{"job_id": activeID})
 	}
 
+	defer s.mu.Unlock()
+	return s.startCheckLocked(datasetID, targets, mode), nil
+}
+
+func (s *Service) startCheckLocked(datasetID string, targets []Subscription, mode string) StartCheckResponse {
 	jobID := "subscription.check:" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	jobCtx, jobCancel := context.WithCancel(s.ctx)
 	active := &activeDatasetCheck{
@@ -652,7 +677,6 @@ func (s *Service) StartCheck(ctx context.Context, datasetID string, req StartChe
 	}
 	s.activeJobs[datasetID] = active
 	s.wg.Add(1)
-	s.mu.Unlock()
 
 	subIDs := make([]string, len(targets))
 	for i, t := range targets {
@@ -679,14 +703,15 @@ func (s *Service) StartCheck(ctx context.Context, datasetID string, req StartChe
 	return StartCheckResponse{
 		JobID:           jobID,
 		SubscriptionIDs: subIDs,
-	}, nil
+	}
 }
 
 func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, active *activeDatasetCheck, targets []Subscription, mode string) {
 	defer func() {
 		s.mu.Lock()
-		if s.activeJobs[datasetID] == active {
-			delete(s.activeJobs, datasetID)
+		delete(s.activeJobs, datasetID)
+		if len(active.pending) > 0 && jobCtx.Err() == nil {
+			s.startCheckLocked(datasetID, active.pending, "baseline")
 		}
 		s.mu.Unlock()
 		s.publishSubscriptionsUpdated(datasetID, "", "checked")
@@ -711,23 +736,48 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 	var limitedCount atomic.Int64
 	total := len(targets)
 
-	sem := make(chan struct{}, MaxCrossSiteWorkers)
 	var wg sync.WaitGroup
 
 	for _, site := range siteOrder {
 		subs := bySite[site]
+		s.mu.Lock()
+		gate := s.sites[site]
+		if gate == nil {
+			gate = &siteChecks{busy: make(chan struct{}, 1)}
+			s.sites[site] = gate
+		}
+		s.mu.Unlock()
 		wg.Add(1)
 		go func(siteSubs []Subscription) {
 			defer wg.Done()
 			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
+			case gate.busy <- struct{}{}:
+				defer func() { <-gate.busy }()
+			case <-jobCtx.Done():
+				return
+			}
+			select {
+			case s.workers <- struct{}{}:
+				defer func() { <-s.workers }()
 			case <-jobCtx.Done():
 				return
 			}
 			for _, sub := range siteSubs {
 				if jobCtx.Err() != nil {
 					return
+				}
+				if mode == "startup" {
+					if gate.blocked {
+						failCount.Add(1)
+						continue
+					}
+					if wait := time.Until(gate.next); wait > 0 {
+						select {
+						case <-time.After(wait):
+						case <-jobCtx.Done():
+							return
+						}
+					}
 				}
 				subCtx, subCancel := context.WithCancel(jobCtx)
 				subDone := make(chan struct{})
@@ -736,6 +786,8 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 				s.mu.Unlock()
 
 				out := s.runSubscriptionCheck(subCtx, sub, mode)
+				gate.next = time.Now().Add(time.Second)
+				gate.blocked = out.Status == "rate_limited" || out.Status == "auth_required"
 
 				subCancel()
 				close(subDone)

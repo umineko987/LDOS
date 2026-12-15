@@ -97,15 +97,20 @@ func TestRankedPreviewCannotSeedChronologicalCheck(t *testing.T) {
 	svc := env.newService(Dependencies{DanbooruBrowse: func(_ context.Context, _ discovery.Request, opt discovery.DanbooruBrowseOptions) (*discovery.DanbooruBrowsePage, error) {
 		calls++
 		if opt.Query != "art" {
-			t.Fatalf("check query = %q", opt.Query)
+			t.Errorf("check query = %q", opt.Query)
 		}
 		return &discovery.DanbooruBrowsePage{Items: []discovery.DanbooruPost{{ID: "200"}, {ID: "199"}}}, nil
 	}})
 	res, err := svc.Create(ctx, env.datasetID, CreateSubscriptionsRequest{Sources: []CreateSubscriptionSource{{
 		Source: collect.SourceSpec{Site: "danbooru", Kind: "search", Query: "art order:score"}, InitBaseline: "from_head", SeedHeadIDs: []string{"11", "7"},
 	}}})
-	if err != nil || calls != 1 || res.Created[0].watermarkID != "200" || res.Created[0].PendingCount != 0 {
-		t.Fatalf("ranked baseline: %+v calls=%d err=%v", res, calls, err)
+	if err != nil || len(res.Created) != 1 || res.Created[0].watermarkID != "" {
+		t.Fatalf("ranked seed used before fetch: %+v err=%v", res, err)
+	}
+	waitForJobDone(t, svc, env.datasetID)
+	sub, err := svc.getSubscription(ctx, env.datasetID, res.Created[0].ID)
+	if err != nil || calls != 1 || sub.watermarkID != "200" || sub.PendingCount != 0 {
+		t.Fatalf("ranked baseline: %+v calls=%d err=%v", sub, calls, err)
 	}
 	for _, spec := range []collect.SourceSpec{
 		{Site: "danbooru", Kind: "pool", Reference: "1", URL: "https://danbooru.donmai.us/pools/2"},

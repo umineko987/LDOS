@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1035,15 +1034,16 @@ func TestFetchNowBaselineFailureDoesNotFailCreate(t *testing.T) {
 	if err != nil || len(res.Created) != 1 {
 		t.Fatalf("create should succeed with uninitialized state when fetch_now fails: res=%+v err=%v", res, err)
 	}
-	if res.Created[0].BaselineState != "uninitialized" || res.Created[0].LastCheckStatus != "error" {
-		t.Fatalf("unexpected state on failed fetch_now: %+v", res.Created[0])
+	waitForJobDone(t, svc, env.datasetID)
+	sub, err := svc.getSubscription(t.Context(), env.datasetID, res.Created[0].ID)
+	if err != nil || sub.BaselineState != "uninitialized" || sub.LastCheckStatus != "error" || sub.LastErrorMessage != "offline" {
+		t.Fatalf("unexpected state on failed fetch_now: %+v err=%v", sub, err)
 	}
 	// Verify zero old items inserted.
 	inbox, _ := svc.ListInbox(context.Background(), env.datasetID, InboxQuery{})
 	if len(inbox.Items) != 0 {
 		t.Fatalf("baseline must not insert items, got %d", len(inbox.Items))
 	}
-	_ = fmt.Sprint(strconv.Itoa(len(inbox.Items)))
 }
 
 func TestPixivSearchGraceWindowAndPawchivePartialResumeAndStartupRecovery(t *testing.T) {

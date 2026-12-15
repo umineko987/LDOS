@@ -30,6 +30,25 @@ func (s *Service) Register(mux *http.ServeMux) {
 		httpapi.JSON(w, http.StatusOK, res)
 	})
 
+	mux.HandleFunc("PATCH /api/v1/datasets/{dataset_id}/subscriptions", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AutoCheck *bool `json:"auto_check"`
+		}
+		if err := decodeBody(w, r, &body, 1024, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		if body.AutoCheck == nil {
+			writeError(w, problem(422, "validation_error", "请指定是否启动时检查过期订阅"))
+			return
+		}
+		if err := s.setAutoCheck(r.Context(), r.PathValue("dataset_id"), *body.AutoCheck); err != nil {
+			writeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/subscriptions", func(w http.ResponseWriter, r *http.Request) {
 		var body CreateSubscriptionsRequest
 		if err := decodeBody(w, r, &body, 1<<20, false); err != nil {

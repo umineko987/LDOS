@@ -118,6 +118,7 @@ type SubscriptionSummary struct {
 	PendingItems int     `json:"pending_items"`
 	QueuedItems  int     `json:"queued_items"`
 	ActiveJobID  *string `json:"active_job_id"`
+	AutoCheck    bool    `json:"auto_check"`
 }
 
 // ListSubscriptionsResponse is returned by GET /datasets/{dataset_id}/subscriptions.
@@ -277,7 +278,7 @@ type SubscriptionRun struct {
 	ID                string   `json:"id"`
 	DatasetID         string   `json:"dataset_id"`
 	SubscriptionID    *string  `json:"subscription_id"`
-	Trigger           string   `json:"trigger"` // manual | resume | baseline | rebaseline
+	Trigger           string   `json:"trigger"` // manual | startup | resume | baseline | rebaseline
 	Status            string   `json:"status"`  // running | ok | partial | auth_required | rate_limited | cancelled | error
 	ScannedCount      int      `json:"scanned_count"`
 	NewPendingCount   int      `json:"new_pending_count"`
@@ -296,6 +297,7 @@ type ListRunsResponse struct {
 
 var (
 	positiveIDRe      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	closedIDRangeRe   = regexp.MustCompile(`^id:[0-9]+\.\.[0-9]+$`)
 	danPoolPathRe     = regexp.MustCompile(`^/pools/([1-9][0-9]{0,19})/?$`)
 	danFavGroupPathRe = regexp.MustCompile(`^/favorite_groups/([1-9][0-9]{0,19})/?$`)
 	danUserFavPathRe  = regexp.MustCompile(`^/users/([1-9][0-9]{0,19})/favorites/?$`)
@@ -721,6 +723,9 @@ func isClosedDanbooruQuery(q string) bool {
 	}
 	for _, t := range terms {
 		if strings.HasPrefix(t, "md5:") {
+			return true
+		}
+		if closedIDRangeRe.MatchString(t) {
 			return true
 		}
 		if strings.HasPrefix(t, "id:") && !strings.HasPrefix(t, "id:>") && !strings.HasPrefix(t, "id:<") && !strings.Contains(t, "..") {

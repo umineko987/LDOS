@@ -57,8 +57,13 @@ func (s *Service) runSubscriptionCheck(ctx context.Context, sub Subscription, mo
 		trigger = "rebaseline"
 		baselineOnly = true
 	case "baseline":
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
 		trigger = "baseline"
 		baselineOnly = true
+	case "startup":
+		trigger = "startup"
 	case "resume":
 		trigger = "resume"
 		if sub.BaselineState != "ready" {

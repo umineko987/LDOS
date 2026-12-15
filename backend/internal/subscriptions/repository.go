@@ -639,6 +639,18 @@ func (s *Service) commitCheckIncomplete(ctx context.Context, sub Subscription, s
 
 func (s *Service) createRun(ctx context.Context, sub Subscription, run SubscriptionRun) error {
 	return s.writeCheck(ctx, sub, func(tx *sql.Tx) error {
+		// A source can be paused while its site waits for another dataset.
+		if run.Trigger == "startup" || run.Trigger == "baseline" {
+			var eligible bool
+			if err := tx.QueryRowContext(ctx, `SELECT enabled AND (?!='startup' OR EXISTS
+				(SELECT 1 FROM dataset_subscription_startup WHERE dataset_id=?))
+				FROM dataset_subscriptions WHERE id=?`, run.Trigger, sub.DatasetID, sub.ID).Scan(&eligible); err != nil {
+				return err
+			}
+			if !eligible {
+				return context.Canceled
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO dataset_subscription_runs(
 			id,dataset_id,subscription_id,trigger,status,scanned_count,new_pending_count,
 			already_in_dataset,already_known_count,error_code,error_message,started_at,finished_at

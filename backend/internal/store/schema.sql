@@ -338,6 +338,9 @@ CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_published_at ON gallery_
 CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_author ON gallery_asset_provenance(author);
 
 -- Dataset subscription sources, discovered update inbox items, and check runs (v23, check revisions and collectible pages in v24).
+CREATE TABLE IF NOT EXISTS dataset_subscription_startup (
+ dataset_id TEXT PRIMARY KEY REFERENCES datasets(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS dataset_subscriptions (
  id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
  canonical_key TEXT NOT NULL, site TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
