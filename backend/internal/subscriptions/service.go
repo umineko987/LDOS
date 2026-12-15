@@ -53,11 +53,12 @@ type Dependencies struct {
 }
 
 type activeDatasetCheck struct {
-	jobID   string
-	cancel  context.CancelFunc
-	done    chan struct{}
-	sources map[string]activeSourceCheck // protected by Service.mu
-	pending []Subscription               // fetch_now requests received during this job
+	jobID          string
+	cancel         context.CancelFunc
+	done           chan struct{}
+	sources        map[string]activeSourceCheck // protected by Service.mu
+	pending        []Subscription               // fetch_now requests received during this job
+	discardPending bool
 }
 
 type activeSourceCheck struct {
@@ -119,6 +120,7 @@ func (s *Service) Stop() error {
 	s.stopping = true
 	s.cancel()
 	for _, job := range s.activeJobs {
+		job.discardPending = true
 		job.cancel()
 	}
 	s.mu.Unlock()
@@ -132,6 +134,7 @@ func (s *Service) CancelForDeletion(ctx context.Context, datasetID string) error
 	s.mu.Lock()
 	job := s.activeJobs[datasetID]
 	if job != nil {
+		job.discardPending = true
 		job.cancel()
 	}
 	s.mu.Unlock()
@@ -710,7 +713,7 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 	defer func() {
 		s.mu.Lock()
 		delete(s.activeJobs, datasetID)
-		if len(active.pending) > 0 && jobCtx.Err() == nil {
+		if len(active.pending) > 0 && !s.stopping && s.ctx.Err() == nil && !active.discardPending {
 			s.startCheckLocked(datasetID, active.pending, "baseline")
 		}
 		s.mu.Unlock()
@@ -733,6 +736,7 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 	var doneCount atomic.Int64
 	var newCount atomic.Int64
 	var failCount atomic.Int64
+	var skippedCount atomic.Int64
 	var limitedCount atomic.Int64
 	total := len(targets)
 
@@ -768,7 +772,17 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 				}
 				if mode == "startup" {
 					if gate.blocked {
-						failCount.Add(1)
+						done := int(doneCount.Add(1))
+						skipped := int(skippedCount.Add(1))
+						added := int(newCount.Load())
+						if s.deps.Jobs != nil {
+							msg := fmt.Sprintf("已完成 %d/%d 个订阅源，发现 %d 项新内容（%d 个因站点冷却或需鉴权跳过）", done, total, added, skipped)
+							_, _ = s.deps.Jobs.Update(active.jobID, activity.UpdateOptions{
+								Current: &done,
+								Total:   &total,
+								Message: &msg,
+							})
+						}
 						continue
 					}
 					if wait := time.Until(gate.next); wait > 0 {
@@ -804,6 +818,9 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 				}
 				if s.deps.Jobs != nil {
 					msg := fmt.Sprintf("已完成 %d/%d 个订阅源，发现 %d 项新内容", done, total, added)
+					if skipped := int(skippedCount.Load()); skipped > 0 {
+						msg += fmt.Sprintf("（%d 个因站点冷却或需鉴权跳过）", skipped)
+					}
 					_, _ = s.deps.Jobs.Update(active.jobID, activity.UpdateOptions{
 						Current: &done,
 						Total:   &total,
@@ -819,22 +836,39 @@ func (s *Service) executeCheckJob(jobCtx context.Context, datasetID string, acti
 	finalDone := int(doneCount.Load())
 	finalNew := int(newCount.Load())
 	finalFailed := int(failCount.Load())
+	finalSkipped := int(skippedCount.Load())
 	if s.deps.Jobs != nil {
 		status := activity.StatusSucceeded
 		msg := fmt.Sprintf("检查完成：发现 %d 项新内容", finalNew)
 		if jobCtx.Err() != nil {
 			status = activity.StatusCancelled
 			msg = fmt.Sprintf("检查已取消：已完成 %d/%d 个源，发现 %d 项新内容", finalDone, total, finalNew)
+			if finalSkipped > 0 {
+				msg += fmt.Sprintf("（%d 个因站点冷却或需鉴权跳过）", finalSkipped)
+			}
 		} else if finalFailed == total {
 			status = activity.StatusFailed
 			msg = fmt.Sprintf("检查失败：%d 个源出现错误", finalFailed)
+		} else if finalSkipped == total {
+			status = activity.StatusSucceeded
+			msg = fmt.Sprintf("检查已跳过：%d 个源因站点冷却或需鉴权跳过", finalSkipped)
+		} else if finalFailed > 0 && finalFailed+finalSkipped == total && finalNew == 0 {
+			status = activity.StatusFailed
+			msg = fmt.Sprintf("检查失败：%d 个源出现错误，%d 个源因站点冷却或需鉴权跳过", finalFailed, finalSkipped)
+		} else if finalFailed > 0 && finalSkipped > 0 {
+			msg = fmt.Sprintf("检查完成（%d 个源出错，%d 个源因站点冷却或需鉴权跳过）：发现 %d 项新内容", finalFailed, finalSkipped, finalNew)
 		} else if finalFailed > 0 {
 			msg = fmt.Sprintf("检查完成（%d 个源部分失败或需处理）：发现 %d 项新内容", finalFailed, finalNew)
+		} else if finalSkipped > 0 {
+			msg = fmt.Sprintf("检查完成（%d 个源因站点冷却或需鉴权跳过）：发现 %d 项新内容", finalSkipped, finalNew)
 		}
 		if n := limitedCount.Load(); n > 0 && jobCtx.Err() == nil {
 			msg = fmt.Sprintf("本轮发现 %d 项新内容，%d 个源达到上限，需继续检查", finalNew, n)
 			if finalFailed > 0 {
 				msg += fmt.Sprintf("，%d 个源检查失败", finalFailed)
+			}
+			if finalSkipped > 0 {
+				msg += fmt.Sprintf("，%d 个源因站点冷却或需鉴权跳过", finalSkipped)
 			}
 		}
 		_, _ = s.deps.Jobs.Finish(active.jobID, activity.FinishOptions{
