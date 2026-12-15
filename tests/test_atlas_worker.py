@@ -307,19 +307,44 @@ class ReadItemTests(unittest.TestCase):
     def test_untrusted_hash_is_checked_even_with_valid_thumbnail(self):
         wrong = {**self.item, "sha256": "0" * 64}
         for need_hash, overrides in [(True, {}), (False, {"size_bytes": None}), (False, {"mtime_ns": 1}),
+                                     (False, {"size_bytes": True}), (False, {"mtime_ns": True}),
                                      (False, {"size_bytes": self.item["size_bytes"] + 1})]:
             with self.subTest(need_hash=need_hash, overrides=overrides):
                 result = atlas_worker._read_item({**wrong, **overrides}, need_hash, sprites=True)
                 self.assertEqual(result, {"status": "changed"})
 
-    def test_same_size_overwrite_with_restored_mtime_is_changed(self):
+    def test_ctime_newer_than_mtime_reuses_hash_when_size_and_mtime_match(self):
+        # 模拟 Linux 下 chmod / rename / cp -p 保留旧 mtime_ns 但更新 ctime_ns 的常见场景。
+        older_mtime = self.item["mtime_ns"] - 5_000_000_000
+        os.utime(self.path, ns=(older_mtime, older_mtime))
+        os.chmod(self.path, 0o640)
+        info = self.path.stat()
+        self.assertGreater(info.st_ctime_ns, info.st_mtime_ns)
+        item = {**self.item, "size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns}
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected rehash")):
+            result = atlas_worker._read_item(item, need_hash=False, sprites=True)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["sha256"], self.item["sha256"])
+
+    def test_same_size_overwrite_with_explicit_ctime_ns_is_changed(self):
         old = self.item["mtime_ns"] - 1_000_000_000
         os.utime(self.path, ns=(old, old))
-        self.item["mtime_ns"] = self.path.stat().st_mtime_ns
+        stat_before = self.path.stat()
+        item = {**self.item, "mtime_ns": stat_before.st_mtime_ns, "ctime_ns": stat_before.st_ctime_ns}
         Image.new("RGB", (32, 32), "green").save(self.path)
         os.utime(self.path, ns=(old, old))
-        self.assertEqual(self.path.stat().st_size, self.item["size_bytes"])
-        self.assertEqual(atlas_worker._read_item(self.item, False, True), {"status": "changed"})
+        self.assertEqual(self.path.stat().st_size, item["size_bytes"])
+        self.assertEqual(atlas_worker._read_item(item, False, True), {"status": "changed"})
+
+    def test_content_and_mtime_change_recomputes_hash(self):
+        Image.new("RGB", (32, 32), "green").save(self.path)
+        expected = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        # 索引仍带旧哈希时应识别为 changed
+        self.assertEqual(atlas_worker._read_item(self.item, False, False), {"status": "changed"})
+        # 缺失哈希时应重算最新哈希
+        rehashed = atlas_worker._read_item({**self.item, "sha256": None}, False, False)
+        self.assertEqual(rehashed["status"], "ok")
+        self.assertEqual(rehashed["sha256"], expected)
 
     def test_bad_thumbnail_falls_back_but_symlink_source_is_rejected(self):
         link = self.path.with_name("link.png")

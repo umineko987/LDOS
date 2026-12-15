@@ -202,6 +202,7 @@ def parse_job(payload: Any, *, output_dir: str | os.PathLike[str] | None = None)
             "sha256": sha256,
             "size_bytes": raw.get("size_bytes"),
             "mtime_ns": raw.get("mtime_ns"),
+            "ctime_ns": raw.get("ctime_ns"),
             "thumbnail_path": None if thumbnail is None else _absolute_path(thumbnail, "thumbnail_path"),
             "published_ts": published_ts,
             "published_confidence": raw.get("published_confidence"),
@@ -398,12 +399,14 @@ def _read_item(item: dict[str, Any], need_hash: bool, sprites: bool) -> dict[str
     try:
         with open(path, "rb", opener=_open_regular) as handle:
             info = os.fstat(handle.fileno())
-            # 恢复旧 mtime 的同尺寸改写会更新 ctime，不能直接复用索引哈希。
+            # 缓存仅记录 size_bytes 与 mtime_ns；Linux 上 chmod/rename/cp -p 常令 ctime_ns > mtime_ns，
+            # 因此默认按 size_bytes + mtime_ns 复用哈希，仅当调用方显式提供 ctime_ns 时才额外比对。
+            ctime_ns = item.get("ctime_ns")
             trusted = (
                 not need_hash and sha256 is not None
                 and type(item.get("size_bytes")) is int and item["size_bytes"] == info.st_size
-                and type(item.get("mtime_ns")) is int
-                and item["mtime_ns"] == info.st_mtime_ns == info.st_ctime_ns
+                and type(item.get("mtime_ns")) is int and item["mtime_ns"] == info.st_mtime_ns
+                and (ctime_ns is None or (type(ctime_ns) is int and ctime_ns == info.st_ctime_ns))
             )
             data = None
             if not trusted:
