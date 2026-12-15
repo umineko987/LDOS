@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-WORKSPACE = Path(__file__).resolve().parents[2]
+WORKSPACE = Path(__file__).resolve().parents[1]
 SCRIPT = WORKSPACE / "scripts" / "export_openapi.py"
 
 # 带这些键之一的 JSON schema 才算声明了形状；只有 title 的 {} 生成出来是 unknown。
@@ -55,8 +55,8 @@ class OpenApiResponseSchemaTests(unittest.TestCase):
         self.assertEqual(
             offenders,
             [],
-            "这些 /api/v1 操作的 2xx 响应没有声明形状（JSON 用 response_model，"
-            "文件用 response_class + responses 写明媒体类型）：\n" + "\n".join(offenders),
+            "请在 Go 后端的 OpenAPI 契约中为以下成功响应声明 JSON 结构或相应的文件媒体类型。\n"
+            + "\n".join(offenders),
         )
 
     def test_checker_flags_untyped_json_and_accepts_binary_and_empty_bodies(self) -> None:
