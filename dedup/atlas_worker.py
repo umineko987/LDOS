@@ -986,6 +986,17 @@ def _era_change(rows: np.ndarray, lengths: list[int]) -> tuple[int, float] | Non
     z = (actual[best] - null.mean()) / max(float(null.std()), 1e-12)
     return int(valid[best]) + 1, float(z)
 
+def _merge_era_period(target: dict[str, Any], other: dict[str, Any]) -> None:
+    target["indices"].extend(other["indices"])
+    target["end_ts"] = other["end_ts"]
+    target["end_bucket"] = other["end_bucket"]
+    target["bucket"] = (
+        target["start_bucket"]
+        if target["start_bucket"] == target["end_bucket"]
+        else f"{target['start_bucket']}\u2013{target['end_bucket']}"
+    )
+
+
 def compute_era_drift(
     records: list[dict[str, Any]],
     vectors: np.ndarray,
@@ -1019,6 +1030,8 @@ def compute_era_drift(
         if entry is None:
             entry = {
                 "bucket": label,
+                "start_bucket": label,
+                "end_bucket": label,
                 "start_ts": start_ts,
                 "end_ts": end_ts,
                 "indices": [],
@@ -1031,14 +1044,12 @@ def compute_era_drift(
     for key in sorted(grouped):
         entry = grouped[key]
         if periods and len(periods[-1]["indices"]) < 5:
-            periods[-1]["indices"].extend(entry["indices"])
-            periods[-1]["end_ts"] = entry["end_ts"]
+            _merge_era_period(periods[-1], entry)
         else:
             periods.append(entry)
     if len(periods) > 1 and len(periods[-1]["indices"]) < 5:
         tail = periods.pop()
-        periods[-1]["indices"].extend(tail["indices"])
-        periods[-1]["end_ts"] = tail["end_ts"]
+        _merge_era_period(periods[-1], tail)
     buckets: list[dict[str, Any]] = []
     centroids: list[np.ndarray] = []
     for entry in periods:

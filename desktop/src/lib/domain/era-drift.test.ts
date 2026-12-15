@@ -6,6 +6,7 @@ import {
   eraBucketSpec,
   eraWindowFromBuckets,
   filterAssetIdsByEraWindow,
+  formatEraBucketRangeLabel,
   normalizeUnixSeconds,
   resolveEraWindowBounds,
   type EraDriftAsset,
@@ -228,5 +229,90 @@ describe("filterAssetIdsByEraWindow & eraWindowFromBuckets", () => {
     expect(win.toYear).toBe(2024);
     expect(filterAssetIdsByEraWindow(assets, win).includedAssetIds).toEqual(["mid", "new", "undated"]);
     expect(filterAssetIdsByEraWindow(assets, win, { includeUndated: false }).includedAssetIds).toEqual(["mid", "new"]);
+  });
+
+  it("formatEraBucketRangeLabel 兼容单桶、Python 半开区间合并桶与 TS 闭区间合并桶且保留时间窗筛选", () => {
+    // 1. 单桶（Python 半开区间 [2021-01-01, 2021-07-01)）保持单桶标签
+    expect(
+      formatEraBucketRangeLabel(
+        { label: "2021-H1", startTs: utc("2021-01-01T00:00:00Z"), endTs: utc("2021-07-01T00:00:00Z") },
+        "half_year",
+      ),
+    ).toBe("2021-H1");
+
+    // 2. 旧缓存或仅传首桶标签的 Python 合并桶（[2021-01-01, 2022-01-01)）展开为完整区间
+    expect(
+      formatEraBucketRangeLabel(
+        { label: "2021-H1", startTs: utc("2021-01-01T00:00:00Z"), endTs: utc("2022-01-01T00:00:00Z") },
+        "half_year",
+      ),
+    ).toBe("2021-H1\u20132021-H2");
+
+    // 3. 多季度合并（TS 闭区间 endTs）
+    expect(
+      formatEraBucketRangeLabel(
+        { label: "2024-Q1", startTs: utc("2024-01-01T00:00:00Z"), endTs: utc("2024-09-30T23:59:59Z") },
+        "quarter",
+      ),
+    ).toBe("2024-Q1\u20132024-Q3");
+
+    // 4. 已由后端格式化好的合并标签原样保留
+    expect(
+      formatEraBucketRangeLabel(
+        { label: "2023-H1\u20132023-H2", startTs: utc("2023-01-01T00:00:00Z"), endTs: utc("2024-01-01T00:00:00Z") },
+        "half_year",
+      ),
+    ).toBe("2023-H1\u20132023-H2");
+
+    // 5. 缺失时间戳时回退到原标签
+    expect(formatEraBucketRangeLabel({ label: "2023", startTs: 0, endTs: 0 }, "year")).toBe("2023");
+
+    // 6. 后端返回合并标签与完整 [start_ts, end_ts) 时，拐点与筛选窗口均保持完整范围
+    const report = analyzeEraDrift(
+      [
+        { assetId: "e1", publishedAt: utc("2021-03-01T00:00:00Z"), tags: ["flat_color"] },
+        { assetId: "e2", publishedAt: utc("2021-10-01T00:00:00Z"), tags: ["flat_color"] },
+        { assetId: "e3", publishedAt: utc("2022-03-01T00:00:00Z"), tags: ["painterly"] },
+        { assetId: "e4", publishedAt: utc("2022-10-01T00:00:00Z"), tags: ["painterly"] },
+      ],
+      {
+        backendEraDrift: {
+          granularity: "half_year",
+          inflection_points: ["2022-H1\u20132022-H2"],
+          buckets: [
+            {
+              label: "2021-H1\u20132021-H2",
+              start_ts: utc("2021-01-01T00:00:00Z"),
+              end_ts: utc("2022-01-01T00:00:00Z"),
+              count: 2,
+              centroid_cosine_drift: null,
+              asset_ids: ["e1", "e2"],
+            },
+            {
+              label: "2022-H1\u20132022-H2",
+              start_ts: utc("2022-01-01T00:00:00Z"),
+              end_ts: utc("2023-01-01T00:00:00Z"),
+              count: 2,
+              centroid_cosine_drift: 0.65,
+              is_inflection: true,
+              asset_ids: ["e3", "e4"],
+            },
+          ],
+        },
+      },
+    );
+    expect(report.inflection?.fromBucketKey).toBe("2021-H1\u20132021-H2");
+    expect(report.inflection?.bucketKey).toBe("2022-H1\u20132022-H2");
+    const mergedWin = eraWindowFromBuckets(report.buckets[0]!);
+    const filtered = filterAssetIdsByEraWindow(
+      [
+        { assetId: "e1", publishedAt: utc("2021-03-01T00:00:00Z") },
+        { assetId: "e2", publishedAt: utc("2021-10-01T00:00:00Z") },
+        { assetId: "e3", publishedAt: utc("2022-03-01T00:00:00Z") },
+      ],
+      mergedWin,
+      { includeUndated: false },
+    );
+    expect(filtered.includedAssetIds).toEqual(["e1", "e2"]);
   });
 });

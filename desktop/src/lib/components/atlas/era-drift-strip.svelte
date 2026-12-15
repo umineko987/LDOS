@@ -9,6 +9,8 @@
   import {
     eraWindowFromBuckets,
     filterAssetIdsByEraWindow,
+    formatEraBucketRangeLabel,
+    type EraBucket,
     type EraDriftAsset,
     type EraDriftReport,
   } from "#lib/domain/era-drift.ts";
@@ -69,6 +71,13 @@
   );
   const activeFading = $derived(
     report.inflection?.fadingTags.length ? report.inflection.fadingTags : report.overallFadingTags,
+  );
+
+  const displayLabel = (bucket: Pick<EraBucket, "label" | "startTs" | "endTs">) =>
+    formatEraBucketRangeLabel(bucket, report.granularity);
+
+  const labelByKey = $derived(
+    new Map(report.buckets.map((bucket) => [bucket.key, displayLabel(bucket)] as const)),
   );
 
   function clickBucket(index: number, shiftKey: boolean) {
@@ -137,8 +146,8 @@
       >
         <SparklesIcon class="size-3" aria-hidden="true" />
         {m.atlas_era_inflection({
-          from: report.inflection.fromBucketKey,
-          to: report.inflection.bucketKey,
+          from: labelByKey.get(report.inflection.fromBucketKey) ?? report.inflection.fromBucketKey,
+          to: labelByKey.get(report.inflection.bucketKey) ?? report.inflection.bucketKey,
           drift: report.inflection.drift.toFixed(2),
         })}
       </span>
@@ -166,8 +175,8 @@
     {#if normalizedRange && windowFilter}
       <span class="text-2xs text-fg2 tabular-nums" data-testid="atlas-era-window-summary">
         {m.atlas_era_window_label({
-          from: normalizedRange.fromBucket.label,
-          to: normalizedRange.toBucket.label,
+          from: displayLabel(normalizedRange.fromBucket),
+          to: displayLabel(normalizedRange.toBucket),
           count: windowFilter.includedAssetIds.length,
         })}
       </span>
@@ -248,11 +257,11 @@
             aria-pressed={inRange}
             title={bucket.driftVsPrev !== null
               ? m.atlas_era_bucket_tooltip_drift({
-                  label: bucket.label,
+                  label: displayLabel(bucket),
                   count: bucket.count,
                   drift: bucket.driftVsPrev.toFixed(2),
                 })
-              : m.atlas_era_bucket_tooltip({ label: bucket.label, count: bucket.count })}
+              : m.atlas_era_bucket_tooltip({ label: displayLabel(bucket), count: bucket.count })}
             data-testid="atlas-era-bucket"
             data-bucket={bucket.key}
             onclick={(event) => clickBucket(idx, event.shiftKey)}
@@ -271,7 +280,7 @@
       <div class="grid gap-1 px-2 text-center font-mono text-[10px] leading-3 text-fg3 tabular-nums" style:grid-template-columns={`repeat(${report.buckets.length}, minmax(0, 1fr))`}>
         {#each report.buckets as bucket (bucket.key)}
           <span class={cn("truncate", bucket.isInflection && "font-semibold text-warn")}>
-            {bucket.label} ({bucket.count})
+            {displayLabel(bucket)} ({bucket.count})
           </span>
         {/each}
       </div>

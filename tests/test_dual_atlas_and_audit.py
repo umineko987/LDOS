@@ -498,10 +498,14 @@ class DualLensAtlasTests(unittest.TestCase):
         self.assertEqual(era["dated_items"], 20)
         self.assertEqual(era["coverage"], 1.0)
         self.assertEqual([b["bucket"] for b in era["buckets"]], [
-            "2021-H1", "2022-H1", "2023-H1", "2024-H1",
+            "2021-H1\u20132021-H2",
+            "2022-H1\u20132022-H2",
+            "2023-H1\u20132023-H2",
+            "2024-H1\u20132024-H2",
         ])
         inflection_buckets = [pt["bucket"] for pt in era["inflection_points"]]
-        self.assertEqual(inflection_buckets, ["2023-H1"])
+        self.assertEqual(inflection_buckets, ["2023-H1\u20132023-H2"])
+        self.assertEqual(era["inflection_points"][0]["previous_bucket"], "2022-H1\u20132022-H2")
         self.assertGreater(era["inflection_points"][0]["drift"], 0.7)
         self.assertGreater(era["cumulative_drift"], 0.7)
 
@@ -526,6 +530,8 @@ class DualLensAtlasTests(unittest.TestCase):
         merged = atlas_worker.compute_era_drift(records, np.vstack([stationary_vecs, era_a_center, era_b_center]))
         self.assertEqual(merged["dated_items"], 13)
         self.assertTrue(all(bucket["count"] >= 5 for bucket in merged["buckets"]))
+        self.assertEqual([b["bucket"] for b in merged["buckets"]], ["2024-Q1\u20132024-Q3", "2024-Q4\u20132026-Q1"])
+        self.assertTrue(all("start_bucket" not in b and "end_bucket" not in b for b in merged["buckets"]))
         self.assertIn("tail", merged["buckets"][-1]["asset_ids"])
         self.assertNotIn("unreliable", [aid for bucket in merged["buckets"] for aid in bucket["asset_ids"]])
         self.assertLess(stationary_drift["max_step_drift"], 0.05)

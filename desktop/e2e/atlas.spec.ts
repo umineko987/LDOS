@@ -479,3 +479,78 @@ for (const renderer of ["canvas2d", "webgl2"] as const) {
     await expect.poll(() => countPixels(page, DROP_RGB)).toBeGreaterThan(10);
   });
 }
+
+test("Era Drift 合并稀疏桶时展示完整区间标签与拐点提示且保留时间窗筛选", async ({ page }) => {
+  await forceRenderer(page, "canvas2d");
+  const base = readyAtlas();
+  const ts = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+  const items = base.items!.map((item, idx) => ({
+    ...item,
+    published_at: idx < 12 ? ts("2021-04-01T00:00:00Z") : ts("2022-09-01T00:00:00Z"),
+  }));
+  const firstIds = items.slice(0, 12).map((item) => item.asset_id);
+  const secondIds = items.slice(12).map((item) => item.asset_id);
+  const styleAtlas = {
+    ...base,
+    lens: "style" as const,
+    items,
+    era_drift: {
+      granularity: "half_year" as const,
+      dated_items: items.length,
+      total_items: items.length,
+      coverage: 1,
+      earliest_ts: ts("2021-04-01T00:00:00Z"),
+      latest_ts: ts("2022-09-01T00:00:00Z"),
+      max_step_drift: 0.72,
+      cumulative_drift: 0.72,
+      inflection_points: ["2022-H1"],
+      buckets: [
+        {
+          key: "2021-H1",
+          label: "2021-H1",
+          start_ts: ts("2021-01-01T00:00:00Z"),
+          end_ts: ts("2022-01-01T00:00:00Z"),
+          count: firstIds.length,
+          asset_ids: firstIds,
+          is_inflection: false,
+          drift_vs_prev: null,
+        },
+        {
+          key: "2022-H1",
+          label: "2022-H1",
+          start_ts: ts("2022-01-01T00:00:00Z"),
+          end_ts: ts("2023-01-01T00:00:00Z"),
+          count: secondIds.length,
+          asset_ids: secondIds,
+          is_inflection: true,
+          drift_vs_prev: 0.72,
+        },
+      ],
+    },
+  };
+  await mockApi(page, "get", ATLAS_PATH, (request) => {
+    const reqLens = new URL(request.url()).searchParams.get("lens");
+    return { body: reqLens === "style" ? styleAtlas : base };
+  });
+  await mockAtlasImages(page);
+  await openAtlas(page);
+  await page.getByTestId("atlas-lens-switcher").locator('[data-value="style"]').click();
+
+  const strip = page.getByTestId("atlas-era-strip");
+  await expect(strip).toBeVisible();
+  await expect(page.getByTestId("atlas-era-inflection")).toContainText("2021-H1–2021-H2 → 2022-H1–2022-H2");
+
+  const buckets = page.getByTestId("atlas-era-bucket");
+  await expect(buckets).toHaveCount(2);
+  await expect(buckets.nth(0)).toHaveAttribute("title", /2021-H1–2021-H2/);
+  await expect(buckets.nth(1)).toHaveAttribute("title", /2022-H1–2022-H2/);
+  await expect(strip).toContainText(`2021-H1–2021-H2 (${firstIds.length})`);
+  await expect(strip).toContainText(`2022-H1–2022-H2 (${secondIds.length})`);
+
+  await buckets.nth(0).click();
+  await expect(page.getByTestId("atlas-era-window-summary")).toContainText(
+    `2021-H1–2021-H2 — 2021-H1–2021-H2（${firstIds.length} 张）`,
+  );
+  await page.getByTestId("atlas-era-select-window").click();
+  await expect(page.getByTestId("atlas-selection")).toHaveAttribute("data-count", String(firstIds.length));
+});

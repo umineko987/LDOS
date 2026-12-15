@@ -167,6 +167,23 @@ export function eraBucketSpec(unixSeconds: number, granularity: EraGranularity =
   };
 }
 
+/** 格式化时间桶展示标签：当桶的 [startTs, endTs] 跨越多个粒度周期时展示完整区间（兼容旧缓存单桶标签与 Python 半开区间 end_ts）。 */
+export function formatEraBucketRangeLabel(
+  bucket: Pick<EraBucket, "label" | "startTs" | "endTs">,
+  granularity: EraGranularity,
+): string {
+  const baseLabel = bucket.label.trim();
+  if (bucket.startTs <= 0 || bucket.endTs <= bucket.startTs) {
+    return baseLabel;
+  }
+  const startLabel = eraBucketSpec(bucket.startTs, granularity).label;
+  const endLabel = eraBucketSpec(bucket.endTs - 1, granularity).label;
+  if (startLabel !== endLabel && (!baseLabel || baseLabel === startLabel)) {
+    return `${startLabel}\u2013${endLabel}`;
+  }
+  return baseLabel || startLabel;
+}
+
 /** 计算两个向量的余弦漂移 `1 - cos(a, b)` ∈ [0, 2]；长度不匹配或零向量返回 null。 */
 export function cosineDrift(
   a: readonly number[] | Float32Array,
