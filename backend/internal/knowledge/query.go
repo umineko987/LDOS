@@ -624,7 +624,11 @@ func (s *Service) GetEntity(ctx context.Context, rawKind, rawTag string) (Entity
 
 	// Tier 3: Personal entity card overlay
 	if s.personal != nil {
-		card, err := s.personal.findCardByEntity(ctx, kind, canonicalTag)
+		// An OC trigger may itself be an alias in the public dictionary.
+		card, err := s.personal.findCardByEntity(ctx, kind, tag)
+		if err == nil && card == nil && canonicalTag != tag {
+			card, err = s.personal.findCardByEntity(ctx, kind, canonicalTag)
+		}
 		if err != nil {
 			return EntityProfile{}, err
 		}
@@ -633,12 +637,12 @@ func (s *Service) GetEntity(ctx context.Context, rawKind, rawTag string) (Entity
 			if !profile.Found {
 				profile.Found = true
 				profile.Source = "personal"
-				profile.Looks = appendUniqueStrings(profile.Looks, card.Looks)
-				profile.StyleMediumTags = appendUniqueStrings(profile.StyleMediumTags, card.StyleMediumTags)
-				profile.OtherNames = appendUniqueStrings(profile.OtherNames, []string{card.Name})
 			} else {
 				profile.Source += "+personal"
 			}
+			profile.Looks = appendUniqueStrings(card.Looks, profile.Looks)
+			profile.StyleMediumTags = appendUniqueStrings(card.StyleMediumTags, profile.StyleMediumTags)
+			profile.OtherNames = appendUniqueStringsExact(profile.OtherNames, []string{card.Name})
 		}
 	}
 
@@ -952,17 +956,6 @@ func decodeStringArray(raw string) []string {
 	var out []string
 	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
 		return []string{}
-	}
-	return out
-}
-
-func decodeRawArray(raw string) []json.RawMessage {
-	if strings.TrimSpace(raw) == "" {
-		return []json.RawMessage{}
-	}
-	var out []json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
-		return []json.RawMessage{}
 	}
 	return out
 }

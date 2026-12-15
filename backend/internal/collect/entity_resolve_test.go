@@ -2,6 +2,8 @@ package collect
 
 import (
 	"context"
+	"database/sql"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -131,20 +133,23 @@ func TestResolveCharacterViaKnowledgePackAndCrossSitePixiv(t *testing.T) {
 
 func TestResolveArtistEnrichesKnowledgeAndWarnsWhenBanned(t *testing.T) {
 	ks := seedKnowledgeService(t)
-	// Find a banned artist in the seed pack (or check known artist from seed pack).
-	searchRes, err := ks.SearchEntities(t.Context(), "", "artist", 50)
-	if err != nil || len(searchRes.Items) == 0 {
-		t.Fatalf("failed to list seed artists: %v", err)
+	// Keep artificial bans in a test-only pack, never in the shipped seed data.
+	pack := filepath.Join(t.TempDir(), knowledge.PackFileName)
+	cmd := exec.Command("python3", "../../../scripts/build-knowledge-pack.py", "--seed-minimal", "--output", pack)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fixture: %v: %s", err, out)
 	}
+	db, err := sql.Open("sqlite", pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	var bannedTag string
-	for _, item := range searchRes.Items {
-		if item.IsBanned {
-			bannedTag = item.CanonicalTag
-			break
-		}
+	if err := db.QueryRow("UPDATE artists SET is_banned=1 WHERE canonical_tag=(SELECT min(canonical_tag) FROM artists) RETURNING canonical_tag").Scan(&bannedTag); err != nil {
+		t.Fatal(err)
 	}
-	if bannedTag == "" {
-		t.Fatal("expected at least one banned artist in seed-minimal pack")
+	if _, err := ks.InstallOrUpdate(t.Context(), knowledge.InstallPackRequest{Mode: "local_file", LocalPath: pack}); err != nil {
+		t.Fatal(err)
 	}
 
 	svc := New(Dependencies{

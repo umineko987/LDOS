@@ -6,7 +6,6 @@
 package knowledge
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -38,7 +37,6 @@ const (
 
 	DefaultDanbooruBaseURL = "https://danbooru.donmai.us"
 	MaxBatchResolveTags    = 2000
-	MaxCentroidB64Bytes    = 256 * 1024
 )
 
 var AllLoraSlots = []string{
@@ -285,19 +283,16 @@ type PersonalOverride struct {
 
 // PersonalCard represents a Tier 3 local entity card (OC character or personal style).
 type PersonalCard struct {
-	ID                   string            `json:"id"`
-	Kind                 string            `json:"kind"`
-	Name                 string            `json:"name"`
-	CanonicalTag         string            `json:"canonical_tag"`
-	IsOC                 bool              `json:"is_oc"`
-	Looks                []string          `json:"looks"`
-	OutfitClusters       []json.RawMessage `json:"outfit_clusters"`
-	StyleMediumTags      []string          `json:"style_medium_tags"`
-	Notes                string            `json:"notes"`
-	CCIPCentroidB64      string            `json:"ccip_centroid_b64,omitempty"`
-	KaloscopeCentroidB64 string            `json:"kaloscope_centroid_b64,omitempty"`
-	SourceDatasetID      string            `json:"source_dataset_id,omitempty"`
-	UpdatedAt            float64           `json:"updated_at"`
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`
+	Name            string   `json:"name"`
+	CanonicalTag    string   `json:"canonical_tag"`
+	IsOC            bool     `json:"is_oc"`
+	Looks           []string `json:"looks"`
+	StyleMediumTags []string `json:"style_medium_tags"`
+	Notes           string   `json:"notes"`
+	SourceDatasetID string   `json:"source_dataset_id,omitempty"`
+	UpdatedAt       float64  `json:"updated_at"`
 }
 
 func validateOverrideScope(raw string) (string, error) {
@@ -323,20 +318,6 @@ func validateOverrideScope(raw string) (string, error) {
 		return "dataset:" + id, nil
 	}
 	return "", validationError("scope 必须为 global、entity:<tag> 或 dataset:<id>")
-}
-
-func validateBase64Optional(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if len(trimmed) > MaxCentroidB64Bytes {
-		return "", validationError("特征向量数据过大")
-	}
-	if _, err := base64.StdEncoding.DecodeString(trimmed); err != nil {
-		return "", validationError("特征向量必须为合法 Base64 编码")
-	}
-	return trimmed, nil
 }
 
 // Built-in critical fallback slot table so even when the offline Knowledge Pack

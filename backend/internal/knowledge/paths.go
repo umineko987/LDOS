@@ -123,6 +123,18 @@ func openRegularNoFollow(path string) (*os.File, error) {
 	return file, nil
 }
 
+func createStagingFile(path string) (*os.File, error) {
+	dir, err := openPrivateDirectory(filepath.Dir(path), false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
 func ensurePrivateDir(path string) error {
 	dir, err := openPrivateDirectory(path, true)
 	if err != nil {
@@ -160,6 +172,7 @@ func sqliteDSN(path string, readOnly bool) string {
 	q.Add("_pragma", "foreign_keys(ON)")
 	if readOnly {
 		q.Set("mode", "ro")
+		q.Set("immutable", "1")
 		q.Add("_pragma", "query_only(ON)")
 	} else {
 		q.Add("_pragma", "journal_mode(WAL)")

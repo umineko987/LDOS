@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -36,6 +38,31 @@ EXPECTED_SLOTS = {
 
 
 class KnowledgePackCompilerTests(unittest.TestCase):
+    def test_release_manifest_binds_deterministic_compressed_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "knowledge.sqlite3"
+            manifest = out.with_name("manifest.json")
+            args = [sys.executable, str(SCRIPT), "--seed-minimal", "--manifest", "--sha256",
+                    "--pack-version", "2026.01.01", "--built-at", "2026-01-01T00:00:00Z",
+                    "--output", str(out), "--json"]
+            summary = json.loads(subprocess.check_output(args))
+            data = Path(summary["gzip_output"]).read_bytes()
+            self.assertEqual(gzip.decompress(data), out.read_bytes())
+            self.assertEqual(data[4:8], bytes(4))
+            expected = {
+                "version": "2026.01.01", "schema_version": 1, "published_at": "2026-01-01T00:00:00Z",
+                "url": "knowledge.sqlite3.gz", "sha256": hashlib.sha256(data).hexdigest(),
+                "compressed_bytes": len(data), "uncompressed_bytes": out.stat().st_size,
+                "entity_count": summary["counts"]["artists"] + summary["counts"]["characters"],
+                "tag_count": summary["counts"]["tags"], "min_ldos_version": "0.1.5",
+            }
+            self.assertEqual(json.loads(manifest.read_text()), expected)
+            subprocess.check_output(args)
+            self.assertEqual(Path(summary["gzip_output"]).read_bytes(), data)
+            manifest.unlink()
+            manifest.symlink_to(out)
+            self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            self.assertEqual(out.read_bytes(), gzip.decompress(data))
     def test_seed_minimal_schema_slots_fts_and_determinism(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ldos-kp-seed-") as tmp:
             out_a = Path(tmp) / "pack_a.sqlite3"
@@ -166,13 +193,14 @@ class KnowledgePackCompilerTests(unittest.TestCase):
                 tiers = {
                     r[0] for r in conn_a.execute("SELECT DISTINCT base_prior_tier FROM characters").fetchall()
                 }
-                self.assertTrue({"strong", "moderate", "sparse"}.issubset(tiers))
-
-                # Verify artists + banned + e621_count.
-                banned = conn_a.execute(
-                    "SELECT is_banned FROM artists WHERE canonical_tag = 'banned_artist_example'"
-                ).fetchone()
-                self.assertEqual(banned, (1,))
+                self.assertIn("strong", tiers)
+                self.assertEqual(compiler.compute_base_prior_tier("character", 49), "sparse")
+                self.assertEqual(compiler.compute_base_prior_tier("character", 50), "moderate")
+                self.assertEqual(compiler.compute_base_prior_tier("character", 500), "strong")
+                self.assertEqual(compiler.compute_base_prior_tier("artist", 35, 5), "moderate")
+                self.assertEqual(compiler.compute_base_prior_tier("artist", 35, 265), "strong")
+                fake = {"indie_vtuber_sample", "moderate_painter_example", "sparse_indie_artist", "banned_artist_example"}
+                self.assertTrue(fake.isdisjoint(r[0] for r in conn_a.execute("SELECT canonical_tag FROM entity_fts")))
                 csr = conn_a.execute(
                     "SELECT danbooru_count, e621_count, base_prior_tier FROM artists WHERE canonical_tag = 'cutesexyrobutts'"
                 ).fetchone()

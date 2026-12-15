@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -761,16 +759,13 @@ func TestTier3PersonalOverridesPrecedenceAndRuntimeWipePersistence(t *testing.T)
 	}
 
 	// Create personal OC character card & style card
-	centroid := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4, 5, 6, 7, 8})
 	ocCard, err := svc.CreateCard(ctx, PersonalCard{
 		Kind:            "character",
 		Name:            "白羽凛 (OC)",
 		CanonicalTag:    "shiraha_rin_oc",
 		IsOC:            true,
 		Looks:           []string{"white_hair", "blue_eyes", "fox_ears"},
-		OutfitClusters:  []json.RawMessage{json.RawMessage(`{"label":"casual","tags":["hoodie","shorts"]}`)},
 		Notes:           "Original character for personal LoRA",
-		CCIPCentroidB64: centroid,
 		SourceDatasetID: "ds-oc-1",
 	})
 	if err != nil {
@@ -794,7 +789,7 @@ func TestTier3PersonalOverridesPrecedenceAndRuntimeWipePersistence(t *testing.T)
 		t.Fatalf("expected 4 persisted overrides after runtime wipe, got %d err=%v", len(overrides), err)
 	}
 	gotCard, err := svc2.GetCard(ctx, ocCard.ID)
-	if err != nil || gotCard == nil || gotCard.Name != "白羽凛 (OC)" || !gotCard.IsOC || gotCard.CCIPCentroidB64 != centroid {
+	if err != nil || gotCard == nil || gotCard.Name != "白羽凛 (OC)" || !gotCard.IsOC {
 		t.Fatalf("expected OC card persisted after runtime wipe, got %+v err=%v", gotCard, err)
 	}
 
@@ -950,8 +945,6 @@ func TestEdgeCasesChunkedResolveStartupReloadLegacyRefreshAndValidation(t *testi
 	for _, badCard := range []PersonalCard{
 		{Kind: "invalid", Name: "x"},
 		{Kind: "character", Name: ""},
-		{Kind: "character", Name: "bad b64", CCIPCentroidB64: "!!!not-base64!!!"},
-		{Kind: "style", Name: "bad cluster", OutfitClusters: []json.RawMessage{json.RawMessage(`{invalid`)}},
 	} {
 		if _, err := svc2.CreateCard(ctx, badCard); err == nil {
 			t.Fatalf("expected validation error for card %+v", badCard)

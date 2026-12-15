@@ -42,11 +42,8 @@ CREATE TABLE IF NOT EXISTS personal_entity_cards (
 	canonical_tag TEXT NOT NULL DEFAULT '',
 	is_oc INTEGER NOT NULL DEFAULT 0,
 	looks_json TEXT NOT NULL DEFAULT '[]',
-	outfit_clusters_json TEXT NOT NULL DEFAULT '[]',
 	style_medium_tags_json TEXT NOT NULL DEFAULT '[]',
 	notes TEXT NOT NULL DEFAULT '',
-	ccip_centroid_b64 TEXT NOT NULL DEFAULT '',
-	kaloscope_centroid_b64 TEXT NOT NULL DEFAULT '',
 	source_dataset_id TEXT NOT NULL DEFAULT '',
 	updated_at REAL NOT NULL
 );
@@ -330,23 +327,8 @@ func normalizePersonalCard(in PersonalCard, requireID bool) (PersonalCard, error
 	}
 	card.Looks = normalizeTagSlice(card.Looks)
 	card.StyleMediumTags = normalizeTagSlice(card.StyleMediumTags)
-	if card.OutfitClusters == nil {
-		card.OutfitClusters = []json.RawMessage{}
-	}
-	for _, cluster := range card.OutfitClusters {
-		if len(cluster) == 0 || !json.Valid(cluster) {
-			return PersonalCard{}, validationError("outfit_clusters 元素必须为合法 JSON")
-		}
-	}
 	if !utf8.ValidString(card.Notes) || utf8.RuneCountInString(card.Notes) > 8000 {
 		return PersonalCard{}, validationError("notes 过长或包含非法 UTF-8")
-	}
-	var err error
-	if card.CCIPCentroidB64, err = validateBase64Optional(card.CCIPCentroidB64); err != nil {
-		return PersonalCard{}, err
-	}
-	if card.KaloscopeCentroidB64, err = validateBase64Optional(card.KaloscopeCentroidB64); err != nil {
-		return PersonalCard{}, err
 	}
 	card.SourceDatasetID = strings.TrimSpace(card.SourceDatasetID)
 	if utf8.RuneCountInString(card.SourceDatasetID) > 128 {
@@ -358,11 +340,11 @@ func normalizePersonalCard(in PersonalCard, requireID bool) (PersonalCard, error
 func scanPersonalCard(scanner interface{ Scan(...any) error }) (PersonalCard, error) {
 	var card PersonalCard
 	var isOC int
-	var looksRaw, outfitsRaw, styleRaw string
+	var looksRaw, styleRaw string
 	err := scanner.Scan(
 		&card.ID, &card.Kind, &card.Name, &card.CanonicalTag, &isOC,
-		&looksRaw, &outfitsRaw, &styleRaw, &card.Notes,
-		&card.CCIPCentroidB64, &card.KaloscopeCentroidB64, &card.SourceDatasetID, &card.UpdatedAt,
+		&looksRaw, &styleRaw, &card.Notes,
+		&card.SourceDatasetID, &card.UpdatedAt,
 	)
 	if err != nil {
 		return PersonalCard{}, err
@@ -370,7 +352,6 @@ func scanPersonalCard(scanner interface{ Scan(...any) error }) (PersonalCard, er
 	card.IsOC = isOC != 0
 	card.Looks = decodeStringArray(looksRaw)
 	card.StyleMediumTags = decodeStringArray(styleRaw)
-	card.OutfitClusters = decodeRawArray(outfitsRaw)
 	return card, nil
 }
 
@@ -389,8 +370,8 @@ func (s *Service) ListCards(ctx context.Context, kindFilter string) ([]PersonalC
 	if kindFilter != "" {
 		rows, err = s.personal.db.QueryContext(
 			ctx,
-			`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-			        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+			`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+			        style_medium_tags_json, notes,
 			        source_dataset_id, updated_at
 			 FROM personal_entity_cards WHERE kind = ? ORDER BY updated_at DESC, id ASC`,
 			kindFilter,
@@ -398,8 +379,8 @@ func (s *Service) ListCards(ctx context.Context, kindFilter string) ([]PersonalC
 	} else {
 		rows, err = s.personal.db.QueryContext(
 			ctx,
-			`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-			        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+			`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+			        style_medium_tags_json, notes,
 			        source_dataset_id, updated_at
 			 FROM personal_entity_cards ORDER BY updated_at DESC, id ASC`,
 		)
@@ -431,8 +412,8 @@ func (s *Service) GetCard(ctx context.Context, id string) (*PersonalCard, error)
 	defer s.personal.mu.Unlock()
 	row := s.personal.db.QueryRowContext(
 		ctx,
-		`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-		        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+		`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+		        style_medium_tags_json, notes,
 		        source_dataset_id, updated_at
 		 FROM personal_entity_cards WHERE id = ?`,
 		id,
@@ -454,7 +435,6 @@ func (s *Service) CreateCard(ctx context.Context, input PersonalCard) (PersonalC
 	}
 	card.UpdatedAt = float64(s.now().UnixNano()) / 1e9
 	looksJSON, _ := json.Marshal(card.Looks)
-	outfitsJSON, _ := json.Marshal(card.OutfitClusters)
 	styleJSON, _ := json.Marshal(card.StyleMediumTags)
 	isOC := 0
 	if card.IsOC {
@@ -466,13 +446,13 @@ func (s *Service) CreateCard(ctx context.Context, input PersonalCard) (PersonalC
 	_, err = s.personal.db.ExecContext(
 		ctx,
 		`INSERT INTO personal_entity_cards (
-			id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-			style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+			id, kind, name, canonical_tag, is_oc, looks_json,
+			style_medium_tags_json, notes,
 			source_dataset_id, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		card.ID, card.Kind, card.Name, card.CanonicalTag, isOC,
-		string(looksJSON), string(outfitsJSON), string(styleJSON),
-		card.Notes, card.CCIPCentroidB64, card.KaloscopeCentroidB64,
+		string(looksJSON), string(styleJSON),
+		card.Notes,
 		card.SourceDatasetID, card.UpdatedAt,
 	)
 	if err != nil {
@@ -492,7 +472,6 @@ func (s *Service) UpdateCard(ctx context.Context, id string, input PersonalCard)
 	}
 	card.UpdatedAt = float64(s.now().UnixNano()) / 1e9
 	looksJSON, _ := json.Marshal(card.Looks)
-	outfitsJSON, _ := json.Marshal(card.OutfitClusters)
 	styleJSON, _ := json.Marshal(card.StyleMediumTags)
 	isOC := 0
 	if card.IsOC {
@@ -505,13 +484,13 @@ func (s *Service) UpdateCard(ctx context.Context, id string, input PersonalCard)
 		ctx,
 		`UPDATE personal_entity_cards SET
 			kind = ?, name = ?, canonical_tag = ?, is_oc = ?,
-			looks_json = ?, outfit_clusters_json = ?, style_medium_tags_json = ?,
-			notes = ?, ccip_centroid_b64 = ?, kaloscope_centroid_b64 = ?,
+			looks_json = ?, style_medium_tags_json = ?,
+			notes = ?,
 			source_dataset_id = ?, updated_at = ?
 		 WHERE id = ?`,
 		card.Kind, card.Name, card.CanonicalTag, isOC,
-		string(looksJSON), string(outfitsJSON), string(styleJSON),
-		card.Notes, card.CCIPCentroidB64, card.KaloscopeCentroidB64,
+		string(looksJSON), string(styleJSON),
+		card.Notes,
 		card.SourceDatasetID, card.UpdatedAt, card.ID,
 	)
 	if err != nil {
@@ -551,8 +530,8 @@ func (p *personalStore) findCardByEntity(ctx context.Context, entityKind, canoni
 	defer p.mu.Unlock()
 	row := p.db.QueryRowContext(
 		ctx,
-		`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-		        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+		`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+		        style_medium_tags_json, notes,
 		        source_dataset_id, updated_at
 		 FROM personal_entity_cards
 		 WHERE kind = ? AND canonical_tag = ?
@@ -595,8 +574,8 @@ func (p *personalStore) searchCards(ctx context.Context, query, entityKind strin
 	if cardKind != "" {
 		rows, err = p.db.QueryContext(
 			ctx,
-			`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-			        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+			`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+			        style_medium_tags_json, notes,
 			        source_dataset_id, updated_at
 			 FROM personal_entity_cards WHERE kind = ? ORDER BY updated_at DESC LIMIT 200`,
 			cardKind,
@@ -604,8 +583,8 @@ func (p *personalStore) searchCards(ctx context.Context, query, entityKind strin
 	} else {
 		rows, err = p.db.QueryContext(
 			ctx,
-			`SELECT id, kind, name, canonical_tag, is_oc, looks_json, outfit_clusters_json,
-			        style_medium_tags_json, notes, ccip_centroid_b64, kaloscope_centroid_b64,
+			`SELECT id, kind, name, canonical_tag, is_oc, looks_json,
+			        style_medium_tags_json, notes,
 			        source_dataset_id, updated_at
 			 FROM personal_entity_cards ORDER BY updated_at DESC LIMIT 200`,
 		)

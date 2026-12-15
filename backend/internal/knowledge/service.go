@@ -43,6 +43,7 @@ type Options struct {
 	OfficialPackURL     string
 	OfficialPackSHA256  string
 	OfficialPackVersion string
+	CheckOnStartup      bool
 	// CacheTTL controls Tier 2 cache freshness (defaults to 7 days).
 	CacheTTL time.Duration
 	// Now allows deterministic time injection in tests.
@@ -81,8 +82,10 @@ type Service struct {
 	cache    *cacheStore
 	personal *personalStore
 
-	closeOnce sync.Once
-	closeErr  error
+	cancelCheck context.CancelFunc
+	checks      sync.WaitGroup
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 // New initializes the Three-Tier Knowledge Service. Missing offline knowledge
@@ -154,11 +157,20 @@ func New(ctx context.Context, deps Dependencies) (*Service, error) {
 		personal:         personal,
 	}
 	s.loadInitialPack(ctx)
+	if s.opts.CheckOnStartup {
+		checkCtx, cancel := context.WithCancel(ctx)
+		s.cancelCheck = cancel
+		s.checks.Go(func() { _ = s.checkForUpdate(checkCtx, true) })
+	}
 	return s, nil
 }
 
 func (s *Service) Close() error {
 	s.closeOnce.Do(func() {
+		if s.cancelCheck != nil {
+			s.cancelCheck()
+			s.checks.Wait()
+		}
 		s.swapPack(nil)
 		var errs []error
 		if s.cache != nil {
@@ -248,6 +260,9 @@ func (s *Service) Status(ctx context.Context) Status {
 		cacheEntries = s.cache.Count(ctx)
 	}
 	officialURL, _, officialVersion := s.officialPackConfig()
+	if officialURL == "" {
+		_ = s.cache.db.QueryRowContext(ctx, "SELECT version FROM pack_check WHERE id = 1").Scan(&officialVersion)
+	}
 	return Status{
 		Installed:              installed,
 		PackPath:               s.packPath(),
@@ -256,7 +271,7 @@ func (s *Service) Status(ctx context.Context) Status {
 		Counts:                 counts,
 		Installing:             installing,
 		InstallMessage:         installMsg,
-		OfficialPackConfigured: officialURL != "",
+		OfficialPackConfigured: true,
 		OfficialPackVersion:    officialVersion,
 		CachePath:              filepath.Join(s.runtimeDir, CacheFileName),
 		CacheEntries:           cacheEntries,

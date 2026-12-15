@@ -52,7 +52,8 @@ func (b *businessRuntime) newKnowledge(jobs *activity.Registry, downloadSettings
 		packDir = filepath.Join(settings.Dedup.ModelDir, "knowledge")
 	}
 	opts := knowledge.Options{
-		PackDir: packDir,
+		CheckOnStartup: true,
+		PackDir:        packDir,
 		PythonExecutable: func() string {
 			if b.pipeline != nil && b.pipeline.models != nil {
 				return b.modelSettings().Dedup.PythonExecutable

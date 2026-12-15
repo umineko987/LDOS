@@ -11,6 +11,14 @@ Supports three compilation modes:
   - --fetch-hf: downloads upstream CSV/JSON datasets from HuggingFace
     (respecting HF_ENDPOINT, HTTP(S)_PROXY, and HF_TOKEN without logging
     secrets) into --cache-dir and compiles them.
+
+Build a static release with a unique version, for example
+    python3 scripts/build-knowledge-pack.py --source-dir sources --pack-version 2026.12.15 --manifest --output release/knowledge.sqlite3
+Publish knowledge.sqlite3.gz first and manifest.json last on the LDOS GitHub
+release tagged knowledge. The default URL in the manifest is relative to it.
+Use --pack-url for a versioned asset elsewhere. Set LDOS_KNOWLEDGE_PACK_MANIFEST_URL
+on clients to test an alternate static host. LDOS_KNOWLEDGE_PACK_URL pins the
+artifact directly and takes priority over manifest checks.
 """
 
 from __future__ import annotations
@@ -22,12 +30,14 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -1464,19 +1474,6 @@ def _seed_characters_spec() -> list[dict[str, Any]]:
             "pixiv_tags": ["長崎そよ", "MyGO!!!!!"],
             "wiki_url": "https://danbooru.donmai.us/wiki_pages/nagasaki_soyo",
         },
-        {
-            "canonical_tag": "indie_vtuber_sample",
-            "base_character": "indie_vtuber_sample",
-            "copyright": "indie_virtual_youtuber",
-            "looks": ["silver_hair", "fox_ears", "yellow_eyes"],
-            "outfit": ["hoodie", "shorts", "headphones"],
-            "core_tags": ["silver_hair", "fox_ears", "yellow_eyes"],
-            "other_names": ["稀疏角色示例", "スパースキャラ例"],
-            "danbooru_count": 18,
-            "solo_count": 14,
-            "pixiv_tags": ["スパースキャラ例"],
-            "wiki_url": "",
-        },
     ]
 
 
@@ -1601,36 +1598,6 @@ def _seed_artists_spec() -> list[dict[str, Any]]:
             "pixiv_tags": ["redjuice"],
             "urls": ["https://www.pixiv.net/users/3446"],
             "wiki_url": "https://danbooru.donmai.us/wiki_pages/redjuice",
-        },
-        {
-            "canonical_tag": "moderate_painter_example",
-            "other_names": ["中等画师示例", "ミドル絵師"],
-            "danbooru_count": 120,
-            "e621_count": 15,
-            "is_banned": False,
-            "pixiv_tags": ["ミドル絵師"],
-            "urls": ["https://www.pixiv.net/users/9990001"],
-            "wiki_url": "",
-        },
-        {
-            "canonical_tag": "sparse_indie_artist",
-            "other_names": ["小众独立画师", "インディ絵師"],
-            "danbooru_count": 18,
-            "e621_count": 4,
-            "is_banned": False,
-            "pixiv_tags": ["インディ絵師"],
-            "urls": [],
-            "wiki_url": "",
-        },
-        {
-            "canonical_tag": "banned_artist_example",
-            "other_names": ["禁传画师示例", "削除依頼絵師"],
-            "danbooru_count": 5,
-            "e621_count": 0,
-            "is_banned": True,
-            "pixiv_tags": [],
-            "urls": [],
-            "wiki_url": "",
         },
     ]
 
@@ -2224,8 +2191,7 @@ class PackBuilder:
         built_at: str,
     ) -> dict[str, Any]:
         raw_path = Path(os.path.abspath(os.fspath(output_path)))
-        if raw_path.is_symlink():
-            raise ValueError(f"refusing to write through symlink: {raw_path}")
+        _refuse_symlink_path(raw_path)
         raw_path.parent.mkdir(parents=True, exist_ok=True)
         output_path = raw_path
 
@@ -2448,39 +2414,70 @@ def _refuse_symlink_path(path: Path) -> None:
             raise ValueError(f"refusing symlink parent path: {parent}")
 
 
+@contextmanager
+def _publish_file(target: Path):
+    """Stage a private file and replace it relative to the same open directory."""
+    _refuse_symlink_path(target)
+    parent = target.absolute().parent
+    directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parent.parts[1:]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        tmp = f".knowledge-{secrets.token_hex(12)}.part"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                yield out
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, target.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            os.unlink(tmp, dir_fd=directory)
+            raise
+    finally:
+        os.close(directory)
+
+
 def write_gzip_pack(sqlite_path: Path, gzip_path: Path | None = None) -> tuple[Path, int, str]:
     target = gzip_path if gzip_path is not None else sqlite_path.with_name(sqlite_path.name + ".gz")
+    _refuse_symlink_path(sqlite_path)
     _refuse_symlink_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".knowledge-pack-gz-", suffix=".part", dir=str(target.parent))
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        with sqlite_path.open("rb") as src, tmp_path.open("wb") as raw_out:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=9, mtime=0) as gz_out:
-                for chunk in iter(lambda: src.read(1 << 20), b""):
-                    gz_out.write(chunk)
-        os.replace(tmp_path, target)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with sqlite_path.open("rb") as src, _publish_file(target) as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=9, mtime=0) as gz_out:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                gz_out.write(chunk)
     return target, target.stat().st_size, _file_sha256(target)
 
 
 def write_sha256_sidecar(artifact_path: Path, digest: str) -> Path:
     sidecar = artifact_path.with_name(artifact_path.name + ".sha256")
-    _refuse_symlink_path(sidecar)
-    sidecar.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".knowledge-pack-sha-", suffix=".part", dir=str(sidecar.parent))
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        tmp_path.write_text(f"{digest}  {artifact_path.name}\n", encoding="utf-8")
-        os.replace(tmp_path, sidecar)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with _publish_file(sidecar) as out:
+        out.write(f"{digest}  {artifact_path.name}\n".encode())
     return sidecar
+
+
+def write_release_manifest(summary: dict[str, Any], url: str, minimum: str) -> Path:
+    artifact = Path(summary["gzip_output"])
+    target = artifact.with_name("manifest.json")
+    counts = summary["counts"]
+    manifest = {
+        "version": summary["pack_version"],
+        "schema_version": summary["schema_version"],
+        "published_at": summary["built_at"],
+        "url": url or artifact.name,
+        "sha256": summary["gzip_sha256"],
+        "compressed_bytes": summary["gzip_size_bytes"],
+        "uncompressed_bytes": summary["size_bytes"],
+        "entity_count": counts["characters"] + counts["artists"],
+        "tag_count": counts["tags"],
+        "min_ldos_version": minimum,
+    }
+    with _publish_file(target) as out:
+        out.write((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -2721,6 +2718,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also emit a deterministic gzip-compressed <output>.gz pack for distribution",
     )
+    parser.add_argument("--manifest", action="store_true", help="Emit manifest.json beside the gzip pack (implies --gzip)")
+    parser.add_argument("--pack-url", default="", help="Published asset URL for --manifest (default: adjacent .gz filename)")
+    parser.add_argument("--min-ldos-version", default="0.1.5", help="Minimum compatible desktop release")
     parser.add_argument(
         "--sha256",
         action="store_true",
@@ -2741,6 +2741,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.seed_minimal and not args.source_dir and not args.fetch_hf:
         parser.error("specify at least one of --seed-minimal, --source-dir, or --fetch-hf")
 
+    if args.manifest:
+        if args.output.name == "manifest.json":
+            parser.error("manifest.json is reserved for the release manifest")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.min_ldos_version):
+            parser.error("--min-ldos-version must be major.minor.patch")
+        if args.pack_url:
+            u = urllib.parse.urlsplit(args.pack_url)
+            if u.scheme not in ("http", "https") or not u.hostname or u.username is not None:
+                parser.error("--pack-url must be an HTTP(S) URL without credentials")
     hf_endpoint = args.hf_endpoint.strip() or None
     proxy_url = args.proxy.strip() or None
     hf_token: str | None = None
@@ -2761,6 +2770,14 @@ def main(argv: list[str] | None = None) -> int:
                 hf_token = cfg["hf_token"].strip()
 
     built_at = args.built_at.strip() or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.manifest:
+        try:
+            published = datetime.fromisoformat(built_at.replace("Z", "+00:00"))
+            if published.tzinfo is None:
+                raise ValueError
+        except ValueError:
+            parser.error("--built-at must include an ISO-8601 UTC offset for --manifest")
+        built_at = published.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     pack_version = args.pack_version.strip()
     if not pack_version:
         pack_version = "seed-1.0.0" if (args.seed_minimal and not args.source_dir and not args.fetch_hf) else datetime.now(timezone.utc).strftime("%Y.%m.%d")
@@ -2799,7 +2816,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sha256:
         sha_file = write_sha256_sidecar(args.output, summary["file_sha256"])
         summary["sha256_file"] = str(sha_file)
-    if args.gzip:
+    if args.gzip or args.manifest:
         gz_path, gz_size, gz_sha = write_gzip_pack(args.output)
         summary["gzip_output"] = str(gz_path)
         summary["gzip_size_bytes"] = gz_size
@@ -2807,6 +2824,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.sha256:
             gz_sha_file = write_sha256_sidecar(gz_path, gz_sha)
             summary["gzip_sha256_file"] = str(gz_sha_file)
+        if args.manifest:
+            summary["manifest_output"] = str(write_release_manifest(summary, args.pack_url, args.min_ldos_version))
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
     else:

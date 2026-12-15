@@ -131,8 +131,11 @@ func openAndValidatePack(ctx context.Context, path string) (*packHandle, error) 
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(4)
+	// Keep the validated connection bound to its inode across rename. A new
+	// connection could resolve the staging path after it has disappeared or
+	// read the next version through a retired handle's original path.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	var ok bool
 	defer func() {
@@ -228,6 +231,13 @@ func openAndValidatePack(ctx context.Context, path string) (*packHandle, error) 
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM entity_fts").Scan(&ftsCount); err != nil {
 		return nil, fmt.Errorf("knowledge pack entity_fts table unreadable: %w", err)
 	}
+	if ftsCount != counts.Characters+counts.Artists {
+		return nil, errors.New("knowledge pack entity_fts row count mismatch")
+	}
+	var hit int
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM entity_fts WHERE entity_fts MATCH 'ldos')").Scan(&hit); err != nil {
+		return nil, fmt.Errorf("knowledge pack FTS5 index unreadable: %w", err)
+	}
 
 	ok = true
 	return &packHandle{
@@ -294,13 +304,13 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 		if sourcesSet != 0 {
 			return Status{}, validationError("mode=official 不能同时指定 url、hf_repo 或 local_path")
 		}
-		officialURL, officialSHA, _ := s.officialPackConfig()
-		if officialURL == "" {
-			return Status{}, validationError("未配置官方预编译知识包下载地址（LDOS_KNOWLEDGE_PACK_URL）")
-		}
-		req.URL = officialURL
-		if req.ExpectedSHA256 == "" && officialSHA != "" {
-			req.ExpectedSHA256 = officialSHA
+		var pin string
+		req.URL, pin, _ = s.officialPackConfig()
+		if pin != "" && req.URL != "" {
+			if req.ExpectedSHA256 != "" && req.ExpectedSHA256 != pin {
+				return Status{}, validationError("指定的 SHA-256 与官方配置不一致")
+			}
+			req.ExpectedSHA256 = pin
 		}
 	case "remote":
 		if req.LocalPath != "" || (req.URL == "") == (req.HFRepo == "") {
@@ -360,9 +370,12 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 		return Status{}, failure(status, code, safe)
 	}
 
-	if err := ensurePrivateDir(s.packDir); err != nil {
+	dir, err := openPrivateDirectory(s.packDir, true)
+	if err != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_path_error", "无法创建知识包目录: "+err.Error())
 	}
+	defer dir.Close()
+	dirFD := int(dir.Fd())
 	targetPath := s.packPath()
 	if err := rejectSymlinks(targetPath); err != nil {
 		return failInstall(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
@@ -370,8 +383,9 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 
 	stagingName := "." + PackFileName + "." + rand.Text() + ".part"
 	stagingPath := filepath.Join(s.packDir, stagingName)
-	defer os.Remove(stagingPath)
+	defer unix.Unlinkat(dirFD, stagingName, 0)
 
+	var manifest *packManifest
 	var secrets []string
 	var computedSHA string
 	var stageErr error
@@ -415,16 +429,32 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 			secrets = append(secrets, *env.Proxy)
 		}
 
-		downloadURL, sendHFToken, err := resolvePackDownloadURL(req, env)
-		if err != nil {
-			return failInstall(http.StatusUnprocessableEntity, "invalid_pack_url", err.Error(), secrets...)
-		}
 		client, err := s.packHTTPClient(env)
 		if err != nil {
 			return failInstall(http.StatusUnprocessableEntity, "invalid_download_proxy", err.Error(), secrets...)
 		}
+		defer client.CloseIdleConnections()
+		if req.Mode == "official" && req.URL == "" {
+			s.setInstallProgress(jobID, "正在检查官方词库版本", 0, 0)
+			manifest, err = fetchManifest(ctx, client)
+			if err != nil {
+				return failInstall(http.StatusBadGateway, "knowledge_manifest_failed", err.Error(), secrets...)
+			}
+			if req.ExpectedSHA256 != "" && req.ExpectedSHA256 != manifest.SHA256 {
+				return failInstall(http.StatusBadGateway, "knowledge_pack_checksum_mismatch", "指定的 SHA-256 与官方清单不一致")
+			}
+			req.URL, req.ExpectedSHA256 = manifest.URL, manifest.SHA256
+			_, err = s.cache.db.ExecContext(ctx, `INSERT OR REPLACE INTO pack_check (id, attempted_at, version) VALUES (1, ?, ?)`, s.now().Unix(), manifest.Version)
+			if err != nil {
+				return failInstall(http.StatusInternalServerError, "knowledge_check_store_failed", err.Error(), secrets...)
+			}
+		}
+		downloadURL, sendHFToken, err := resolvePackDownloadURL(req, env)
+		if err != nil {
+			return failInstall(http.StatusUnprocessableEntity, "invalid_pack_url", err.Error(), secrets...)
+		}
 		token := ""
-		if sendHFToken && env.Token != nil {
+		if manifest == nil && sendHFToken && env.Token != nil {
 			token = *env.Token
 		}
 		s.setInstallProgress(jobID, "正在下载知识包", 0, 0)
@@ -445,42 +475,50 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 	if gzProbeErr != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_probe_failed", "读取暂存知识包失败: "+gzProbeErr.Error())
 	}
+	if manifest != nil {
+		info, err := os.Lstat(stagingPath)
+		if err != nil || !isGzip || info.Size() != manifest.CompressedBytes {
+			return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_size_mismatch", "词库压缩包与官方清单不一致")
+		}
+	}
 	if isGzip {
 		s.setInstallProgress(jobID, "正在解压 Gzip 知识包", 0, 0)
 		decompressedPath := filepath.Join(s.packDir, "."+PackFileName+"."+rand.Text()+".sqlite.part")
-		defer os.Remove(decompressedPath)
+		defer unix.Unlinkat(dirFD, filepath.Base(decompressedPath), 0)
 		if err := decompressGzipPack(ctx, stagingPath, decompressedPath); err != nil {
 			return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_invalid_gzip", "解压 Gzip 知识包失败: "+err.Error())
 		}
-		_ = os.Remove(stagingPath)
 		sqliteStagingPath = decompressedPath
 	}
 
 	s.setInstallProgress(jobID, "正在校验知识包 SQLite 与 FTS5 结构", 0, 0)
-	if err := os.Chmod(sqliteStagingPath, 0600); err != nil {
-		return failInstall(http.StatusInternalServerError, "knowledge_pack_chmod_failed", err.Error())
-	}
 	probeHandle, err := openAndValidatePack(ctx, sqliteStagingPath)
 	if err != nil {
 		return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_invalid_schema", "知识包结构校验失败: "+err.Error())
 	}
-	// Close the staging handle before renaming so Linux/SQLite points cleanly to targetPath.
-	probeHandle.retire()
-
+	defer func() {
+		if probeHandle != nil {
+			probeHandle.retire()
+		}
+	}()
+	if manifest != nil && (manifest.Version != probeHandle.meta.PackVersion || manifest.UncompressedBytes != probeHandle.size ||
+		manifest.TagCount != probeHandle.counts.Tags || manifest.EntityCount != probeHandle.counts.Characters+probeHandle.counts.Artists) {
+		return failInstall(http.StatusUnprocessableEntity, "knowledge_pack_manifest_mismatch", "词库版本、大小或条目数量与官方清单不一致")
+	}
+	if err := ctx.Err(); err != nil {
+		return failInstall(http.StatusRequestTimeout, "knowledge_pack_cancelled", err.Error())
+	}
 	if err := rejectSymlinks(targetPath); err != nil {
 		return failInstall(http.StatusBadRequest, "knowledge_pack_unsafe_path", err.Error())
 	}
-	if err := os.Rename(sqliteStagingPath, targetPath); err != nil {
+	if err := unix.Renameat(dirFD, filepath.Base(sqliteStagingPath), dirFD, PackFileName); err != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_publish_failed", "发布知识包失败: "+err.Error())
 	}
-	_ = secureSQLiteFiles(targetPath)
-
-	liveHandle, err := openAndValidatePack(ctx, targetPath)
-	if err != nil {
-		return failInstall(http.StatusInternalServerError, "knowledge_pack_reload_failed", "热重载知识包失败: "+err.Error())
-	}
-	s.swapPack(liveHandle)
-	return s.Status(ctx), nil
+	s.swapPack(probeHandle)
+	probeHandle = nil
+	status := s.Status(ctx)
+	status.Installing, status.InstallMessage = false, ""
+	return status, nil
 }
 
 // Remove retires the active read-only pool and removes knowledge.sqlite3 from disk.
@@ -583,7 +621,7 @@ func stageLocalPackFile(ctx context.Context, srcPath, dstPath string) (string, e
 	}
 	defer src.Close()
 
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	dst, err := createStagingFile(dstPath)
 	if err != nil {
 		return "", err
 	}
@@ -617,6 +655,7 @@ func downloadPackToStaging(
 		return "", err
 	}
 	req.Header.Set("User-Agent", "ldos-knowledge-pack/1.0")
+	req.Header.Set("Accept-Encoding", "identity")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -629,7 +668,7 @@ func downloadPackToStaging(
 		return "", fmt.Errorf("knowledge pack download HTTP %d", resp.StatusCode)
 	}
 
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	dst, err := createStagingFile(dstPath)
 	if err != nil {
 		return "", err
 	}
@@ -717,7 +756,7 @@ func decompressGzipPack(ctx context.Context, srcPath, dstPath string) error {
 	}
 	defer gz.Close()
 
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0600)
+	dst, err := createStagingFile(dstPath)
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,11 @@ const (
 )
 
 const cacheSchemaSQL = `
+CREATE TABLE IF NOT EXISTS pack_check (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	attempted_at INTEGER NOT NULL,
+	version TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS cache_meta (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	schema_version INTEGER NOT NULL

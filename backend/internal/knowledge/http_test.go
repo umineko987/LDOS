@@ -2,7 +2,6 @@ package knowledge
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -229,13 +228,12 @@ func TestHTTPAPIAllRoutes(t *testing.T) {
 		t.Fatalf("unexpected concept card list: %+v err=%v", conceptList, err)
 	}
 	rec = doJSON(t, mux, http.MethodPost, "/api/v1/knowledge/personal/cards", map[string]any{
-		"kind":                   "style",
-		"name":                   "我的赛璐璐画风",
-		"canonical_tag":          "my_cel_style",
-		"is_oc":                  false,
-		"style_medium_tags":      []string{"cel_shading", "thin_lineart"},
-		"kaloscope_centroid_b64": base64.StdEncoding.EncodeToString([]byte("vector-bytes")),
-		"notes":                  "Test personal style card",
+		"kind":              "style",
+		"name":              "我的赛璐璐画风",
+		"canonical_tag":     "my_cel_style",
+		"is_oc":             false,
+		"style_medium_tags": []string{"cel_shading", "thin_lineart"},
+		"notes":             "Test personal style card",
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create card HTTP %d: %s", rec.Code, rec.Body.String())

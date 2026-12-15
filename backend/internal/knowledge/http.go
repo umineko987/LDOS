@@ -18,6 +18,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 		respondJSON(w, http.StatusOK, s.Status(r.Context()), nil)
 	})
 
+	mux.HandleFunc("POST /api/v1/knowledge/pack/check", func(w http.ResponseWriter, r *http.Request) {
+		status, err := s.CheckForUpdate(r.Context())
+		respondJSON(w, http.StatusOK, status, err)
+	})
 	mux.HandleFunc("POST /api/v1/knowledge/pack/install", func(w http.ResponseWriter, r *http.Request) {
 		var req InstallPackRequest
 		if err := decodeStrictJSON(w, r, &req); err != nil {

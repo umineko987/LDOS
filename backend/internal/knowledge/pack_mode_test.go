@@ -154,17 +154,17 @@ func TestRetiredBuildModesOfficialModeAndGzipPacks(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Unconfigured official pack reports official_pack_configured=false and rejects mode=official with 422.
+	// 1. The default manifest is configured even without overrides.
 	t.Setenv("LDOS_KNOWLEDGE_PACK_URL", "")
 	t.Setenv("LDOS_KNOWLEDGE_PACK_SHA256", "")
 	t.Setenv("LDOS_KNOWLEDGE_PACK_VERSION", "")
 
 	svc, _, _, _ := newTestService(t, Options{})
 	st := svc.Status(ctx)
-	if st.OfficialPackConfigured || st.OfficialPackVersion != "" {
-		t.Fatalf("expected unconfigured official pack status, got %+v", st)
+	if !st.OfficialPackConfigured || st.OfficialPackVersion != "" {
+		t.Fatalf("expected default manifest status, got %+v", st)
 	}
-	for _, mode := range []string{"build", "fetch_hf", "official"} {
+	for _, mode := range []string{"build", "fetch_hf"} {
 		_, err := svc.InstallOrUpdate(ctx, InstallPackRequest{Mode: mode})
 		var apiErr *Error
 		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
