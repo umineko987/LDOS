@@ -10,7 +10,7 @@
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">
-    <!-- 不写内联 style/script：Tauri 会给内联块加 nonce，CSP 里的 'unsafe-inline' 随之失效。 -->
+    <!-- 保持启动脚本与样式外置，遵守桌面 CSP。 -->
     <div id="ldos-root">%sveltekit.body%</div>
   </body>
 </html>

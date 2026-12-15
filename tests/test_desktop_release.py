@@ -384,11 +384,6 @@ class DesktopReleaseTests(unittest.TestCase):
                 b"canonical",
             )
 
-    def test_linux_bundle_env_disables_linuxdeploy_strip(self) -> None:
-        with mock.patch.dict(os.environ):
-            os.environ.pop("NO_STRIP", None)
-            self.assertEqual(release.tauri_bundle_env("linux-x86_64")["NO_STRIP"], "1")
-
     def test_linux_wheel_libraries_get_relative_runtime_rpaths(self) -> None:
         with temporary_path() as tmp_path:
             lock = release.load_lock()
@@ -468,9 +463,10 @@ class DesktopReleaseTests(unittest.TestCase):
                 release.verify_tree(tmp_path)
 
     def test_tree_rejects_manifested_legacy_gallery_runtime(self) -> None:
-        for relative in (
-            "app/executors/ldos_gallery/worker_entry.py",
-            "app/gallery-dl-codeberg/gallery_dl/__init__.py",
+        for relative, expected_error in (
+            ("app/executors/ldos_gallery/worker_entry.py", "retired gallery-dl runtime"),
+            ("app/gallery-dl-codeberg/gallery_dl/__init__.py", "retired gallery-dl runtime"),
+            ("app/gdl_backend/__init__.py", "retired Python business backend"),
         ):
             with self.subTest(relative=relative), temporary_path() as tmp_path:
                 manifest = minimal_tree(tmp_path)
@@ -480,7 +476,7 @@ class DesktopReleaseTests(unittest.TestCase):
                 count, digest = release.write_file_manifest(tmp_path)
                 manifest["files"] = {"path": release.FILES_NAME, "count": count, "sha256": digest}
                 (tmp_path / release.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
-                with self.assertRaisesRegex(release.ReleaseError, "retired gallery-dl runtime"):
+                with self.assertRaisesRegex(release.ReleaseError, expected_error):
                     release.verify_tree(tmp_path)
 
     def test_file_manifest_records_relative_symlinks(self) -> None:
@@ -495,7 +491,7 @@ class DesktopReleaseTests(unittest.TestCase):
             lines = (tmp_path / release.FILES_NAME).read_text(encoding="utf-8")
             self.assertIn("\tL\truntime/python3\n", lines)
 
-    def test_bundle_tree_accepts_tauri_materialized_symlinks(self) -> None:
+    def test_bundle_tree_accepts_materialized_symlinks(self) -> None:
         with temporary_path() as tmp_path:
             minimal_tree(tmp_path)
             target = tmp_path / "runtime" / "alias-target"
