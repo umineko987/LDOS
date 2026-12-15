@@ -30,6 +30,7 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
 
   await page.getByTestId("export-pick").click();
   await expect(page.getByTestId("export-target")).toHaveValue("/home/me/train");
+  await page.getByTestId("export-file-options").click();
   await page.getByTestId("export-repeats").fill("12");
   await page.getByTestId("export-rename").getByRole("button", { name: "按序号" }).click();
   await expect(page.getByText("将建在 12_alice")).toBeVisible();
@@ -50,6 +51,8 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
     trigger_word: "alice",
     rename: "sequential",
     include_captions: true,
+    caption_mode: "separate_files",
+    include_metadata_jsonl: false,
   });
 
   // 改了选项计划就过期，但仍然可以直接开始。
@@ -73,6 +76,113 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
   await expect.poll(() => hostCalls(page)).toContainEqual({ command: "Host.RevealInFileManager", args: ["/home/me/train/12_alice"] });
 });
 
+test("导出页保存训练目标会更新推荐格式，保留手工选择和已有黑名单", async ({ page }) => {
+  const { id } = await setup(page, undefined, { tag_blacklist: ["text"] });
+  await page.goto(`/#/datasets/${id}/export`);
+  const mode = page.getByTestId("export-caption-mode");
+  const changeTarget = async (name: string) => {
+    await page.getByTestId("dataset-brief").click();
+    await page.getByTestId("brief-annotation-target").getByRole("button", { name, exact: true }).click();
+    await page.getByTestId("brief-save").click();
+    await expect(page.getByTestId("training-brief-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("dataset-brief")).toContainText(name);
+  };
+  await expect(mode).toHaveValue("separate_files");
+  await changeTarget("自然语言");
+  await expect(mode).toHaveValue("nl_txt");
+  await mode.selectOption("hybrid_txt");
+  await changeTarget("Booru 标签");
+  await expect(mode).toHaveValue("hybrid_txt");
+  await expect(page.getByTestId("export-blacklist")).toHaveValue("text");
+});
+
+test("独立文件预览展示实际描述路径、换行与字节数，读取失败和缺失均不可开始", async ({ page }) => {
+  const { id, exports } = await setup(page);
+  const sample = "A girl, smiling.\nAt sunset.";
+  await page.route((url) => url.pathname.endsWith(`/${id}/exports`), async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const plan = exports.plan(route.request().postDataJSON());
+    plan.items[0]!.prose_output_relative_path = "alice.caption";
+    plan.items[0]!.prose_preview = sample;
+    plan.prose_count = 1;
+    plan.prose_bytes = sample.length;
+    plan.metadata_bytes = 768;
+    await route.fulfill({ json: { dry_run: true, job: null, plan: {
+      ...plan, blockers: [{ code: "prose_unreadable", count: 1, ids: ["b"] }, { code: "missing_prose", count: 2, ids: ["c", "d"] }],
+    } } });
+  });
+  await page.goto(`/#/datasets/${id}/export`);
+  await page.getByTestId("export-target").fill("/output");
+  await page.getByTestId("export-caption-options").click();
+  await page.getByTestId("export-metadata").click();
+  await page.getByTestId("export-preview").click();
+  await expect(page.getByTestId("export-plan-tree")).toContainText("alice.caption");
+  await expect(page.getByTestId("export-plan-prose-stats")).toContainText("1 个 .caption");
+  await expect(page.getByTestId("export-plan")).toContainText("metadata.jsonl · 768");
+  expect(await page.getByTestId("export-plan-prose").textContent()).toBe(sample);
+  await expect(page.getByTestId("export-plan-blocker")).toHaveText([/1 张图片的描述无法读取/, /2 张图片缺少描述/]);
+  await expect(page.getByTestId("export-start")).toBeDisabled();
+});
+test("双轨默认分文件，混合细项按需显示，改格式后旧预览过期，仅图片不带清单", async ({ page }) => {
+  const { id, exports } = await setup(page);
+  await page.goto(`/#/datasets/${id}/export`);
+  const mode = page.getByTestId("export-caption-mode");
+  await expect(mode).toHaveValue("separate_files");
+  await expect(page.getByTestId("export-blacklist")).toBeHidden();
+  await expect(page.getByTestId("export-metadata")).toBeHidden();
+  await page.getByTestId("export-target").fill("/output");
+  await mode.selectOption("hybrid_txt");
+  await page.getByTestId("export-caption-options").click();
+  await page.getByTestId("export-hybrid-separator").selectOption("period");
+  await page.getByTestId("export-hybrid-order").selectOption("nl_first");
+  await page.getByTestId("export-hybrid-tags").selectOption("anchors_only");
+  await page.getByTestId("export-prose-trigger").selectOption("suffix");
+  await page.getByTestId("export-metadata").click();
+  await page.getByTestId("export-preview").click();
+  await expect(page.getByTestId("export-plan-tree")).toContainText("metadata.jsonl");
+  expect(exports.requests.at(-1)).toMatchObject({
+    dry_run: true, caption_mode: "hybrid_txt", hybrid_separator: "period", hybrid_order: "nl_first",
+    hybrid_tags: "anchors_only", include_metadata_jsonl: true, nl_trigger_placement: "suffix",
+  });
+  await mode.selectOption("tags_txt");
+  await expect(page.getByTestId("export-hybrid-order")).toHaveCount(0);
+  await expect(page.getByTestId("export-plan")).toHaveAttribute("data-stale", "true");
+  await mode.selectOption("images");
+  await expect(page.getByTestId("export-caption-options")).toHaveCount(0);
+  await page.getByTestId("export-start").click();
+  await expect.poll(() => exports.requests.at(-1)).toMatchObject({ dry_run: false, include_captions: false, include_metadata_jsonl: false });
+});
+
+test("自然语言目标使用独立长度预算，缺失策略默认阻止导出，可改用标签", async ({ page }) => {
+  const { id, exports } = await setup(page, undefined, { brief: { annotationTarget: "prose" } });
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/captions", (request) => {
+    const isProse = new URL(request.url()).searchParams.get("track") === "prose";
+    return { body: {
+      dataset_id: id, trigger_word: "alice", etag: isProse ? "prose-1" : "tags-1",
+      items: ["a", "b"].map((asset_id, index) => ({
+        asset_id, name: asset_id + ".png", state: "normal" as const, version: "1", overlay: false,
+        tags: [], text: isProse && !index ? "word ".repeat(257) : "",
+      })),
+    } };
+  });
+  await page.goto(`/#/datasets/${id}/export`);
+  await expect(page.getByTestId("export-caption-mode")).toHaveValue("nl_txt");
+  await expect(page.getByTestId("preflight-prose")).toContainText("256");
+  await expect(page.getByTestId("preflight-prose-tokens")).toContainText("257");
+  await expect(page.getByTestId("preflight-prose-empty")).toContainText("1 张");
+  await page.getByTestId("export-target").fill("/output");
+  await page.getByTestId("export-caption-options").click();
+  const missing = page.getByTestId("export-missing-prose");
+  await expect(missing).toHaveValue("block");
+  await expect(page.getByTestId("export-blacklist")).toHaveCount(0);
+  await missing.selectOption("fallback_tags");
+  await expect(page.getByTestId("export-blacklist")).toBeVisible();
+  await page.getByTestId("export-prose-trigger").selectOption("prefix");
+  await page.getByTestId("export-preview").click();
+  await expect.poll(() => exports.requests.at(-1)).toMatchObject({
+    dry_run: true, caption_mode: "nl_txt", missing_prose: "fallback_tags", nl_trigger_placement: "prefix",
+  });
+});
 test("从采集直接去导出，不跑中间阶段也不预览", async ({ page }) => {
   const { id, exports } = await setup(page);
   await page.goto(`/#/datasets/${id}/collect`);
@@ -88,6 +198,7 @@ test("黑名单默认取标签工作室存的，手动改过以后照用户的",
   const { id, exports } = await setup(page, undefined, { tag_blacklist: ["watermark", "text"] });
   await page.goto(`/#/datasets/${id}/export`);
 
+  await page.getByTestId("export-caption-options").click();
   const blacklist = page.getByTestId("export-blacklist");
   await expect(blacklist).toHaveValue("watermark, text");
   await page.getByTestId("export-target").fill("/home/me/train");
@@ -162,6 +273,7 @@ test("D02 同路由切换只用 B 的历史默认值，忽略 A 的迟到预览"
   await page.goto(`/#/datasets/${a}/export`);
   await expect(page.getByTestId("export-trigger")).toHaveValue("alice");
   await page.getByTestId("export-target").fill("/output/a-draft");
+  await page.getByTestId("export-file-options").click();
   await page.getByTestId("export-trigger").fill("a_draft");
   await page.getByTestId("export-preview").click();
   await expect.poll(() => first.requests.length).toBe(1);
@@ -271,6 +383,34 @@ test("D05 成员与标注变化后旧预览过期，仍可直接按当前成员�
   expect(fake.records[0]?.total_items).toBe(2);
 });
 
+test("单画师补采保留绑定的主角色词与站点，排除作者仍不超过两个标签", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({
+    name: "角色 A", kind: "character", trigger_word: "sks", members: 4,
+    config: { brief: { targetEntities: [{ kind: "character", canonicalTag: "alice hero", displayName: "Alice" }] } },
+  });
+  await datasets.install(page);
+  await new FakeExports(datasets, id).install(page);
+  const captions = new FakeCaptions(datasets);
+  const items = datasets.datasets.get(id)!.members.map(({ asset_id }) => {
+    captions.set(asset_id, "sks, 1girl, solo");
+    return {
+      asset_id, author: "artist a", artists: [], characters: [], copyrights: [], meta_tags: [], tags: [],
+      published_confidence: "unknown", published_source: "", quality: "", rating: "", site: "danbooru", source_id: asset_id,
+    };
+  });
+  await captions.install(page);
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/provenance", {
+    dataset_id: id, items, by_asset: Object.fromEntries(items.map((item) => [item.asset_id, item])),
+    summary: {
+      authors: { "artist a": 4 }, calibrated_count: 0, coverage_ratio: 1, date_coverage_ratio: 0, dated_members: 0,
+      quality_counts: {}, rating_counts: {}, sites: { danbooru: 4 }, top_authors: [], total_members: 4, with_provenance: 4,
+    },
+  });
+  await page.goto(`/#/datasets/${id}/export`);
+  const link = page.locator('[data-risk-code="character_single_artist_dominance"]').getByRole("link");
+  await expect(link).toHaveAttribute("href", /collect\/online\?q=alice_hero\+-artist_a&kind=character&site=danbooru$/);
+});
 test("导出前体检雷达：分辨率/CLIP 75-Token/脏标签一键加黑名单/推荐 repeats", async ({ page }) => {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "雷达测试", kind: "character", trigger_word: "alice", members: 6 });
@@ -294,8 +434,11 @@ test("导出前体检雷达：分辨率/CLIP 75-Token/脏标签一键加黑名�
   await expect(preflight.getByTestId("preflight-lowres")).toBeVisible();
   await expect(preflight.getByTestId("preflight-captions-tokens")).toBeVisible();
   await expect(preflight.getByTestId("preflight-dirty-tags")).toContainText("watermark");
+  await expect(preflight.getByTestId("preflight-backfill-link").first())
+    .toHaveAttribute("href", /collect\/online\?q=alice\+full_body&kind=character&site=danbooru$/);
 
   // 取消「触发词放在标注最前」后，第 2 张缺少触发词会被检测出来。
+  await page.getByTestId("export-caption-options").click();
   await page.getByTestId("export-pin-trigger").click();
   await expect(preflight.getByTestId("preflight-captions-missing-trigger")).toBeVisible();
 

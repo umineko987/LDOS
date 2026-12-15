@@ -120,9 +120,10 @@ test("建数据集、导入、清洗、去重、打标、导出，导出目录�
   await expect(write.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "4");
   await write.getByTestId("tag-write-apply").click();
   await expect(write).toBeHidden();
-  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已写入 4 张 caption" })).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已写入 4 张标注" })).toBeVisible();
 
-  // 导出：打标页直接进入导出；kohya 布局、默认 10 次，选目录 → 预览 → 开始，等到完成。
+  // 按阶段导航经过图谱，无需先生成地图即可继续导出。
+  await page.getByRole("link", { name: "进入图谱" }).click();
   await page.getByRole("link", { name: "进入导出" }).click();
   await expect(page.getByTestId("export-trigger")).toHaveValue("golden_hero");
   await pickNext(page, exportTarget);

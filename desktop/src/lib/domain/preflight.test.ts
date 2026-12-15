@@ -28,7 +28,7 @@ describe("aspectBucketFor & isLowResolution", () => {
     expect(aspectBucketFor(-10, 10)).toBe("unknown");
   });
 
-  it("按短边 < 768 或总像素 < 512*512 识别低分图", () => {
+  it("按短边 < 768 识别低分图", () => {
     expect(isLowResolution(832, 1216)).toBe(false);
     expect(isLowResolution(768, 768)).toBe(false);
     expect(isLowResolution(640, 960)).toBe(true);
@@ -173,7 +173,7 @@ describe("recommendRepeats & buildPreflightReport", () => {
   });
 });
 
-describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与底模先验指导)", () => {
+describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与样本建议)", () => {
   it("Character 预检：记录预期吸收标签并拦截黑名单误删白底、未标白底泄露、单画师垄断与残留 chibi", () => {
     const captions = [
       { asset_id: "1", name: "1.png", state: "normal", tags: ["sks", "blue_hair", "1girl", "solo", "school_uniform", "chibi"] },
@@ -191,7 +191,6 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
       // 预期吸收 blue_hair，但误把 simple_background 放进黑名单，且试图用黑名单掩盖 chibi
       blacklist: ["blue_hair", "simple_background", "chibi"],
       brief: createTrainingBrief({
-        basePrior: "illustrious_noob",
         targetEntities: [{ kind: "character", canonicalTag: "hatsune_miku", displayName: "Miku", priorTier: "strong" }],
       }),
       characterPrior: {
@@ -288,6 +287,13 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
     expect(modReport.status).toBe("attention");
   });
 
+  it("少量已知画师的来源信息不会触发整库画师垄断预警", () => {
+    const report = buildAbsorptionLedger({
+      kind: "character", totalSurviving: 20,
+      provenance: ["1", "2", "3"].map((asset_id) => ({ asset_id, author: "one_artist" })),
+    });
+    expect(report.accidentalRisks.map((risk) => risk.code)).not.toContain("character_single_artist_dominance");
+  });
   it("支持通过 caption 中的 artist/character 标签检测单画师与角色集中（无 provenance 时）", () => {
     const charLedger = buildAbsorptionLedger({
       kind: "character",
@@ -316,29 +322,27 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
     expect(styleLedger.accidentalRisks.map((r) => r.code)).toContain("style_same_face_concentration");
   });
 
-  it("basePriorGuidance 按底模先验、OC 开关与有效簇多样性熵校准预算与过拟合风险", () => {
-    const strongNoob = computeBasePriorGuidance({
+  it("basePriorGuidance 按对象收录量、OC 开关与有效簇多样性熵校准预算与过拟合风险", () => {
+    const strongPrior = computeBasePriorGuidance({
       kind: "character",
       imageCount: 30,
       brief: createTrainingBrief({
-        basePrior: "illustrious_noob",
         targetEntities: [{ kind: "character", canonicalTag: "miku", displayName: "Miku", priorTier: "strong" }],
       }),
       clusterSizes: [8, 8, 7, 7],
     });
-    expect(strongNoob.priorTier).toBe("strong");
-    expect(strongNoob.recommendedImageRange).toEqual([15, 45]);
-    expect(strongNoob.captionStrategy).toBe("minimal_delta");
-    expect(strongNoob.overfitRisk).toBe("low");
-    expect(strongNoob.effectiveClusterCount).toBeCloseTo(4, 1);
-    expect(strongNoob.notes).toContain("strong_prior_light_budget");
+    expect(strongPrior.priorTier).toBe("strong");
+    expect(strongPrior.recommendedImageRange).toEqual([15, 45]);
+    expect(strongPrior.captionStrategy).toBe("minimal_delta");
+    expect(strongPrior.overfitRisk).toBe("low");
+    expect(strongPrior.effectiveClusterCount).toBeCloseTo(4, 1);
+    expect(strongPrior.notes).toContain("strong_prior_light_budget");
 
     // 30 张图却高度集中在 1 个簇 → 有效簇数 < 2 → high overfitRisk
     const collapsedClusters = computeBasePriorGuidance({
       kind: "character",
       imageCount: 30,
       brief: createTrainingBrief({
-        basePrior: "illustrious_noob",
         targetEntities: [{ kind: "character", canonicalTag: "miku", displayName: "Miku", priorTier: "strong" }],
       }),
       clusterSizes: [28, 1, 1],
@@ -346,33 +350,32 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
     expect(collapsedClusters.overfitRisk).toBe("high");
     expect(collapsedClusters.notes).toContain("low_cluster_diversity");
 
-    // OC + generic 底模需要更丰富的图量与描述性打标
-    const ocGeneric = computeBasePriorGuidance({
+    // OC 需要更丰富的图量与描述性标注
+    const originalCharacter = computeBasePriorGuidance({
       kind: "character",
       imageCount: 40,
-      brief: createTrainingBrief({ basePrior: "generic", unlistedOc: true }),
+      brief: createTrainingBrief({ annotationTarget: "prose", unlistedOc: true }),
       clusterSizes: [15, 15, 10],
     });
-    expect(ocGeneric.priorTier).toBe("unlisted");
-    expect(ocGeneric.captionStrategy).toBe("rich_descriptive");
-    expect(ocGeneric.overfitRisk).toBe("moderate");
-    expect(ocGeneric.notes).toEqual(
-      expect.arrayContaining(["unlisted_oc_needs_diversity", "generic_base_needs_rich_tags", "under_recommended_images"]),
+    expect(originalCharacter.priorTier).toBe("unlisted");
+    expect(originalCharacter.captionStrategy).toBe("rich_descriptive");
+    expect(originalCharacter.overfitRisk).toBe("moderate");
+    expect(originalCharacter.notes).toEqual(
+      expect.arrayContaining(["unlisted_oc_needs_diversity", "under_recommended_images"]),
     );
 
-    // sdxl_animagine 概念健康预算
-    const animagineConcept = computeBasePriorGuidance({
+    // 概念健康预算
+    const sparseConcept = computeBasePriorGuidance({
       kind: "concept",
       imageCount: 50,
       brief: createTrainingBrief({
-        basePrior: "sdxl_animagine",
-        targetEntities: [{ kind: "character", canonicalTag: "c", displayName: "c", priorTier: "moderate" }],
+        targetEntities: [{ kind: "character", canonicalTag: "c", displayName: "c", priorTier: "sparse" }],
       }),
       clusterSizes: [10, 10, 10, 10, 10],
     });
-    expect(animagineConcept.captionStrategy).toBe("standard_booru");
-    expect(animagineConcept.overfitRisk).toBe("low");
-    expect(animagineConcept.notes).toEqual(["healthy_budget_and_diversity"]);
+    expect(sparseConcept.captionStrategy).toBe("standard_booru");
+    expect(sparseConcept.overfitRisk).toBe("low");
+    expect(sparseConcept.notes).toEqual(["healthy_budget_and_diversity"]);
   });
 
   it("Concept 预检：显式声明的 conceptCoreTags 归入预期吸收而不误报 blacklisted_bias_tag 或 untagged_visual_leak", () => {
@@ -406,20 +409,45 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
     expect(report.status).toBe("ready");
   });
 
+  it("按训练目标分别估算两轨，不对描述应用标签清洗，完全没有描述时双轨不误报", () => {
+    const item = { asset_id: "a", name: "a.jpg", state: "normal", tags: [] };
+    const input = {
+      kind: "character" as const,
+      members: [{ ...item, relative_path: item.name, width: 1024, height: 1024 }],
+      captions: [{ ...item, tags: ["girl", "solo", "smile"] }],
+      prose: [{ ...item, text: "blue, white.\n" + "花".repeat(100) }],
+      blacklist: ["blue"],
+    };
+    const both = buildPreflightReport(input);
+    expect(both.captions?.tokenLimit).toBe(75);
+    expect(both.prose).toMatchObject({ tokenLimit: 256, maxTokens: 105, overTokenLimit: [], dirtyTags: [], empty: [] });
+    expect(both.status).toBe("ready");
+    expect(buildPreflightReport({ ...input, prose: [item] }).prose).toBeNull();
+    const prose = [{ ...item, text: "word ".repeat(257) }];
+    expect(buildPreflightReport({ ...input, prose }).status).toBe("warning");
+    const tags = buildPreflightReport({ ...input, prose, brief: createTrainingBrief({ annotationTarget: "tags" }) });
+    expect(tags.prose).toBeNull();
+    expect(tags.status).toBe("ready");
+    const brief = createTrainingBrief({ annotationTarget: "prose" });
+    expect(buildPreflightReport({ ...input, brief, prose: [item] }).prose?.empty).toHaveLength(1);
+    const boundary = { ...input, brief, prose: [{ ...item, text: "word ".repeat(256) }], triggerWord: "alice" };
+    expect(buildPreflightReport(boundary).status).toBe("ready");
+    expect(buildPreflightReport({ ...boundary, proseTrigger: true }).prose?.overTokenLimit).toHaveLength(1);
+  });
   it("自然语言模式预检：抑制 Booru 词频误报与 short 误判，同时保留分辨率、作者垄断与视觉反模式诊断", () => {
     const nlCaptions = Array.from({ length: 4 }, (_, i) => ({
       asset_id: `n${i}`,
       name: `n${i}.png`,
       state: "normal",
-      tags: [
-        `An anime girl with long blue hair stands in a bright sunlit classroom. She wears a navy uniform and smiles warmly (${i}).`,
-      ],
+      tags: [],
+      text: "An anime girl with long blue hair stands in a bright sunlit classroom, wearing a navy uniform.",
     }));
 
     const report = buildPreflightReport({
       kind: "character",
       members: nlCaptions.map((c) => ({ asset_id: c.asset_id, name: c.name, relative_path: c.name, width: 1024, height: 1024 })),
-      captions: nlCaptions,
+      brief: createTrainingBrief({ annotationTarget: "prose" }),
+      prose: nlCaptions,
       triggerWord: "sks",
       pinTrigger: true,
       blacklist: ["simple_background"],
@@ -435,9 +463,9 @@ describe("AbsorptionLedger & computeBasePriorGuidance (触发词吸收账本与�
       })),
     });
 
-    expect(report.captionStyle).toBe("natural_language");
     expect(report.naturalLanguageMode).toBe(true);
-    expect(report.captions?.short).toEqual([]);
+    expect(report.captions).toBeNull();
+    expect(report.prose?.short).toEqual([]);
     expect(report.absorption.expectedAbsorbed).toEqual([]);
     const riskCodes = report.absorption.accidentalRisks.map((r) => r.code);
     // 抑制 Booru 标签泄露误报

@@ -36,7 +36,6 @@
     type PreflightReport,
     type PreflightStatus,
   } from "#lib/domain/preflight.ts";
-  import type { BasePrior } from "#lib/domain/training-brief.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -46,6 +45,7 @@
     report,
     loading,
     captionsUnavailable = false,
+    proseUnavailable = false,
     layout,
     datasetId = "",
     triggerWord = "",
@@ -60,6 +60,7 @@
     report: PreflightReport | null;
     loading: boolean;
     captionsUnavailable?: boolean;
+    proseUnavailable?: boolean;
     layout: ExportLayout;
     datasetId?: string;
     triggerWord?: string;
@@ -89,11 +90,6 @@
     warning: { label: m.export_preflight_status_warning, tone: "border-danger/40 bg-danger-12 text-danger" },
   };
 
-  const BASE_PRIOR_LABEL: Readonly<Record<BasePrior, () => string>> = {
-    illustrious_noob: m.preflight_base_prior_illustrious_noob,
-    sdxl_animagine: m.preflight_base_prior_sdxl_animagine,
-    generic: m.preflight_base_prior_generic,
-  };
 
   const PRIOR_TIER_LABEL: Readonly<Record<BasePriorTier, () => string>> = {
     strong: m.preflight_prior_tier_strong,
@@ -115,11 +111,10 @@
   };
 
   const GUIDANCE_NOTE_LABEL: Readonly<Record<BasePriorGuidanceCode, () => string>> = {
-    strong_prior_light_budget: m.preflight_note_strong_prior_light_budget,
+    strong_prior_light_budget: m.export_subject_common,
     unlisted_oc_needs_diversity: m.preflight_note_unlisted_oc_needs_diversity,
     under_recommended_images: m.preflight_note_under_recommended_images,
     low_cluster_diversity: m.preflight_note_low_cluster_diversity,
-    generic_base_needs_rich_tags: m.preflight_note_generic_base_needs_rich_tags,
     healthy_budget_and_diversity: m.preflight_note_healthy_budget_and_diversity,
   };
 
@@ -170,9 +165,11 @@
     return key;
   }
 
-  function backfillHref(query: string): string {
+  const artistBackfill = $derived(backfillQueries.find((item) => item.gap === "single_artist_dominance"));
+
+  function backfillHref({ query, site }: BackfillQuerySuggestion): string {
     const kindParam = report?.repeats.kind === "style" ? "artist" : report?.repeats.kind === "character" ? "character" : "tag";
-    return collectOnlineHref(datasetId, query, kindParam);
+    return collectOnlineHref(datasetId, query, kindParam, site);
   }
 
   const maxBucketCount = $derived(
@@ -293,7 +290,7 @@
           data-testid="preflight-nl-mode-note"
         >
           <CheckCircle2Icon class="mt-0.5 size-3.5 flex-none text-ok" />
-          <p>{m.preflight_nl_mode_note()}</p>
+          <p>{m.export_preflight_prose_note()}</p>
         </div>
       {/if}
 
@@ -350,10 +347,9 @@
                         {m.preflight_risk_open_atlas()}
                         <ExternalLinkIcon class="size-2.5" />
                       </a>
-                    {:else if risk.code === "character_single_artist_dominance" && datasetId}
-                      {@const artistQuery = risk.tags[0] ? `-${risk.tags[0].replace(/\s+/g, "_")}` : ""}
+                    {:else if risk.code === "character_single_artist_dominance" && datasetId && artistBackfill}
                       <a
-                        href={backfillHref(artistQuery)}
+                        href={backfillHref(artistBackfill)}
                         class="inline-flex h-6 items-center gap-1 rounded-sm border border-info/40 bg-info-12 px-2 text-2xs text-info hover:bg-info-12/80"
                       >
                         {m.preflight_backfill_action()}
@@ -422,7 +418,7 @@
         </div>
       {/if}
 
-      <!-- 3. 底模先验校准建议 + 定向补采缺口 -->
+      <!-- 样本数量、多样性与定向补采缺口 -->
       <div
         class="flex flex-col gap-2 rounded-sm border border-line bg-bg1/75 px-2.5 py-2"
         data-testid="preflight-base-prior"
@@ -430,12 +426,9 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h4 class="flex items-center gap-1.5 text-2xs font-semibold text-fg2">
             <LayersIcon class="size-3.5 flex-none text-info" />
-            <span>{m.preflight_base_prior_heading()}</span>
+            <span>{m.export_subject_guidance()}</span>
           </h4>
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="rounded-sm border border-line2 bg-bg2 px-1.5 py-0.5 text-2xs text-fg">
-              {BASE_PRIOR_LABEL[guidance.basePrior]()}
-            </span>
             <span class="rounded-sm border border-info/35 bg-info-12 px-1.5 py-0.5 text-2xs text-info">
               {PRIOR_TIER_LABEL[guidance.priorTier]()}
             </span>
@@ -479,7 +472,7 @@
             <span class="text-2xs font-medium text-fg3">{m.preflight_backfill_heading()}</span>
             {#each backfillQueries.slice(0, 4) as suggestion, idx (`${suggestion.gap}:${idx}`)}
               <a
-                href={backfillHref(suggestion.query)}
+                href={backfillHref(suggestion)}
                 class={cn(
                   "inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-2xs transition-colors",
                   suggestion.severity === "high"
@@ -609,13 +602,29 @@
       </div>
 
       <div class="flex flex-col gap-2 rounded-md border border-line bg-bg0/45 px-3 py-2.5" data-testid="preflight-captions">
-        <h3 class="text-2xs font-medium tracking-wide text-fg2 uppercase">{m.export_preflight_captions_health()}</h3>
-        {#if report.captions === null}
+        {#if report.prose}
+          {@const prose = report.prose}
+          <h3 class="text-2xs font-medium text-fg2" data-testid="preflight-prose">{m.export_preflight_prose_budget({ limit: prose.tokenLimit })}</h3>
+          {#if prose.empty.length}
+            <p class="text-2xs text-warn tabular-nums" data-testid="preflight-prose-empty">{m.export_prose_missing_count({ count: prose.empty.length })}</p>
+          {/if}
+          {#if prose.overTokenLimit.length}
+            <p class="text-2xs text-warn tabular-nums" data-testid="preflight-prose-tokens">
+              {m.export_preflight_prose_long({ count: prose.overTokenLimit.length, max: prose.maxTokens })}
+            </p>
+          {:else if prose.empty.length < prose.total}
+            <p class="text-2xs text-fg2 tabular-nums">{m.export_preflight_prose_ok({ avg: prose.averageTokens, max: prose.maxTokens })}</p>
+          {/if}
+        {:else if proseUnavailable}
+          <p class="text-2xs text-warn">{m.export_prose_unavailable()}</p>
+        {/if}
+        {#if !report.naturalLanguageMode && report.captions === null}
           <p class="text-2xs text-fg3">
             {captionsUnavailable ? m.export_preflight_captions_unavailable() : m.export_preflight_loading()}
           </p>
-        {:else}
+        {:else if report.captions}
           {@const cap = report.captions}
+          <h3 class="text-2xs font-medium text-fg2">{m.export_preflight_tags_budget({ limit: cap.tokenLimit })}</h3>
           {@const hasCaptionIssues =
             cap.empty.length > 0 || cap.short.length > 0 || cap.overTokenLimit.length > 0 || cap.missingTrigger.length > 0}
           {#if !hasCaptionIssues}

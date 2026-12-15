@@ -2,6 +2,7 @@ import type { DatasetKind } from "#lib/api/queries/datasets.ts";
 
 import { normalizeTag, pinTrigger, tagCategory, type CategoryLookup } from "./captions.ts";
 import {
+  hasAuthorCoverage,
   RECURRING_CHARACTER_HIGH_SHARE,
   RECURRING_CHARACTER_MODERATE_SHARE,
   SAME_FACE_HIGH_SHARE,
@@ -10,10 +11,8 @@ import {
   type SameFaceAuditInput,
 } from "./coverage.ts";
 import {
-  detectCaptionStyle,
   isNoisyPlatformTag,
   type CandidateScoreRow,
-  type CaptionStyle,
 } from "./distill.ts";
 import { EXPORT_REPEATS_DEFAULT, parseTagList } from "./export-plan.ts";
 import {
@@ -26,14 +25,14 @@ import {
 } from "./knowledge-types.ts";
 import {
   effectivePriorTier,
-  type BasePrior,
   type TrainingBrief,
 } from "./training-brief.ts";
 
 export const PREFLIGHT_MEMBER_CAP = 2000;
 export const PREFLIGHT_MIN_SHORT_SIDE = 768;
-export const PREFLIGHT_MIN_PIXELS = 512 * 512;
 export const PREFLIGHT_CLIP_TOKEN_LIMIT = 75;
+// 自然语言编码器的长度上限依训练器而异，这里只做保守的长度提示。
+export const PREFLIGHT_PROSE_TOKEN_LIMIT = 256;
 export const PREFLIGHT_MIN_CAPTION_TAGS = 3;
 export const REPEATS_RECOMMEND_MIN = 1;
 export const REPEATS_RECOMMEND_MAX = 100;
@@ -95,7 +94,7 @@ export interface PreflightCaption {
   readonly name: string;
   readonly state: string;
   readonly tags: readonly string[];
-  /** 可选原始标注文本，用于更精确检测自然语言模式。 */
+  /** 自然语言轨原文，保留标点和换行。 */
   readonly text?: string;
 }
 
@@ -116,6 +115,7 @@ export interface DirtyTagCount {
 
 export interface CaptionHealthAudit {
   readonly total: number;
+  readonly tokenLimit: number;
   readonly empty: readonly CaptionIssueItem[];
   readonly short: readonly CaptionIssueItem[];
   readonly overTokenLimit: readonly TokenRiskCaption[];
@@ -177,11 +177,9 @@ export type BasePriorGuidanceCode =
   | "unlisted_oc_needs_diversity"
   | "under_recommended_images"
   | "low_cluster_diversity"
-  | "generic_base_needs_rich_tags"
   | "healthy_budget_and_diversity";
 
 export interface BasePriorGuidance {
-  readonly basePrior: BasePrior;
   readonly priorTier: BasePriorTier;
   readonly imageCount: number;
   readonly effectiveClusterCount: number | null;
@@ -202,10 +200,10 @@ export type PreflightStatus = "ready" | "attention" | "warning";
 
 export interface PreflightReport {
   readonly status: PreflightStatus;
-  readonly captionStyle: CaptionStyle;
   readonly naturalLanguageMode: boolean;
   readonly resolution: ResolutionAudit;
   readonly captions: CaptionHealthAudit | null;
+  readonly prose: CaptionHealthAudit | null;
   readonly repeats: RepeatsRecommendation;
   readonly totalSurviving: number;
   readonly sampledCap: boolean;
@@ -229,7 +227,7 @@ export function aspectBucketFor(width: number, height: number): AspectBucketKey 
 
 export function isLowResolution(width: number, height: number): boolean {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return true;
-  return Math.min(width, height) < PREFLIGHT_MIN_SHORT_SIDE || width * height < PREFLIGHT_MIN_PIXELS;
+  return Math.min(width, height) < PREFLIGHT_MIN_SHORT_SIDE;
 }
 
 function median(sorted: readonly number[]): number | null {
@@ -328,6 +326,14 @@ export function estimateClipTokens(tags: readonly string[]): number {
   return tokens;
 }
 
+/** 粗估长文本的子词数，连续英文或数字每四字符、其他非空白字符每个计一份。 */
+export function estimateProseTokens(text: string): number {
+  let tokens = 0;
+  for (const piece of text.matchAll(/[a-zA-Z0-9]+|[^\s]/gu)) {
+    tokens += Math.ceil(piece[0].length / 4);
+  }
+  return tokens;
+}
 export interface CaptionAuditOptions {
   readonly triggerWord?: string;
   readonly pinTrigger?: boolean;
@@ -344,9 +350,8 @@ export function auditCaptions(
   const shouldPinTrigger = options.pinTrigger ?? true;
   const rawBlacklist = typeof options.blacklist === "string" ? parseTagList(options.blacklist) : (options.blacklist ?? []);
   const banned = new Set(rawBlacklist.map((tag) => normalizeTag(tag)).filter(Boolean));
-  const naturalLanguageMode =
-    options.naturalLanguageMode ??
-    detectCaptionStyle(captions.map((item) => item.text ?? item.tags.join(", "))) === "natural_language";
+  const naturalLanguageMode = options.naturalLanguageMode ?? false;
+  const tokenLimit = naturalLanguageMode ? PREFLIGHT_PROSE_TOKEN_LIMIT : PREFLIGHT_CLIP_TOKEN_LIMIT;
 
   const empty: CaptionIssueItem[] = [];
   const short: CaptionIssueItem[] = [];
@@ -358,33 +363,24 @@ export function auditCaptions(
   let tokenSum = 0;
 
   for (const item of captions) {
-    const rawTags = item.tags.map((tag) => tag.trim()).filter(Boolean);
-    const filtered = rawTags.filter((tag) => !banned.has(normalizeTag(tag)));
-
-    if (rawTags.length === 0) {
-      empty.push({ asset_id: item.asset_id, name: item.name });
-    } else if (filtered.length === 0) {
-      empty.push({ asset_id: item.asset_id, name: item.name });
-    } else if (naturalLanguageMode) {
-      const wordCount = filtered
-        .join(" ")
-        .split(/\s+/)
-        .filter(Boolean).length;
-      if (wordCount < PREFLIGHT_MIN_CAPTION_TAGS) {
-        short.push({ asset_id: item.asset_id, name: item.name });
+    let tokens: number;
+    let tagCount = 0;
+    if (naturalLanguageMode) {
+      const text = item.text?.trim() ?? "";
+      if (!text) empty.push({ asset_id: item.asset_id, name: item.name });
+      // 不拆分、不清洗散文。触发词仅在明确要求且描述非空时计入。
+      tokens = estimateProseTokens(text && trigger ? `${trigger} ${text}` : text);
+    } else {
+      const rawTags = item.tags.map((tag) => tag.trim()).filter(Boolean);
+      const filtered = rawTags.filter((tag) => !banned.has(normalizeTag(tag)));
+      if (!filtered.length) empty.push({ asset_id: item.asset_id, name: item.name });
+      else if (filtered.length < PREFLIGHT_MIN_CAPTION_TAGS) short.push({ asset_id: item.asset_id, name: item.name });
+      if (trigger && !shouldPinTrigger && !filtered.some((tag) => normalizeTag(tag) === normalizedTrigger)) {
+        missingTrigger.push({ asset_id: item.asset_id, name: item.name });
       }
-    } else if (filtered.length < PREFLIGHT_MIN_CAPTION_TAGS) {
-      short.push({ asset_id: item.asset_id, name: item.name });
-    }
-
-    if (trigger && !shouldPinTrigger) {
-      const hasTrigger = naturalLanguageMode
-        ? (item.text ?? rawTags.join(", ")).toLowerCase().includes(trigger.toLowerCase())
-        : rawTags.some((tag) => tag === trigger || normalizeTag(tag) === normalizedTrigger);
-      if (!hasTrigger) missingTrigger.push({ asset_id: item.asset_id, name: item.name });
-    }
-
-    if (!naturalLanguageMode) {
+      const effective = shouldPinTrigger && trigger ? pinTrigger(filtered, trigger) : filtered;
+      tagCount = effective.length;
+      tokens = estimateClipTokens(effective);
       const seenDirtyInItem = new Set<string>();
       for (const tag of rawTags) {
         const normalized = normalizeTag(tag);
@@ -396,16 +392,14 @@ export function auditCaptions(
       }
     }
 
-    const effective = shouldPinTrigger && trigger ? pinTrigger(filtered, trigger) : filtered;
-    const tokens = estimateClipTokens(effective);
     tokenSum += tokens;
     if (tokens > maxTokens) maxTokens = tokens;
-    if (tokens > PREFLIGHT_CLIP_TOKEN_LIMIT) {
+    if (tokens > tokenLimit) {
       overTokenLimit.push({
         asset_id: item.asset_id,
         name: item.name,
         tokens,
-        tagCount: effective.length,
+        tagCount,
       });
     }
   }
@@ -417,6 +411,7 @@ export function auditCaptions(
 
   return {
     total: captions.length,
+    tokenLimit,
     empty,
     short,
     overTokenLimit,
@@ -464,23 +459,11 @@ const BIAS_RISK_SLOTS: ReadonlySet<LoraSlot> = new Set([
 ]);
 
 const RECOMMENDED_IMAGES_TABLE: Readonly<
-  Record<DatasetKind, Readonly<Record<BasePrior, Readonly<Record<BasePriorTier, readonly [number, number]>>>>>
+  Record<DatasetKind, Readonly<Record<BasePriorTier, readonly [number, number]>>>
 > = {
-  character: {
-    illustrious_noob: { strong: [15, 45], moderate: [25, 65], sparse: [40, 90], unlisted: [50, 120] },
-    sdxl_animagine: { strong: [20, 55], moderate: [30, 80], sparse: [50, 110], unlisted: [60, 140] },
-    generic: { strong: [35, 80], moderate: [45, 100], sparse: [60, 120], unlisted: [60, 150] },
-  },
-  style: {
-    illustrious_noob: { strong: [40, 120], moderate: [60, 150], sparse: [80, 200], unlisted: [100, 250] },
-    sdxl_animagine: { strong: [50, 140], moderate: [70, 180], sparse: [90, 220], unlisted: [120, 280] },
-    generic: { strong: [80, 200], moderate: [100, 240], sparse: [120, 280], unlisted: [150, 320] },
-  },
-  concept: {
-    illustrious_noob: { strong: [20, 60], moderate: [25, 70], sparse: [30, 80], unlisted: [35, 90] },
-    sdxl_animagine: { strong: [25, 75], moderate: [30, 85], sparse: [40, 95], unlisted: [45, 105] },
-    generic: { strong: [40, 100], moderate: [45, 110], sparse: [50, 120], unlisted: [55, 130] },
-  },
+  character: { strong: [15, 45], moderate: [25, 65], sparse: [40, 90], unlisted: [50, 120] },
+  style: { strong: [40, 120], moderate: [60, 150], sparse: [80, 200], unlisted: [100, 250] },
+  concept: { strong: [20, 60], moderate: [25, 70], sparse: [30, 80], unlisted: [35, 90] },
 };
 
 export function computeBasePriorGuidance(options: {
@@ -492,7 +475,6 @@ export function computeBasePriorGuidance(options: {
 }): BasePriorGuidance {
   const { kind, brief = null, characterPrior = null, clusterSizes = null } = options;
   const imageCount = Math.max(0, Math.round(options.imageCount));
-  const basePrior: BasePrior = brief?.basePrior ?? "illustrious_noob";
   const entityFilterKind =
     kind === "style"
       ? "artist"
@@ -520,11 +502,11 @@ export function computeBasePriorGuidance(options: {
     diversityEntropy = validClusters.length > 1 ? h / Math.log(validClusters.length) : 0;
   }
 
-  const recommendedImageRange = RECOMMENDED_IMAGES_TABLE[kind][basePrior][priorTier];
+  const recommendedImageRange = RECOMMENDED_IMAGES_TABLE[kind][priorTier];
   const captionStrategy: CaptionStrategy =
-    basePrior === "generic" || priorTier === "unlisted"
+    brief?.annotationTarget === "prose" || priorTier === "unlisted"
       ? "rich_descriptive"
-      : basePrior === "illustrious_noob" && (priorTier === "strong" || priorTier === "moderate")
+      : priorTier === "strong" || priorTier === "moderate"
         ? "minimal_delta"
         : "standard_booru";
 
@@ -543,15 +525,13 @@ export function computeBasePriorGuidance(options: {
   }
 
   const notes: BasePriorGuidanceCode[] = [];
-  if (basePrior === "illustrious_noob" && priorTier === "strong") notes.push("strong_prior_light_budget");
+  if (priorTier === "strong") notes.push("strong_prior_light_budget");
   if (brief?.unlistedOc || priorTier === "unlisted") notes.push("unlisted_oc_needs_diversity");
-  if (basePrior === "generic") notes.push("generic_base_needs_rich_tags");
   if (imageCount > 0 && imageCount < recommendedImageRange[0]) notes.push("under_recommended_images");
   if (effectiveClusterCount !== null && imageCount >= 12 && effectiveClusterCount < 3) notes.push("low_cluster_diversity");
   if (notes.length === 0 && imageCount >= recommendedImageRange[0]) notes.push("healthy_budget_and_diversity");
 
   return {
-    basePrior,
     priorTier,
     imageCount,
     effectiveClusterCount,
@@ -610,9 +590,7 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
     clusterSizes = null,
   } = options;
 
-  const naturalLanguageMode =
-    options.naturalLanguageMode ??
-    (captions ? detectCaptionStyle(captions.map((item) => item.text ?? item.tags.join(", "))) === "natural_language" : false);
+  const naturalLanguageMode = options.naturalLanguageMode ?? brief?.annotationTarget === "prose";
 
   const rawBlacklist =
     typeof options.blacklist === "string" ? parseTagList(options.blacklist) : (options.blacklist ?? []);
@@ -949,7 +927,7 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
     }
 
     const topAuthor = [...authorAssets.values()].sort((a, b) => b.assetIds.length - a.assetIds.length)[0];
-    if (knownAuthorCount >= 3 && topAuthor) {
+    if (hasAuthorCoverage(knownAuthorCount, Math.max(totalSurviving, captionTotal, provenance?.length ?? 0)) && topAuthor) {
       const share = topAuthor.assetIds.length / knownAuthorCount;
       if (share > SINGLE_ARTIST_DOMINANCE_THRESHOLD) {
         accidentalRisks.push({
@@ -959,7 +937,7 @@ export function buildAbsorptionLedger(options: AbsorptionLedgerOptions): Absorpt
           affectedAssetIds: [...topAuthor.assetIds].sort(),
           count: topAuthor.assetIds.length,
           ratio: share,
-          detail: `Single artist "${topAuthor.display}" accounts for ${Math.round(share * 100)}% of character images and may bake in their art style.`,
+          detail: `Single artist "${topAuthor.display}" accounts for ${Math.round(share * 100)}% of images with known authors and may bake in their art style.`,
         });
       }
     }
@@ -1027,6 +1005,8 @@ export interface BuildPreflightInput {
   readonly totalSurviving?: number;
   readonly sampledCap?: boolean;
   readonly captions?: readonly PreflightCaption[] | null;
+  readonly prose?: readonly PreflightCaption[] | null;
+  readonly proseTrigger?: boolean;
   readonly triggerWord?: string;
   readonly pinTrigger?: boolean;
   readonly blacklist?: readonly string[] | string;
@@ -1042,12 +1022,15 @@ export interface BuildPreflightInput {
 }
 
 export function buildPreflightReport(input: BuildPreflightInput): PreflightReport {
-  const captionStyle: CaptionStyle = input.captions
-    ? detectCaptionStyle(input.captions.map((item) => item.text ?? item.tags.join(", ")))
-    : "empty";
-  const naturalLanguageMode = captionStyle === "natural_language";
+  const target = input.brief?.annotationTarget ?? "both";
+  const naturalLanguageMode = target === "prose";
   const resolution = auditResolution(input.members);
-  const captions = input.captions ? auditCaptions(input.captions, { ...input, naturalLanguageMode }) : null;
+  const captions = !naturalLanguageMode && input.captions ? auditCaptions(input.captions, input) : null;
+  // 默认双轨时，完全没有描述的标签集无需提示整批缺失。
+  const prose = input.prose && (naturalLanguageMode || (target === "both" && input.prose.some((item) => item.text?.trim())))
+    ? auditCaptions(input.prose, { naturalLanguageMode: true, triggerWord: input.proseTrigger ? input.triggerWord : undefined })
+    : null;
+  const audits = [captions, prose].filter((audit) => audit !== null);
   const totalSurviving = input.totalSurviving ?? input.members.length;
   const repeats = recommendRepeats(input.kind, totalSurviving, input.currentRepeats);
   const absorption = buildAbsorptionLedger({
@@ -1073,24 +1056,24 @@ export function buildPreflightReport(input: BuildPreflightInput): PreflightRepor
   if (
     totalSurviving === 0 ||
     hasHighAbsorptionRisk ||
-    (captions !== null && (captions.empty.length > 0 || captions.overTokenLimit.length > 0 || captions.missingTrigger.length > 0))
+    audits.some((audit) => audit.empty.length > 0 || audit.overTokenLimit.length > 0 || audit.missingTrigger.length > 0)
   ) {
     status = "warning";
   } else if (
     hasMediumAbsorptionRisk ||
     resolution.lowRes.length > 0 ||
     resolution.buckets.some((bucket) => bucket.key === "extreme") ||
-    (captions !== null && (captions.short.length > 0 || captions.dirtyTags.length > 0))
+    audits.some((audit) => audit.short.length > 0 || audit.dirtyTags.length > 0)
   ) {
     status = "attention";
   }
 
   return {
     status,
-    captionStyle,
     naturalLanguageMode,
     resolution,
     captions,
+    prose,
     repeats,
     totalSurviving,
     sampledCap: Boolean(input.sampledCap),

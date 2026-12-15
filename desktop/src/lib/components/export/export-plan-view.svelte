@@ -13,20 +13,31 @@
   let { plan, stale }: { plan: ExportPlan; stale: boolean } = $props();
 
   const tree = $derived(planRows(plan));
-  const sample = $derived(captionSample(plan));
+  const proseItem = $derived(plan.items.find((item) => item.prose_output_relative_path && item.prose_preview));
+  const sample = $derived(proseItem?.caption_preview || captionSample(plan));
   const size = (bytes: number) => formatBytes(bytes, i18n.current) ?? "";
   const BLOCKERS: Record<string, (args: { count: number }) => string> = {
     source_offline: m.export_blocker_source_offline,
     caption_unreadable: m.export_blocker_caption_unreadable,
+    missing_prose: m.export_blocker_missing_prose,
+    prose_unreadable: m.export_blocker_prose_unreadable,
   };
 </script>
 
-<section class="flex min-h-0 flex-col gap-3" data-testid="export-plan" data-stale={stale || undefined}>
+<section class="flex flex-none flex-col gap-3" data-testid="export-plan" data-stale={stale || undefined}>
   <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
     <h2 class="text-sm font-medium">{m.export_plan_title()}</h2>
     <span class="text-xs text-fg2 tabular-nums" data-testid="export-plan-stats">
       {m.export_plan_stats({ images: plan.image_count, captions: plan.caption_count, size: size(plan.total_bytes) })}
     </span>
+    {#if plan.prose_count}
+      <span class="text-xs text-fg2 tabular-nums" data-testid="export-plan-prose-stats">
+        {m.export_plan_prose_stats({ count: plan.prose_count, size: size(plan.prose_bytes ?? 0) })}
+      </span>
+    {/if}
+    {#if plan.metadata_bytes}
+      <span class="text-xs text-fg2 tabular-nums">metadata.jsonl · {size(plan.metadata_bytes)}</span>
+    {/if}
   </div>
   <p class="truncate font-mono text-2xs text-fg2" title={plan.output_path} data-testid="export-plan-output">{plan.output_path}</p>
 
@@ -45,11 +56,17 @@
   {#if sample}
     <div class="flex flex-col gap-1">
       <span class="text-2xs text-fg3">{m.export_plan_caption_sample()}</span>
-      <p class="rounded-md border border-line bg-bg1 px-3 py-2 font-mono text-2xs leading-4 break-words text-fg2" data-testid="export-plan-caption">{sample}</p>
+      <p class="max-h-32 overflow-y-auto rounded-md border border-line bg-bg1 px-3 py-2 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg2" data-testid="export-plan-caption">{sample}</p>
+    </div>
+  {/if}
+  {#if proseItem}
+    <div class="flex flex-col gap-1">
+      <span class="text-2xs break-all text-fg3">{m.export_plan_prose_sample()} · {proseItem.prose_output_relative_path}</span>
+      <p class="max-h-32 overflow-y-auto rounded-md border border-line bg-bg1 px-3 py-2 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg2" data-testid="export-plan-prose">{proseItem.prose_preview}</p>
     </div>
   {/if}
 
-  <ol class="min-h-0 flex-1 overflow-y-auto rounded-md border border-line bg-bg1 py-1.5 font-mono text-2xs" aria-label={m.export_plan_tree()} data-testid="export-plan-tree">
+  <ol class="max-h-80 overflow-y-auto rounded-md border border-line bg-bg1 py-1.5 font-mono text-2xs" aria-label={m.export_plan_tree()} data-testid="export-plan-tree">
     {#each tree.rows as row (row.key)}
       <li class="flex h-6 items-center gap-2 px-3 {row.kind === 'folder' ? 'text-fg' : 'pl-7 text-fg2'}">
         {#if row.kind === "folder"}

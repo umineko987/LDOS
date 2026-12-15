@@ -1,10 +1,11 @@
 // 导出页的表单与展示逻辑：默认值、校验、请求体、计划树、进度。纯函数，页面只管渲染。
 //
-// 文件夹名的规则和后端 gdl_backend/dataset_export.py 一致（kohya 是 `{repeats}_{触发词}`，
+// 文件夹名的规则和后端 backend/internal/datasets/export_plan.go 一致（kohya 是 `{repeats}_{触发词}`，
 // flat 是数据集名），这里只用来在预览之前给一个即时提示；以计划预览里后端算出的名字为准。
 
 import type { DatasetExport, ExportLayout, ExportOptions, ExportPlan, ExportRename, ExportRequest } from "#lib/api/queries/exports.ts";
 import type { Job } from "#lib/api/queries/jobs.ts";
+import type { AnnotationTarget } from "./training-brief.ts";
 
 export const EXPORT_REPEATS_MIN = 1;
 export const EXPORT_REPEATS_MAX = 10_000;
@@ -20,12 +21,22 @@ export interface ExportForm {
   readonly folder: string;
   readonly rename: ExportRename;
   readonly captions: boolean;
+  readonly captionMode: NonNullable<ExportRequest["caption_mode"]>;
+  readonly metadata: boolean;
+  readonly hybridSeparator: NonNullable<ExportRequest["hybrid_separator"]>;
+  readonly hybridOrder: NonNullable<ExportRequest["hybrid_order"]>;
+  readonly hybridTags: NonNullable<ExportRequest["hybrid_tags"]>;
+  readonly missingProse: NonNullable<ExportRequest["missing_prose"]>;
+  readonly proseTrigger: NonNullable<ExportRequest["nl_trigger_placement"]>;
   readonly pinTrigger: boolean;
   /** 逗号或换行分隔的标签。 */
   readonly blacklist: string;
   readonly underscores: boolean;
 }
 
+export function suggestedCaptionMode(target: AnnotationTarget): ExportForm["captionMode"] {
+  return target === "tags" ? "tags_txt" : target === "prose" ? "nl_txt" : "separate_files";
+}
 /**
  * 默认值：沿用上一次导出的选项（目录、布局、转换），触发词取数据集当前的；
  * 黑名单优先取标签工作室存在数据集 config 里的（`studioBlacklist`，没存过时为 null）。
@@ -35,6 +46,7 @@ export function exportFormDefaults(
   triggerWord: string,
   last?: ExportOptions | null,
   studioBlacklist?: readonly string[] | null,
+  annotationTarget: AnnotationTarget = "both",
 ): ExportForm {
   return {
     target: last?.target_path ?? "",
@@ -44,6 +56,13 @@ export function exportFormDefaults(
     folder: "",
     rename: last?.rename ?? "none",
     captions: last?.include_captions ?? true,
+    captionMode: last?.caption_mode ?? suggestedCaptionMode(annotationTarget),
+    metadata: last?.include_metadata_jsonl ?? false,
+    hybridSeparator: last?.hybrid_separator ?? "newline",
+    hybridOrder: last?.hybrid_order ?? "tags_first",
+    hybridTags: last?.hybrid_tags ?? "full_cleaned",
+    missingProse: last?.missing_prose ?? "block",
+    proseTrigger: last?.nl_trigger_placement ?? "none",
     pinTrigger: last?.pin_trigger ?? true,
     blacklist: (studioBlacklist ?? last?.tag_blacklist ?? []).join(", "),
     underscores: last?.underscore_to_space ?? false,
@@ -99,6 +118,8 @@ export function exportFormIssue(form: ExportForm): ExportFormIssue | null {
 
 export function exportRequest(form: ExportForm): Omit<ExportRequest, "dry_run"> {
   const folder = form.folder.trim();
+  const mode = form.captions ? form.captionMode : "separate_files";
+  const metadata = form.captions && form.metadata;
   return {
     target_path: form.target.trim(),
     layout: form.layout,
@@ -108,6 +129,13 @@ export function exportRequest(form: ExportForm): Omit<ExportRequest, "dry_run"> 
     folder_name: folder || null,
     rename: form.rename,
     include_captions: form.captions,
+    caption_mode: mode,
+    include_metadata_jsonl: metadata,
+    hybrid_separator: mode === "hybrid_txt" ? form.hybridSeparator : "newline",
+    hybrid_order: mode === "hybrid_txt" ? form.hybridOrder : "tags_first",
+    hybrid_tags: mode === "hybrid_txt" ? form.hybridTags : "full_cleaned",
+    missing_prose: mode === "nl_txt" ? form.missingProse : "block",
+    nl_trigger_placement: form.captions && (mode !== "tags_txt" || metadata) ? form.proseTrigger : "none",
     pin_trigger: form.pinTrigger,
     tag_blacklist: parseTagList(form.blacklist),
     underscore_to_space: form.underscores,
@@ -145,9 +173,12 @@ export type PlanRow =
   | { readonly kind: "image"; readonly key: string; readonly path: string; readonly source: string; readonly size: number; readonly renamed: boolean }
   | { readonly kind: "caption"; readonly key: string; readonly path: string; readonly preview: string };
 
-/** 计划树：输出文件夹一行，每张图一行，有标注时紧跟一行 .txt。后端最多给 100 项，`more` 是没列出的张数。 */
+/** 只列计划中的实际输出项。后端最多给 100 张图，`more` 是没列出的张数。 */
 export function planRows(plan: ExportPlan): { rows: PlanRow[]; more: number } {
   const rows: PlanRow[] = [{ kind: "folder", key: "folder", path: `${plan.folder_name}/` }];
+  if (plan.options.include_metadata_jsonl) {
+    rows.push({ kind: "caption", key: "metadata", path: "metadata.jsonl", preview: "" });
+  }
   for (const item of plan.items) {
     rows.push({
       kind: "image",
@@ -159,6 +190,9 @@ export function planRows(plan: ExportPlan): { rows: PlanRow[]; more: number } {
     });
     if (item.caption_output_relative_path) {
       rows.push({ kind: "caption", key: `caption:${item.asset_id}`, path: item.caption_output_relative_path, preview: item.caption_preview });
+    }
+    if (item.prose_output_relative_path) {
+      rows.push({ kind: "caption", key: `prose:${item.asset_id}`, path: item.prose_output_relative_path, preview: item.prose_preview ?? "" });
     }
   }
   return { rows, more: Math.max(0, plan.image_count - plan.items.length) };

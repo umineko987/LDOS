@@ -8,7 +8,7 @@
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { atlasQuery } from "#lib/api/queries/atlas.ts";
-  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import { captionsQuery, proseCaptionsQuery } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
   import {
@@ -33,6 +33,8 @@
     entityProfileToCharacterPrior,
     indexResolvedTags,
     invalidateKnowledgeStudioTags,
+    datasetEntityProfile,
+    knowledgeTarget,
     knowledgeEntityPriorQuery,
     normalizeResolveTags,
     provenanceToPreflight,
@@ -72,12 +74,13 @@
     exportRequest,
     folderHint,
     parseTagList,
+    suggestedCaptionMode,
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
   import { buildPreflightReport } from "#lib/domain/preflight.ts";
   import { candidateCategoryLookup, storedBlacklist } from "#lib/domain/studio.ts";
-  import { primaryTargetEntity, readTrainingBrief } from "#lib/domain/training-brief.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -103,6 +106,9 @@
 
   const history = createQuery(() => datasetExportsQuery(api, id));
   const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const proseItems = $derived(prose.data?.list.items);
+  const hasProse = $derived(proseItems?.some((item) => item.text.trim()) ?? false);
   const preflightMembers = createQuery(() => exportPreflightQuery(api, id));
   const provenance = createQuery(() => datasetProvenanceQuery(api, id));
   const sameFaceAudit = createQuery(() => ({
@@ -121,18 +127,11 @@
   }));
 
   const brief = $derived(readTrainingBrief(dataset.detail?.config));
-  const primaryEntity = $derived(
-    primaryTargetEntity(brief, dataset.kind === "style" ? "artist" : dataset.kind === "character" ? "character" : undefined),
-  );
-  const entityPriorKind = $derived<"character" | "artist" | null>(
-    primaryEntity?.kind === "character" || primaryEntity?.kind === "artist" ? primaryEntity.kind : null,
-  );
-  const entityPrior = createQuery(() => ({
-    ...knowledgeEntityPriorQuery(api, entityPriorKind ?? "character", primaryEntity?.canonicalTag ?? ""),
-    enabled: !brief.unlistedOc && entityPriorKind !== null && Boolean(primaryEntity?.canonicalTag),
-  }));
-  const characterPrior = $derived(brief.unlistedOc ? null : entityProfileToCharacterPrior(entityPrior.data));
-  const artistPrior = $derived(brief.unlistedOc ? null : entityProfileToArtistPrior(entityPrior.data));
+  const target = $derived(knowledgeTarget(brief, dataset.kind, dataset.triggerWord, dataset.name));
+  const entityPrior = createQuery(() => knowledgeEntityPriorQuery(api, target.kind, target.tag));
+  const profile = $derived(datasetEntityProfile(entityPrior.data, brief.unlistedOc));
+  const characterPrior = $derived(entityProfileToCharacterPrior(profile));
+  const artistPrior = $derived(entityProfileToArtistPrior(profile));
   const clusterMap = $derived(atlasClusterMap(atlas.data?.atlas));
   const clusterSizes = $derived(atlasClusterSizes(atlas.data?.atlas));
   const categoryOf = $derived(candidateCategoryLookup(cachedCandidates.data?.candidates.models));
@@ -149,6 +148,8 @@
 
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
+  let initialTarget = $state<typeof brief.annotationTarget>("both");
+  let modeEdited = $state(false);
   // 黑名单默认同步打标阶段「标签工作室」（dataset.config.tag_blacklist），用户在这里改过以后仅作用于本次导出。
   const studioBlacklist = $derived(storedBlacklist(dataset.detail?.config));
   let blacklistEdited = $state(false);
@@ -165,6 +166,7 @@
     form = exportFormDefaults("");
     initialized = false;
     blacklistEdited = false;
+    modeEdited = false;
     plan = null;
     planKey = null;
     planError = null;
@@ -180,7 +182,8 @@
     if (dataset.detail && dataset.detail.dataset_id !== id) return;
     const last = history.data?.find((record) => record.dataset_id === id)?.options ?? null;
     untrack(() => {
-      form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist) };
+      initialTarget = brief.annotationTarget;
+      form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist, brief.annotationTarget) };
       initialized = true;
     });
   });
@@ -191,13 +194,23 @@
     untrack(() => (form.blacklist = tags.join(", ")));
   });
 
+  // 在导出页编辑训练配置时，未手动选过的输出方式随目标更新。
+  $effect(() => {
+    if (!initialized || modeEdited || initialTarget === brief.annotationTarget) return;
+    initialTarget = brief.annotationTarget;
+    form.captionMode = suggestedCaptionMode(brief.annotationTarget);
+  });
   const request = $derived(exportRequest(form));
+  const usesProse = $derived(form.captions && (form.captionMode !== "tags_txt" || form.metadata));
+  const usesTags = $derived(form.captions && (form.captionMode !== "nl_txt" || form.metadata || form.missingProse === "fallback_tags"));
+  const outputTarget = $derived(!form.captions ? brief.annotationTarget
+    : form.captionMode === "nl_txt" ? "prose" : form.captionMode === "tags_txt" ? "tags" : "both");
   const issue = $derived(exportFormIssue(form));
   const hint = $derived(folderHint(form, dataset.name));
   const exportStage = $derived(dataset.funnel.find(({ stage }) => stage === "export"));
   const previewKey = $derived(JSON.stringify([
     request, inputRevision, exportStage?.input_digest, exportStage?.output, preflightMembers.data?.total,
-    form.captions ? captions.data?.etag : null, hint,
+    form.captions ? captions.data?.etag : null, usesProse ? prose.data?.etag : null, hint,
   ]));
   const fresh = $derived(plan !== null && planKey === previewKey);
   const records = $derived((history.data ?? []).filter((record) => record.dataset_id === id));
@@ -245,25 +258,29 @@
   const resolvedTags = createQuery(() =>
     resolveKnowledgeTagsQuery(api, debouncedTags, {
       datasetId: id,
-      entityTag: primaryEntity?.canonicalTag,
+      entityTag: target.tag,
     }),
   );
-  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, entityPrior.data));
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, profile));
   const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
 
+  const preflightLoading = $derived(preflightMembers.isPending || dataset.loading ||
+    (outputTarget !== "tags" && prose.isPending) || (outputTarget !== "prose" && captions.isPending));
   const preflightReport = $derived(
-    preflightMembers.data && dataset.kind
+    !preflightLoading && preflightMembers.data && dataset.kind
       ? buildPreflightReport({
           kind: dataset.kind,
           members: preflightMembers.data.items,
           totalSurviving: preflightMembers.data.total,
           sampledCap: preflightMembers.data.capped,
           captions: captions.data?.list.items ?? null,
+          prose: proseItems,
+          proseTrigger: request.nl_trigger_placement !== "none",
           triggerWord: form.trigger,
           pinTrigger: form.pinTrigger,
           blacklist: form.blacklist,
           currentRepeats: form.repeats,
-          brief,
+          brief: { ...brief, annotationTarget: outputTarget },
           knowledge: knowledgeLookup,
           characterPrior,
           categoryOf,
@@ -316,7 +333,6 @@
   let cardLooksText = $state("");
   let cardStyleMediumText = $state("");
   let cardNotes = $state("");
-  let cardOutfitClusters = $state.raw<readonly unknown[]>([]);
 
   useOverlay(() => cardDialogOpen, { id: "export-personal-card" });
 
@@ -331,7 +347,6 @@
       expectedAbsorbed: preflightReport?.absorption.expectedAbsorbed ?? [],
       captions: captions.data?.list.items ?? null,
       knowledge: knowledgeLookup,
-      forms: coverageReport?.forms ?? null,
       artistPrior,
     });
     cardKind = draft.kind;
@@ -341,7 +356,6 @@
     cardLooksText = (draft.looks ?? []).join(", ");
     cardStyleMediumText = (draft.style_medium_tags ?? []).join(", ");
     cardNotes = draft.notes ?? "";
-    cardOutfitClusters = draft.outfit_clusters ?? [];
     cardError = null;
     cardDialogOpen = true;
   }
@@ -358,7 +372,6 @@
         canonical_tag: cardCanonicalTag.trim() || undefined,
         is_oc: cardIsOc,
         looks: parseTagList(cardLooksText),
-        outfit_clusters: [...cardOutfitClusters],
         style_medium_tags: parseTagList(cardStyleMediumText),
         source_dataset_id: id,
         notes: cardNotes.trim() || undefined,
@@ -496,6 +509,9 @@
     { value: "sequential" as const, label: m.export_rename_sequential() },
   ];
 
+  const selectClass = "h-8 w-full min-w-0 rounded-md border border-line2 bg-bg2 px-2 text-xs text-fg hover:border-line3";
+  const optionClass = "grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-xs text-fg2";
+  const summaryClass = "cursor-pointer py-1.5 text-xs font-medium text-fg2 hover:text-fg";
   const group = m.keys_group_export;
   useBindings("page", () => [
     { id: "export.preview", label: m.export_preview, group, palette: true, when: () => canPreview, run: () => void preview() },
@@ -570,10 +586,74 @@
 {/snippet}
 
 {#snippet captionControl()}
-  <div class="flex flex-col gap-2 pt-1">
-    {@render check(form.captions, (value) => (form.captions = value), m.export_captions(), "export-captions")}
-    {#if form.captions}
-      {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_pin_trigger(), "export-pin-trigger")}
+  <select
+    class={selectClass}
+    aria-label={m.export_annotation_mode()}
+    data-testid="export-caption-mode"
+    value={form.captions ? form.captionMode : "images"}
+    onchange={(event) => {
+      const mode = event.currentTarget.value as Form["captionMode"] | "images";
+      modeEdited = true;
+      form.captions = mode !== "images";
+      if (mode !== "images") form.captionMode = mode;
+    }}
+  >
+    <option value="separate_files">{m.export_mode_separate()}</option>
+    <option value="tags_txt">{m.export_mode_tags()}</option>
+    <option value="nl_txt">{m.export_mode_prose()}</option>
+    <option value="hybrid_txt">{m.export_mode_hybrid()}</option>
+    <option value="images">{m.export_mode_images()}</option>
+  </select>
+  {#if form.captions && form.captionMode === "separate_files"}
+    <span class="text-2xs text-fg3">{m.export_separate_hint()}</span>
+  {:else if form.captions && form.captionMode === "hybrid_txt"}
+    <span class="text-2xs text-fg3">{m.export_hybrid_hint()}</span>
+  {/if}
+{/snippet}
+
+{#snippet captionOptions()}
+  <div class="flex flex-col gap-3">
+    {#if form.captionMode === "hybrid_txt"}
+      <label class={optionClass}>{m.export_hybrid_separator()}
+        <select class={selectClass} bind:value={form.hybridSeparator} data-testid="export-hybrid-separator">
+          <option value="newline">{m.export_hybrid_newline()}</option>
+          <option value="period">{m.export_hybrid_period()}</option>
+        </select>
+      </label>
+      <label class={optionClass}>{m.export_hybrid_order()}
+        <select class={selectClass} bind:value={form.hybridOrder} data-testid="export-hybrid-order">
+          <option value="tags_first">{m.export_hybrid_tags_first()}</option>
+          <option value="nl_first">{m.export_hybrid_prose_first()}</option>
+        </select>
+      </label>
+      <label class={optionClass}>{m.export_hybrid_scope()}
+        <select class={selectClass} bind:value={form.hybridTags} data-testid="export-hybrid-tags">
+          <option value="full_cleaned">{m.export_hybrid_all()}</option>
+          <option value="anchors_only">{m.export_hybrid_anchors()}</option>
+        </select>
+      </label>
+    {/if}
+    {#if form.captionMode === "nl_txt"}
+      <label class={optionClass}>{m.export_missing_prose()}
+        <select class={selectClass} bind:value={form.missingProse} data-testid="export-missing-prose">
+          <option value="block">{m.export_missing_block()}</option>
+          <option value="empty">{m.export_missing_empty()}</option>
+          <option value="fallback_tags">{m.export_missing_fallback()}</option>
+        </select>
+      </label>
+    {/if}
+    {@render check(form.metadata, (value) => (form.metadata = value), m.export_metadata(), "export-metadata")}
+    {#if usesProse && (hasProse || form.captionMode === "nl_txt" || form.captionMode === "hybrid_txt" || form.proseTrigger !== "none")}
+      <label class={optionClass}>{m.export_prose_trigger()}
+        <select class={selectClass} bind:value={form.proseTrigger} data-testid="export-prose-trigger">
+          <option value="none">{m.export_trigger_none()}</option>
+          <option value="prefix">{m.export_trigger_prefix()}</option>
+          <option value="suffix">{m.export_trigger_suffix()}</option>
+        </select>
+      </label>
+    {/if}
+    {#if usesTags}
+      {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_tags_pin(), "export-pin-trigger")}
       {@render check(form.underscores, (value) => (form.underscores = value), m.export_underscores(), "export-underscores")}
       <label class="flex flex-col gap-1 pt-1 text-xs text-fg2">
         {m.export_blacklist()}
@@ -602,15 +682,32 @@
   >
     {@render field(m.export_target(), targetControl)}
     {@render field(m.export_layout(), layoutControl, form.layout === "kohya" ? m.export_layout_kohya_hint() : m.export_layout_flat_hint())}
-    {#if form.layout === "kohya"}
-      {@render field(m.export_repeats(), repeatsControl)}
-      {@render field(m.export_trigger(), triggerControl)}
+    {@render field(m.export_annotation_mode(), captionControl)}
+    <details class="border-t border-line pt-2">
+      <summary class={summaryClass} data-testid="export-file-options">
+        {m.export_file_options()}
+        {#if hint}<span class="ml-2 text-2xs break-all text-fg3">{m.export_folder_hint({ name: hint })}</span>{/if}
+      </summary>
+      <div class="flex flex-col gap-3 pt-2">
+        {#if form.layout === "kohya"}
+          {@render field(m.export_repeats(), repeatsControl)}
+        {/if}
+        {#if form.layout === "kohya" || form.captions}
+          {@render field(m.export_trigger(), triggerControl)}
+        {/if}
+        {@render field(m.export_folder(), folderControl)}
+        {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
+      </div>
+    </details>
+    {#if form.captions}
+      <details class="border-t border-line pt-2">
+        <summary class={summaryClass} data-testid="export-caption-options">
+          {m.export_annotation_options()}
+          {#if form.metadata}<span class="ml-2 text-2xs text-fg2">metadata.jsonl</span>{/if}
+        </summary>
+        <div class="pt-2">{@render captionOptions()}</div>
+      </details>
     {/if}
-    {@render field(m.export_folder(), folderControl, hint ? m.export_folder_hint({ name: hint }) : undefined)}
-    {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
-    <div class="border-t border-line/80 pt-4">
-      {@render field(m.export_captions_section(), captionControl)}
-    </div>
 
     <!-- 还没填目录只是提示；其余是填错了。 -->
     {#if issue}
@@ -631,8 +728,9 @@
   <div class="flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
     <PreflightRadar
       report={preflightReport}
-      loading={preflightMembers.isPending || dataset.loading}
+      loading={preflightLoading}
       captionsUnavailable={captions.isError}
+      proseUnavailable={outputTarget !== "tags" && prose.isError}
       layout={form.layout}
       datasetId={id}
       triggerWord={form.trigger}
@@ -788,21 +886,6 @@
         />
       </label>
 
-      {#if cardOutfitClusters.length > 0}
-        <div class="flex flex-col gap-1 rounded-sm border border-line bg-bg0/45 px-2.5 py-2">
-          <span class="text-2xs font-medium text-fg3">
-            {m.preflight_card_outfit_clusters({ count: cardOutfitClusters.length })}
-          </span>
-          <ul class="flex flex-wrap gap-1">
-            {#each cardOutfitClusters as cluster, idx (idx)}
-              {@const rec = cluster as { label?: string; count?: number }}
-              <li class="rounded-sm border border-line2 bg-bg1 px-1.5 py-0.5 font-mono text-2xs text-fg2 tabular-nums">
-                {rec.label ?? `#${idx + 1}`}{#if typeof rec.count === "number"} ({rec.count}){/if}
-              </li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
 
       <label class="flex flex-col gap-1 text-xs text-fg2">
         {m.preflight_card_notes()}
