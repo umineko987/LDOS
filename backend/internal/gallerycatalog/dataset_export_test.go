@@ -161,3 +161,38 @@ func TestRegisterDatasetExportReportsScanFailure(t *testing.T) {
 		t.Fatal(scan)
 	}
 }
+
+func TestDirectoryExportAllowlistIncludesCaptionSidecars(t *testing.T) {
+	s, ctx := testService(t), context.Background()
+	sourceRoot := t.TempDir()
+	targetRoot := t.TempDir()
+
+	picture(t, sourceRoot, "album/a.png")
+	put(t, sourceRoot, "album/a.txt", []byte("1girl, solo"))
+	put(t, sourceRoot, "album/a.caption", []byte("A girl standing by the window."))
+	put(t, sourceRoot, "album/b.CAPTION", []byte("Uppercase caption sidecar."))
+	put(t, sourceRoot, "album/ignored.bin", []byte("binary-data"))
+	put(t, sourceRoot, "album/ignored.json", []byte(`{"skip":true}`))
+
+	sourceID := importScan(t, s, sourceRoot)
+	albumDirID := DirectoryID(sourceID, "album")
+
+	started, err := s.StartDirectoryExport(ctx, []string{albumDirID}, targetRoot, "export-caption-allowlist")
+	must(t, err)
+	result, err := s.WaitDirectoryExport(ctx, str(started, "operation_id"))
+	must(t, err)
+	if str(result, "state") != "completed" || num(result, "copied_file_count") != 4 {
+		t.Fatalf("unexpected directory export result: %+v", result)
+	}
+
+	exportedAlbum := filepath.Join(targetRoot, "album")
+	if !exists(t, exportedAlbum, "a.png") {
+		t.Fatalf("expected exported a.png")
+	}
+	checkDiskText(t, exportedAlbum, "a.txt", "1girl, solo")
+	checkDiskText(t, exportedAlbum, "a.caption", "A girl standing by the window.")
+	checkDiskText(t, exportedAlbum, "b.CAPTION", "Uppercase caption sidecar.")
+	if exists(t, exportedAlbum, "ignored.bin") || exists(t, exportedAlbum, "ignored.json") {
+		t.Fatalf("non-allowlisted files should not be exported")
+	}
+}

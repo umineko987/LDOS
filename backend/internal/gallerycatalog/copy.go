@@ -59,7 +59,7 @@ func discoverFiles(ctx context.Context, root *SafeRoot, relative string, allowli
 				if e = walk(p, dst); e != nil {
 					return e
 				}
-			} else if st.Mode&unix.S_IFMT == unix.S_IFREG && (!allowlist || SupportedImage(entry.Name()) || strings.EqualFold(path.Ext(entry.Name()), ".txt")) {
+			} else if st.Mode&unix.S_IFMT == unix.S_IFREG && (!allowlist || SupportedImage(entry.Name()) || strings.EqualFold(path.Ext(entry.Name()), tagsTrack.extension) || strings.EqualFold(path.Ext(entry.Name()), proseTrack.extension)) {
 				files = append(files, copyInput{p, dst, st})
 			}
 		}
