@@ -186,6 +186,52 @@ func (c *cacheStore) Count(ctx context.Context) int {
 	return n
 }
 
+func (c *cacheStore) LastPackCheckVersion(ctx context.Context) string {
+	if c == nil || c.db == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var version string
+	_ = c.db.QueryRowContext(ctx, "SELECT version FROM pack_check WHERE id = 1").Scan(&version)
+	return version
+}
+
+func (c *cacheStore) RecordPackCheck(ctx context.Context, attemptedAt int64, version string) error {
+	if c == nil || c.db == nil {
+		return errors.New("knowledge cache unavailable")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.db.ExecContext(ctx, `INSERT OR REPLACE INTO pack_check (id, attempted_at, version) VALUES (1, ?, ?)`, attemptedAt, version)
+	return err
+}
+
+func (c *cacheStore) ClaimPackCheck(ctx context.Context, now int64, automatic bool, cutoff int64) (int64, error) {
+	if c == nil || c.db == nil {
+		return 0, errors.New("knowledge cache unavailable")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res, err := c.db.ExecContext(ctx, `INSERT INTO pack_check (id, attempted_at) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET attempted_at = excluded.attempted_at
+		WHERE NOT ? OR attempted_at <= ? OR attempted_at > ?`, now, automatic, cutoff, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (c *cacheStore) SetPackCheckVersion(ctx context.Context, version string, attemptedAt int64) error {
+	if c == nil || c.db == nil {
+		return errors.New("knowledge cache unavailable")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.db.ExecContext(ctx, `UPDATE pack_check SET version = ? WHERE id = 1 AND attempted_at = ?`, version, attemptedAt)
+	return err
+}
+
 func (c *cacheStore) Search(ctx context.Context, query, kind string, limit int) ([]EntitySearchResult, error) {
 	if c == nil || c.db == nil {
 		return nil, nil

@@ -119,13 +119,8 @@ func (s *Service) checkForUpdate(ctx context.Context, automatic bool) error {
 	// Claim the cooldown before contacting the server. Failed startup checks
 	// retain the last known version and do not generate jobs or notifications.
 	now := s.now().Unix()
-	res, err := s.cache.db.ExecContext(ctx, `INSERT INTO pack_check (id, attempted_at) VALUES (1, ?)
-		ON CONFLICT(id) DO UPDATE SET attempted_at = excluded.attempted_at
-		WHERE NOT ? OR attempted_at <= ? OR attempted_at > ?`, now, automatic, now-int64(checkInterval.Seconds()), now)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	n, err := s.cache.ClaimPackCheck(ctx, now, automatic, now-int64(checkInterval.Seconds()))
+	if err != nil || n == 0 {
 		return err
 	}
 	env, err := s.downloads.Resolve(ctx, "knowledge-check-"+rand.Text(), downloads.Overrides{})
@@ -142,8 +137,7 @@ func (s *Service) checkForUpdate(ctx context.Context, automatic bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.cache.db.ExecContext(ctx, `UPDATE pack_check SET version = ? WHERE id = 1 AND attempted_at = ?`, m.Version, now)
-	return err
+	return s.cache.SetPackCheckVersion(ctx, m.Version, now)
 }
 
 func (s *Service) CheckForUpdate(ctx context.Context) (Status, error) {

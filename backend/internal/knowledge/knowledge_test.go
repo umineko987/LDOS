@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -988,5 +989,140 @@ func TestInstallPackBusyReturns409Conflict(t *testing.T) {
 	}
 	if firstErr := <-firstDone; firstErr != nil {
 		t.Fatalf("first install failed: %v", firstErr)
+	}
+}
+
+func TestHotReloadContextCancelRecovery(t *testing.T) {
+	packV1, shaV1 := buildMinimalSeedPack(t, "cancel-1.0.0")
+	packV2, shaV2 := buildMinimalSeedPack(t, "cancel-2.0.0")
+	packV3, _ := buildMinimalSeedPack(t, "cancel-3.0.0")
+
+	// Also produce a gzipped v3 pack to cover the .sqlite.part decompression rename path.
+	v3Raw, err := os.ReadFile(packV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packV3Gz := filepath.Join(t.TempDir(), "seed-cancel-3.0.0.sqlite3.gz")
+	gzFile, err := os.OpenFile(packV3Gz, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzWriter := gzip.NewWriter(gzFile)
+	if _, err := gzWriter.Write(v3Raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzRaw, err := os.ReadFile(packV3Gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzSum := sha256.Sum256(gzRaw)
+	shaV3Gz := hex.EncodeToString(gzSum[:])
+
+	for _, tc := range []struct {
+		name string
+		req  InstallPackRequest
+		want string
+	}{
+		{
+			name: "plain_part_rename",
+			req:  InstallPackRequest{LocalPath: packV2, ExpectedSHA256: shaV2},
+			want: "cancel-2.0.0",
+		},
+		{
+			name: "gzip_sqlite_part_rename",
+			req:  InstallPackRequest{LocalPath: packV3Gz, ExpectedSHA256: shaV3Gz},
+			want: "cancel-3.0.0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _, _ := newTestService(t, Options{})
+			ctx := context.Background()
+
+			if _, err := svc.InstallOrUpdate(ctx, InstallPackRequest{LocalPath: packV1, ExpectedSHA256: shaV1}); err != nil {
+				t.Fatalf("install v1: %v", err)
+			}
+			st, err := svc.InstallOrUpdate(ctx, tc.req)
+			if err != nil {
+				t.Fatalf("hot-reload %s: %v", tc.name, err)
+			}
+			if st.Meta == nil || st.Meta.PackVersion != tc.want {
+				t.Fatalf("unexpected pack status after hot-reload: %+v", st)
+			}
+
+			// Trigger a deterministic mid-query context cancellation against the live pool
+			// so database/sql discards and replaces the underlying connection.
+			h := svc.acquirePack()
+			if h == nil {
+				t.Fatalf("expected active pack handle")
+			}
+			cancelCtx, cancel := context.WithTimeout(ctx, 2*time.Millisecond)
+			var cnt int
+			queryErr := h.db.QueryRowContext(
+				cancelCtx,
+				`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT COUNT(*) FROM cnt`,
+			).Scan(&cnt)
+			cancel()
+			h.release()
+			if queryErr == nil {
+				t.Fatalf("expected mid-query recursive CTE to fail on context timeout")
+			}
+
+			// Also cancel an already-canceled SearchEntities call and verify subsequent queries recover.
+			canceledSearchCtx, cancelSearch := context.WithCancel(ctx)
+			cancelSearch()
+			_, _ = svc.SearchEntities(canceledSearchCtx, "初音未来", "character", 10)
+
+			// All three read paths must succeed on fresh contexts without SQLITE_CANTOPEN (14).
+			searchRes, err := svc.SearchEntities(ctx, "初音未来", "character", 10)
+			if err != nil || !searchRes.Installed || len(searchRes.Items) == 0 {
+				t.Fatalf("SearchEntities after cancel failed: res=%+v err=%v", searchRes, err)
+			}
+			ent, err := svc.GetEntity(ctx, "character", "hatsune_miku")
+			if err != nil || !ent.Installed || !ent.Found || ent.CanonicalTag != "hatsune_miku" {
+				t.Fatalf("GetEntity after cancel failed: ent=%+v err=%v", ent, err)
+			}
+			resolved, err := svc.ResolveTags(ctx, ResolveTagsRequest{Tags: []string{"1girl", "chibi"}})
+			if err != nil || !resolved.Installed || resolved.ByTag["1girl"].LoraSlot != SlotSceneComposition {
+				t.Fatalf("ResolveTags after cancel failed: resolved=%+v err=%v", resolved, err)
+			}
+		})
+	}
+}
+
+func TestStatusNilCacheDoesNotPanic(t *testing.T) {
+	t.Setenv("LDOS_KNOWLEDGE_PACK_URL", "")
+	t.Setenv("LDOS_KNOWLEDGE_PACK_VERSION", "")
+
+	for _, tc := range []struct {
+		name  string
+		cache *cacheStore
+	}{
+		{name: "nil_cache_store", cache: nil},
+		{name: "nil_cache_db", cache: &cacheStore{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &Service{
+				runtimeDir:  t.TempDir(),
+				settingsDir: t.TempDir(),
+				packDir:     t.TempDir(),
+				cache:       tc.cache,
+			}
+			st := svc.Status(context.Background())
+			if st.Installed {
+				t.Fatalf("expected Installed=false, got true")
+			}
+			if st.CacheEntries != 0 {
+				t.Fatalf("expected CacheEntries=0, got %d", st.CacheEntries)
+			}
+			if st.OfficialPackVersion != "" {
+				t.Fatalf("expected empty OfficialPackVersion, got %q", st.OfficialPackVersion)
+			}
+		})
 	}
 }

@@ -260,8 +260,8 @@ func (s *Service) Status(ctx context.Context) Status {
 		cacheEntries = s.cache.Count(ctx)
 	}
 	officialURL, _, officialVersion := s.officialPackConfig()
-	if officialURL == "" {
-		_ = s.cache.db.QueryRowContext(ctx, "SELECT version FROM pack_check WHERE id = 1").Scan(&officialVersion)
+	if officialURL == "" && s.cache != nil {
+		officialVersion = s.cache.LastPackCheckVersion(ctx)
 	}
 	return Status{
 		Installed:              installed,

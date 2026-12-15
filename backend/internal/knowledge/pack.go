@@ -32,6 +32,7 @@ const (
 	defaultPackHFRevision = "main"
 	defaultPackHFFilename = "knowledge.sqlite3"
 	maxPackDownloadBytes  = 2 << 30 // 2 GiB safety cap
+	packReadMaxOpenConns  = 4
 )
 
 // packHandle wraps a read-only SQLite pool with reference counting so
@@ -42,6 +43,7 @@ type packHandle struct {
 	meta   PackMeta
 	counts PackCounts
 	size   int64
+	info   os.FileInfo
 
 	mu      sync.Mutex
 	refs    int
@@ -245,6 +247,69 @@ func openAndValidatePack(ctx context.Context, path string) (*packHandle, error) 
 		meta:   meta,
 		counts: counts,
 		size:   info.Size(),
+		info:   info,
+	}, nil
+}
+
+// openLivePackPool opens a fresh read-only SQLite pool directly on targetPath
+// after atomic rename, verifies that the published regular file matches the
+// validated staging inode and size, and warms a connection before swapping.
+func openLivePackPool(
+	ctx context.Context,
+	targetPath string,
+	stagedInfo os.FileInfo,
+	meta PackMeta,
+	counts PackCounts,
+	size int64,
+) (*packHandle, error) {
+	if err := rejectSymlinks(targetPath); err != nil {
+		return nil, err
+	}
+	f, err := openRegularNoFollow(targetPath)
+	if err != nil {
+		return nil, err
+	}
+	liveInfo, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil {
+		return nil, statErr
+	}
+	if stagedInfo == nil || !os.SameFile(stagedInfo, liveInfo) || liveInfo.Size() != size {
+		return nil, errors.New("published knowledge pack identity changed after rename")
+	}
+
+	liveDB, err := sql.Open("sqlite", sqliteDSN(targetPath, true))
+	if err != nil {
+		return nil, err
+	}
+	liveDB.SetMaxOpenConns(packReadMaxOpenConns)
+	liveDB.SetMaxIdleConns(packReadMaxOpenConns)
+
+	var ok bool
+	defer func() {
+		if !ok {
+			_ = liveDB.Close()
+		}
+	}()
+
+	if err := liveDB.PingContext(ctx); err != nil {
+		return nil, fmt.Errorf("failed to ping live knowledge pack: %w", err)
+	}
+	var version string
+	if err := liveDB.QueryRowContext(ctx, "SELECT pack_version FROM pack_meta LIMIT 1").Scan(&version); err != nil {
+		return nil, fmt.Errorf("failed to query live knowledge pack: %w", err)
+	}
+	if version != meta.PackVersion {
+		return nil, fmt.Errorf("published knowledge pack version mismatch: got %q, want %q", version, meta.PackVersion)
+	}
+
+	ok = true
+	return &packHandle{
+		db:     liveDB,
+		meta:   meta,
+		counts: counts,
+		size:   size,
+		info:   liveInfo,
 	}, nil
 }
 
@@ -270,6 +335,8 @@ func (s *Service) loadInitialPack(ctx context.Context) {
 		s.stateMu.Unlock()
 		return
 	}
+	handle.db.SetMaxOpenConns(packReadMaxOpenConns)
+	handle.db.SetMaxIdleConns(packReadMaxOpenConns)
 	s.swapPack(handle)
 }
 
@@ -444,8 +511,7 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 				return failInstall(http.StatusBadGateway, "knowledge_pack_checksum_mismatch", "指定的 SHA-256 与官方清单不一致")
 			}
 			req.URL, req.ExpectedSHA256 = manifest.URL, manifest.SHA256
-			_, err = s.cache.db.ExecContext(ctx, `INSERT OR REPLACE INTO pack_check (id, attempted_at, version) VALUES (1, ?, ?)`, s.now().Unix(), manifest.Version)
-			if err != nil {
+			if err = s.cache.RecordPackCheck(ctx, s.now().Unix(), manifest.Version); err != nil {
 				return failInstall(http.StatusInternalServerError, "knowledge_check_store_failed", err.Error(), secrets...)
 			}
 		}
@@ -514,8 +580,18 @@ func (s *Service) InstallOrUpdate(ctx context.Context, req InstallPackRequest) (
 	if err := unix.Renameat(dirFD, filepath.Base(sqliteStagingPath), dirFD, PackFileName); err != nil {
 		return failInstall(http.StatusInternalServerError, "knowledge_pack_publish_failed", "发布知识包失败: "+err.Error())
 	}
-	s.swapPack(probeHandle)
+	meta := probeHandle.meta
+	counts := probeHandle.counts
+	size := probeHandle.size
+	stagedInfo := probeHandle.info
+	probeHandle.retire()
 	probeHandle = nil
+
+	liveHandle, err := openLivePackPool(ctx, targetPath, stagedInfo, meta, counts, size)
+	if err != nil {
+		return failInstall(http.StatusInternalServerError, "knowledge_pack_publish_failed", "打开已发布知识包失败: "+err.Error())
+	}
+	s.swapPack(liveHandle)
 	status := s.Status(ctx)
 	status.Installing, status.InstallMessage = false, ""
 	return status, nil
