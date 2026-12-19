@@ -60,6 +60,8 @@ npm run desktop:start
 
 The outputs are `backend/build/ldos-backend` and `desktop/build/linux-amd64/ldos`. Running from source requires the project directory and configuration; model features also need the Python environment.
 
+The artwork lives in [`desktop/static/ldos.svg`](../desktop/static/ldos.svg). The two registration edges (`outer`, `inner`) and selected sample (`proof`) form the `mark`. The `wordmark` is separate. Keep these IDs and coordinate systems intact: the launch screen and sidebar reference the layers directly. After editing, run `npm run brand:generate` from `desktop/` with Playwright Chromium installed or `LDOS_CHROMIUM_PATH` set. Include the regenerated `src-mygo/icon.svg`, `src-mygo/icon.png` and `static/favicon.png` in the change, then run `npm run build`. Normal builds use the checked-in exports.
+
 Use `python3 scripts/desktop_release.py build` to assemble a standalone archive from a clean checkout. Standalone mygo packages and AppImage distribution have not completed release validation. CI, desktop builds and release targets support Linux x86_64 only.
 
 ## Tests

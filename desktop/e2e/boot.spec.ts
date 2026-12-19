@@ -43,6 +43,11 @@ test("宿主报告启动中时显示启动门，就绪且 /healthz 通过后进�
   await expect(gate).toHaveAttribute("data-boot-phase", "starting");
   await expect(gate.getByRole("heading")).toHaveText("正在准备工作台");
   await expect(gate.getByRole("status")).toHaveText("正在启动本地服务");
+  const logo = gate.getByRole("img", { name: "LDOS" });
+  await expect.poll(() => logo.locator("use").evaluateAll((layers) =>
+    layers.length === 2 && layers.every((layer) => (layer as SVGUseElement).getBBox().width > 0),
+  )).toBe(true);
+  expect(await logo.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 
   await setBackend(page, { state: "ready" });
   await expect(page.locator("[data-shell]")).toBeVisible();
@@ -50,7 +55,38 @@ test("宿主报告启动中时显示启动门，就绪且 /healthz 通过后进�
   expect(await page.evaluate(() => window.__invoked)).toContain("Host.RuntimeMetadata");
 });
 
+test("连接期间展示动效，但进入工作台不依赖动画结束", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let release!: () => void;
+  const health = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await mockApi(page, "get", "/healthz", async () => {
+    await health;
+    return { body: HEALTHY };
+  });
+  await page.goto("/");
+  const gate = page.getByTestId("boot-screen");
+  await expect(gate).toHaveAttribute("data-boot-phase", "connecting");
+  await expect(gate.getByRole("status")).toHaveText("正在连接本地服务");
+  await expect(page.locator("[data-shell]")).toHaveCount(0);
+  const paused = await gate.getByRole("img").evaluate((el) => {
+    const animations = el.getAnimations({ subtree: true });
+    for (const animation of animations) animation.pause();
+    return animations.length;
+  });
+  expect(paused).toBeGreaterThan(0);
+  release();
+  await expect(gate).toHaveCount(0);
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar.getByRole("img", { name: "LDOS" })).toBeVisible();
+  await page.getByTestId("sidebar-toggle").click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  await expect(sidebar.getByRole("img", { name: "LDOS" })).toBeVisible();
+});
+
 test("后端启动失败时显示宿主给的原因，恢复后自动进入", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await fakeMyGoHost(page);
   await page.goto("/");
   await setBackend(page, { state: "failed", code: "backend_start_timeout" });
@@ -59,6 +95,7 @@ test("后端启动失败时显示宿主给的原因，恢复后自动进入", as
   await expect(gate).toHaveAttribute("data-boot-phase", "failed");
   await expect(gate.getByRole("heading")).toHaveText("本地服务暂时不可用");
   await expect(gate.getByRole("status")).toHaveText("等待后端启动超时");
+  expect(await gate.getByRole("img").evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 
   await setBackend(page, { state: "ready" });
   await expect(page.locator("[data-shell]")).toBeVisible();

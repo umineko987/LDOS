@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 64" width="232" height="64">
+  <title>LDOS</title>
+  <!-- 64-unit mark: two 14-unit registration edges, 6-unit gutters, one selected proof. -->
+  <g id="mark">
+    <path id="outer" fill="#f0eee9" d="M0 14 14 0V50H64L50 64H0Z"/>
+    <path id="inner" fill="#f0eee9" d="M20 14 34 0V30H64L50 44H20Z"/>
+    <path id="proof" fill="#e6bd75" d="M40 12 52 0H64V12L52 24H40Z"/>
+  </g>
+  <!-- Letter outlines, not a system font. The L and S share the mark's 45° cut. -->
+  <g id="wordmark" transform="translate(84 14.5) scale(.7)" fill="#f0eee9" fill-rule="evenodd">
+    <path d="M0 0H12V39H42L31 50H0Z"/>
+    <path d="M46 0H68C85 0 95 9 95 25S85 50 68 50H46ZM58 10V40H68Q83 40 83 25T68 10Z"/>
+    <path d="M129 -1C146 -1 156 9 156 25S146 51 129 51 102 41 102 25 112 -1 129 -1ZM129 10Q114 10 114 25T129 40 144 25 129 10Z"/>
+    <path d="M163 39.5H192Q199 39.5 199 35T192 30.5H180Q163 30.5 163 15.5Q163 0 181 0H210L199.5 10.5H182Q175 10.5 175 15.5Q175 20 182 20H194Q211 20 211 34.5Q211 50 193 50H163Z"/>
+  </g>
+</svg>

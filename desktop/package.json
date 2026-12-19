@@ -12,6 +12,7 @@
     "dev": "npm run mygo -- dev",
     "dev:web": "vite dev",
     "build": "npm run mygo -- build -platform linux/amd64",
+    "brand:generate": "node scripts/generate-brand.mjs",
     "build:backend": "node scripts/build-backend.mjs",
     "build:web": "vite build && node scripts/externalize-boot.mjs && node scripts/frontend-manifest.mjs",
     "preview": "vite preview",

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 96 96">
+  <title>LDOS</title>
+  <rect x=".5" y=".5" width="95" height="95" rx="22" fill="#181b21" stroke="#383d46"/>
+  <g id="mark" transform="translate(16 16) scale(1)">
+    <path xmlns="http://www.w3.org/2000/svg" id="outer" fill="#f0eee9" d="M0 14 14 0V50H64L50 64H0Z"/>
+    <path xmlns="http://www.w3.org/2000/svg" id="inner" fill="#f0eee9" d="M20 14 34 0V30H64L50 44H20Z"/>
+    <path xmlns="http://www.w3.org/2000/svg" id="proof" fill="#e6bd75" d="M40 12 52 0H64V12L52 24H40Z"/>
+  </g>
+</svg>

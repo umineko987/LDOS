@@ -1,0 +1,16 @@
+/* Paint the registered, motionless logo while the application modules load.
+   The first mounted element replaces it, including on a route error. */
+:root {
+  --launch-width: min(261px, 72vw);
+  --launch-foot: 64px;
+}
+
+#ldos-root:not(:has(> :not(script)))::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  padding-bottom: var(--launch-foot);
+  background: #0b0c0e url("./ldos.svg") center / var(--launch-width) auto no-repeat content-box;
+  background-clip: border-box;
+  pointer-events: none;
+}

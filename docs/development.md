@@ -60,6 +60,7 @@ npm run desktop:start
 
 构建输出为 `backend/build/ldos-backend` 和 `desktop/build/linux-amd64/ldos`。源码运行模式仍需要项目目录和配置；模型功能另需 Python 环境。只移动桌面二进制不会带上这些资源。
 
+品牌母版是 [`desktop/static/ldos.svg`](../desktop/static/ldos.svg)。`mark` 由两道 L 形套准边（`outer`、`inner`）和选中的金色样片（`proof`）组成，`wordmark` 是独立字标。启动画面和侧栏按这些 ID 引用图层，编辑时请保留 ID 和坐标系。改图后在 `desktop/` 执行 `npm run brand:generate`（需要 Playwright Chromium，也可设置 `LDOS_CHROMIUM_PATH`），同步提交生成的 `src-mygo/icon.svg`、`src-mygo/icon.png` 和 `static/favicon.png`，再执行 `npm run build`。普通构建不需要重新导图。
 
 独立发行归档使用 `python3 scripts/desktop_release.py build` 从干净工作区组装。mygo 独立发行包和 AppImage 尚未完成发布验收。CI、桌面构建和发行目标仅维护 Linux x86_64。
 

@@ -4,7 +4,7 @@
   "identifier": "dev.ldos.desktop",
   "version": "0.1.5",
   "main": "./src-mygo",
-  "icon": "static/favicon.png",
+  "icon": "src-mygo/icon.png",
   "devUrl": "http://localhost:1420",
   "devCommand": "npm run build:backend && npm run dev:web",
   "buildCommand": "npm run build:backend && npm run build:web",
