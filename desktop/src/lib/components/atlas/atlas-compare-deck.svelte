@@ -12,10 +12,12 @@
 
   import Segmented from "#lib/components/segmented.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import type { AtlasModel, FlagState } from "#lib/domain/atlas-model.ts";
   import {
     diffTagSets,
+    nextFocusAfterVerdict,
     pickComparePeers,
     type ComparePeerRole,
     type CompareRefMode,
@@ -84,9 +86,9 @@
     onlocate,
   }: Props = $props();
 
-  const STAGE_PAD = 24;
-  // 卡片上下固定框体高度：顶栏 32px + 底部信息与判决条约 92px + 边框 2px，留安全余量保证绝不垂直溢出。
-  const CARD_CHROME = 132;
+  const STAGE_PAD = 20;
+  // 精简上下固定框高：顶栏 32px + 底部单行信息条 38px + 边框余量，释放最大纵向原图画面。
+  const CARD_CHROME = 76;
   const DRAG_SLOP = 4;
   const FILMSTRIP_RADIUS = 36;
 
@@ -94,6 +96,8 @@
   let hostWidth = $state(0);
   let hostHeight = $state(0);
   let zoom = $state.raw<Zoom>(ZOOM_RESET);
+  let peerLimit = $state<1 | 2>(1);
+  let autoAdvance = $state(true);
   let drag: { pointer: number; x: number; y: number; moved: boolean } | null = null;
   let naturalSizes = $state.raw<Record<string, { width: number; height: number }>>({});
 
@@ -103,12 +107,12 @@
     untrack(() => (zoom = ZOOM_RESET));
   });
 
-  const queueSet = $derived(new Set(queueIndices));
   const focusPos = $derived(queueIndices.indexOf(focusIndex));
   const activeFocus = $derived(
     focusPos >= 0 ? focusIndex : queueIndices.length > 0 ? queueIndices[0]! : -1,
   );
   const activePos = $derived(activeFocus >= 0 ? Math.max(0, queueIndices.indexOf(activeFocus)) : -1);
+  const activeMarked = $derived(activeFocus >= 0 ? stagedIds.has(model.ids[activeFocus]!) : false);
 
   const peers = $derived(
     activeFocus >= 0
@@ -120,7 +124,7 @@
           queueIndices,
           stagedDropIds: removedMode ? new Set<string>() : stagedIds,
           customPinnedIndices: customPinned,
-          maxPeers: refMode === "custom" ? 3 : 2,
+          maxPeers: refMode === "custom" ? 3 : peerLimit,
         })
       : [],
   );
@@ -141,7 +145,7 @@
         ],
   );
 
-  // 严格按净可用视口计算等宽等高的对照卡尺寸：优先单行并排，保证卡片完整落在可视区内不溢出。
+  // 默认 1v1 大图并排，严格按净视口计算尺寸，绝不垂直溢出。
   const layout = $derived.by(() => {
     const count = slots.length;
     const innerW = Math.max(0, hostWidth - STAGE_PAD);
@@ -150,12 +154,12 @@
       return { columns: 0, rows: 0, cardWidth: 0, viewportHeight: 0 };
     }
     const singleRowCardW = (innerW - DECK_GAP * (count - 1)) / count;
-    const columns = count <= 2 || singleRowCardW >= 210 ? count : Math.max(2, Math.ceil(count / 2));
+    const columns = count <= 2 || singleRowCardW >= 220 ? count : Math.max(2, Math.ceil(count / 2));
     const rows = Math.ceil(count / columns);
     const maxCardW = Math.floor((innerW - DECK_GAP * (columns - 1)) / columns);
     const maxCardH = Math.floor((innerH - DECK_GAP * (rows - 1)) / rows);
-    const viewportHeight = Math.max(100, maxCardH - CARD_CHROME);
-    const cardWidth = Math.max(180, Math.min(maxCardW, Math.round(viewportHeight * 1.45)));
+    const viewportHeight = Math.max(120, maxCardH - CARD_CHROME);
+    const cardWidth = Math.max(200, Math.min(maxCardW, Math.round(viewportHeight * 1.55)));
     return { columns, rows, cardWidth, viewportHeight };
   });
 
@@ -219,6 +223,20 @@
     onfocuschange(queueIndices[nextPos]!);
   }
 
+  export function decideAndStep(marked: boolean) {
+    if (activeFocus < 0) return;
+    const current = activeFocus;
+    if (removedMode) {
+      ontoggle(current);
+    } else {
+      onsetverdict(current, marked);
+    }
+    if (autoAdvance && queueIndices.length > 1) {
+      const next = nextFocusAfterVerdict(queueIndices, current);
+      if (next >= 0 && next !== current) onfocuschange(next);
+    }
+  }
+
   function recordImageSize(assetId: string, img: HTMLImageElement) {
     if (!img.naturalWidth || !img.naturalHeight) return;
     const prev = naturalSizes[assetId];
@@ -263,34 +281,8 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-bg0" data-testid="atlas-compare-deck">
-  <!-- 并排对照顶部控制条 -->
-  <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-bg1/75 px-4 py-1.5">
-    <div class="flex items-center gap-1">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={activePos <= 0}
-        onclick={() => step(-1)}
-        aria-label={m.viewer_prev()}
-        data-testid="atlas-compare-prev"
-      >
-        <ChevronLeftIcon />
-      </Button>
-      <span class="min-w-[54px] text-center font-mono text-xs text-fg2 tabular-nums" data-testid="atlas-compare-counter">
-        {queueIndices.length ? `${activePos + 1} / ${queueIndices.length}` : "0 / 0"}
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={activePos < 0 || activePos >= queueIndices.length - 1}
-        onclick={() => step(1)}
-        aria-label={m.viewer_next()}
-        data-testid="atlas-compare-next"
-      >
-        <ChevronRightIcon />
-      </Button>
-    </div>
-
+  <!-- 顶部参照策略与同步缩放状态条 -->
+  <div class="flex flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-line bg-bg1/65 px-4 py-1.5">
     <Segmented
       size="xs"
       label={m.atlas_review_view_compare()}
@@ -299,6 +291,19 @@
       onchange={onrefmode}
       data-testid="atlas-compare-mode"
     />
+
+    {#if refMode !== "custom"}
+      <Segmented
+        size="xs"
+        label={m.atlas_compare_single_ref()}
+        value={String(peerLimit) as "1" | "2"}
+        options={[
+          { value: "1", label: m.atlas_compare_single_ref() },
+          { value: "2", label: m.atlas_compare_more_refs() },
+        ]}
+        onchange={(next) => (peerLimit = next === "2" ? 2 : 1)}
+      />
+    {/if}
 
     <span class="hidden text-2xs text-fg3 xl:inline">{m.atlas_compare_sync_hint()}</span>
 
@@ -314,7 +319,7 @@
     </div>
   </div>
 
-  <!-- 主同步缩放画布 -->
+  <!-- 主同步缩放双图审片画布 -->
   {#if activeFocus < 0}
     <div class="flex flex-1 items-center justify-center p-8 text-sm text-fg3">{m.atlas_compare_empty()}</div>
   {:else}
@@ -322,7 +327,7 @@
       bind:this={host}
       bind:clientWidth={hostWidth}
       bind:clientHeight={hostHeight}
-      class="relative flex min-h-0 flex-1 flex-wrap content-center items-start justify-center overflow-hidden p-3"
+      class="relative flex min-h-0 flex-1 flex-wrap content-center items-start justify-center overflow-hidden p-2.5"
       style:gap={`${DECK_GAP}px`}
       role="group"
       aria-label={m.atlas_review_view_compare()}
@@ -338,7 +343,6 @@
           {@const assetId = model.ids[slot.index]!}
           {@const name = model.names[slot.index] ?? assetId}
           {@const marked = stagedIds.has(assetId)}
-          {@const inQueue = queueSet.has(slot.index)}
           {@const peerTags = slot.isCandidate ? focusTags : tagsOf(slot.index)}
           {@const tagDiff = slot.isCandidate || !focusTags.length || !peerTags.length ? null : diffTagSets(focusTags, peerTags)}
           {@const cluster = model.clusters[slot.index]!}
@@ -361,8 +365,8 @@
             data-testid={slot.isCandidate ? "atlas-compare-candidate" : "atlas-compare-peer"}
             data-asset={assetId}
           >
-            <!-- 卡顶：角色身份 + 原图/定位按钮 -->
-            <div class="flex h-8 flex-none items-center gap-1.5 border-b border-line bg-bg2/70 px-2">
+            <!-- 卡顶：角色身份 + 关键指标 + 原图/定位按钮 -->
+            <div class="flex h-8 flex-none items-center gap-1.5 border-b border-line bg-bg2/70 px-2.5">
               <span
                 class={cn(
                   "shrink-0 rounded-sm border px-1.5 py-0 text-2xs font-medium",
@@ -374,7 +378,17 @@
                 {roleLabel(slot.role)}
               </span>
 
-              {#if slot.distance !== null && Number.isFinite(slot.distance)}
+              {#if slot.isCandidate}
+                {#if model.lens === "style" && Number.isFinite(styleDist)}
+                  <span class="shrink-0 font-mono text-[10px] text-fg3 tabular-nums">
+                    {m.atlas_style_distance_metric({ dist: styleDist.toFixed(3) })}
+                  </span>
+                {:else if outlierScore >= model.outlierThreshold}
+                  <span class="shrink-0 font-mono text-[10px] font-medium text-warn tabular-nums">
+                    {m.atlas_outlier_score({ score: outlierScore.toFixed(2) })}
+                  </span>
+                {/if}
+              {:else if slot.distance !== null && Number.isFinite(slot.distance)}
                 <span class="shrink-0 font-mono text-[10px] text-fg3 tabular-nums">
                   {m.atlas_compare_dist({ dist: slot.distance.toFixed(2) })}
                 </span>
@@ -443,94 +457,30 @@
               />
             </div>
 
-            <!-- 底部诊断信息、标签差异与留/删判决条 -->
-            <div class="flex flex-none flex-col gap-1.5 border-t border-line bg-bg1 px-2.5 py-2 text-2xs">
-              <div class="flex min-w-0 items-center gap-1.5">
-                <span class="min-w-0 flex-1 truncate font-medium text-fg" title={name}>{name}</span>
-                <span class="size-2 shrink-0 rounded-full" style:background={swatch(cluster)} aria-hidden="true"></span>
-                <span class="max-w-[96px] truncate text-fg3">{clusterLabel(cluster)}</span>
-              </div>
+            <!-- 单行清爽元信息与特征词差异条 -->
+            <div class="flex h-9 flex-none items-center gap-1.5 border-t border-line bg-bg1 px-2.5 text-2xs">
+              <span class="min-w-0 flex-1 truncate font-medium text-fg" title={name}>{name}</span>
+              <span class="size-2 shrink-0 rounded-full" style:background={swatch(cluster)} aria-hidden="true"></span>
+              <span class="max-w-[96px] truncate text-fg3">{clusterLabel(cluster)}</span>
+              {#if dateText}<span class="shrink-0 font-mono text-[10px] text-fg3 tabular-nums">{dateText}</span>{/if}
+              {#if authorText}
+                <span class="hidden max-w-[84px] truncate text-fg3 sm:inline">{authorText}</span>
+              {:else if siteText}
+                <span class="hidden shrink-0 text-fg3 sm:inline">{siteText}</span>
+              {/if}
 
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-fg3 tabular-nums">
-                <span class={outlierScore >= model.outlierThreshold ? "font-medium text-warn" : ""}>
-                  {m.atlas_outlier_score({ score: outlierScore.toFixed(2) })}
-                </span>
-                {#if model.lens === "style" && Number.isFinite(styleDist)}
-                  <span>{m.atlas_style_distance_metric({ dist: styleDist.toFixed(3) })}</span>
-                {/if}
-                {#if dateText}<span>{dateText}</span>{/if}
-                {#if authorText}<span class="truncate font-sans">{authorText}</span>{/if}
-                {#if siteText}<span class="font-sans">{siteText}</span>{/if}
-              </div>
-
-              {#if tagDiff}
-                <div class="flex flex-wrap items-center gap-1">
-                  <span class="rounded-sm border border-line bg-bg2 px-1 py-0 font-mono text-[10px] text-fg3 tabular-nums">
-                    {m.atlas_compare_diff_shared({ count: tagDiff.shared.length })}
-                  </span>
+              {#if tagDiff && (tagDiff.onlyFocus.length > 0 || tagDiff.onlyPeer.length > 0)}
+                <div class="hidden items-center gap-1 xl:flex">
                   {#each tagDiff.onlyFocus.slice(0, 2) as tag (tag)}
                     <span class="rounded-sm border border-ok/30 bg-ok-12 px-1 py-0 font-mono text-[10px] text-ok" title={m.atlas_compare_diff_only_focus()}>
                       +{tag}
                     </span>
                   {/each}
-                  {#each tagDiff.onlyPeer.slice(0, 2) as tag (tag)}
+                  {#each tagDiff.onlyPeer.slice(0, 1) as tag (tag)}
                     <span class="rounded-sm border border-info/30 bg-info-12 px-1 py-0 font-mono text-[10px] text-info" title={m.atlas_compare_diff_only_ref()}>
                       {tag}
                     </span>
                   {/each}
-                </div>
-              {/if}
-
-              {#if slot.isCandidate}
-                <div class="flex items-center gap-1.5 pt-0.5">
-                  {#if removedMode}
-                    <Button
-                      size="xs"
-                      class="flex-1"
-                      variant={marked ? "primary" : "outline"}
-                      onclick={() => ontoggle(slot.index)}
-                      data-testid="atlas-compare-verdict"
-                    >
-                      <RotateCcwIcon />{marked ? m.atlas_review_stamp_restore() : m.atlas_review_flip_to_restore()}
-                    </Button>
-                  {:else}
-                    <Button
-                      size="xs"
-                      class={cn("flex-1", !marked ? "border-ok/45 bg-ok-12 text-ok hover:bg-ok-12" : "text-fg3")}
-                      variant={!marked ? "secondary" : "outline"}
-                      onclick={() => onsetverdict(slot.index, false)}
-                      data-testid="atlas-compare-keep"
-                    >
-                      <CheckIcon />{m.atlas_review_stamp_keep()} <Kbd>K</Kbd>
-                    </Button>
-                    <Button
-                      size="xs"
-                      class={cn("flex-1", !marked && "text-fg2 hover:text-danger")}
-                      variant={marked ? "destructive" : "outline"}
-                      onclick={() => onsetverdict(slot.index, true)}
-                      data-testid="atlas-compare-drop"
-                    >
-                      <XIcon />{m.atlas_review_stamp_drop()} <Kbd>X</Kbd>
-                    </Button>
-                  {/if}
-                </div>
-              {:else if inQueue}
-                <div class="flex items-center pt-0.5">
-                  <Button
-                    size="xs"
-                    class="w-full"
-                    variant={removedMode ? (marked ? "primary" : "outline") : marked ? "destructive" : "outline"}
-                    onclick={() => ontoggle(slot.index)}
-                    data-testid="atlas-compare-peer-toggle"
-                  >
-                    {#if removedMode}
-                      {marked ? m.atlas_review_stamp_restore() : m.atlas_review_flip_to_restore()}
-                    {:else if marked}
-                      <XIcon />{m.atlas_review_stamp_drop()}
-                    {:else}
-                      <CheckIcon />{m.atlas_review_stamp_keep()}
-                    {/if}
-                  </Button>
                 </div>
               {/if}
             </div>
@@ -547,12 +497,79 @@
         {/if}
       {/if}
     </div>
+
+    <!-- 居中即判即走操作台：翻页 + 保留/移除主判决 + 自动推进开关 -->
+    <div class="flex flex-none flex-wrap items-center justify-center gap-2 border-t border-line bg-bg1/85 px-4 py-2">
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={activePos <= 0}
+        onclick={() => step(-1)}
+        aria-label={m.viewer_prev()}
+        data-testid="atlas-compare-prev"
+      >
+        <ChevronLeftIcon />
+      </Button>
+
+      <span class="min-w-[56px] text-center font-mono text-xs text-fg2 tabular-nums" data-testid="atlas-compare-counter">
+        {queueIndices.length ? `${activePos + 1} / ${queueIndices.length}` : "0 / 0"}
+      </span>
+
+      {#if removedMode}
+        <Button
+          size="sm"
+          class="min-w-[144px]"
+          variant={activeMarked ? "primary" : "outline"}
+          onclick={() => decideAndStep(!activeMarked)}
+          data-testid="atlas-compare-verdict"
+        >
+          <RotateCcwIcon />{activeMarked ? m.atlas_review_stamp_restore() : m.atlas_review_flip_to_restore()} <Kbd>X</Kbd>
+        </Button>
+      {:else}
+        <Button
+          size="sm"
+          class={cn("min-w-[124px]", !activeMarked ? "border-ok/45 bg-ok-12 text-ok hover:bg-ok-12" : "text-fg2")}
+          variant={!activeMarked ? "secondary" : "outline"}
+          onclick={() => decideAndStep(false)}
+          data-testid="atlas-compare-keep"
+        >
+          <CheckIcon />{m.atlas_review_stamp_keep()} <Kbd>K</Kbd>
+        </Button>
+        <Button
+          size="sm"
+          class="min-w-[124px]"
+          variant={activeMarked ? "destructive" : "outline"}
+          onclick={() => decideAndStep(true)}
+          data-testid="atlas-compare-drop"
+        >
+          <XIcon />{m.atlas_review_stamp_drop()} <Kbd>X</Kbd>
+        </Button>
+      {/if}
+
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={activePos < 0 || activePos >= queueIndices.length - 1}
+        onclick={() => step(1)}
+        aria-label={m.viewer_next()}
+        data-testid="atlas-compare-next"
+      >
+        <ChevronRightIcon />
+      </Button>
+
+      {#if queueIndices.length > 1}
+        <label class="ml-2 inline-flex cursor-pointer items-center gap-1.5 text-2xs text-fg2 select-none">
+          <Checkbox checked={autoAdvance} onCheckedChange={(val) => (autoAdvance = val === true)} />
+          <span>{m.atlas_compare_auto_advance()}</span>
+        </label>
+      {/if}
+    </div>
   {/if}
 
   <!-- 底部队列胶片导航条 -->
   {#if queueIndices.length > 0}
     <nav
-      class="flex h-[74px] flex-none items-center gap-1.5 overflow-x-auto border-t border-line bg-bg1/85 px-3"
+      class="flex h-[68px] flex-none items-center gap-1.5 overflow-x-auto border-t border-line bg-bg1 px-3"
       aria-label={m.viewer_strip()}
       data-testid="atlas-compare-strip"
     >
@@ -565,7 +582,7 @@
           <button
             type="button"
             class={cn(
-              "relative block h-13 w-11 overflow-hidden rounded-sm border bg-bg0 transition-opacity duration-(--t-color)",
+              "relative block h-12 w-10 overflow-hidden rounded-sm border bg-bg0 transition-opacity duration-(--t-color)",
               isCurrent
                 ? "border-gold ring-1 ring-gold/60"
                 : marked && !removedMode

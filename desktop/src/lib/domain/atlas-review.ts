@@ -580,6 +580,93 @@ export function filterReviewIndices(
   return indices.filter((index) => stagedIds.has(model.ids[index]!) === wantMarked);
 }
 
+/** 判断关注队列是否适合展示「最远点多样性抽稀（只留差异最大的 N 张）」控件。 */
+export function supportsDiversitySampling(kind: AttentionQueueKind): boolean {
+  return (
+    kind === "over_cluster" ||
+    kind === "same_face" ||
+    kind === "form_dominant" ||
+    kind === "cluster" ||
+    kind === "selection"
+  );
+}
+
+/** 统计单个关注队列当前已暂存的待移除（或已移除队列中的待恢复）张数。 */
+export function countQueueStagedMarks(
+  model: AtlasModel,
+  queue: Pick<AttentionQueue, "indices" | "removedMode">,
+  stagedDropIds: ReadonlySet<string>,
+  stagedRestoreIds: ReadonlySet<string>,
+): number {
+  const target = queue.removedMode ? stagedRestoreIds : stagedDropIds;
+  if (target.size === 0) return 0;
+  let count = 0;
+  for (const idx of queue.indices) {
+    const aid = model.ids[idx];
+    if (aid !== undefined && target.has(aid)) count += 1;
+  }
+  return count;
+}
+
+export interface BuildReferencePairMapInput {
+  readonly model: AtlasModel;
+  readonly indices: readonly number[];
+  readonly queueKind: AttentionQueueKind;
+  readonly defaultRefMode: CompareRefMode;
+  readonly pending: Pick<FlagState, "pendingRemoved" | "pendingRestored">;
+  readonly stagedDropIds: ReadonlySet<string>;
+}
+
+/**
+ * 为队列内每张图片预计算一张「最佳配对参照图」，供列表卡片脚标、留/删对照联动高亮与右侧同屏对照镜使用：
+ * - 若该图当前被标为待移除，优先配对「最相近的已保留图」，直观解释为什么可以放心移除；
+ * - 否则按队列性质配对核心基准图（离群/画风偏离/长尾）或同组最近保留图。
+ */
+export function buildReferencePairMap(input: BuildReferencePairMapInput): Map<number, ComparePeer> {
+  const { model, indices, queueKind, defaultRefMode, pending, stagedDropIds } = input;
+  const out = new Map<number, ComparePeer>();
+  if (!indices.length) return out;
+
+  const preferCore =
+    queueKind === "outliers" ||
+    queueKind === "style_far" ||
+    queueKind === "form_tail" ||
+    defaultRefMode === "core_reference";
+
+  for (const idx of indices) {
+    if (idx < 0 || idx >= model.count) continue;
+    const isMarkedDrop = stagedDropIds.has(model.ids[idx]!);
+    const mode: CompareRefMode = isMarkedDrop
+      ? preferCore && queueKind !== "era_window"
+        ? "core_reference"
+        : "nearest_kept"
+      : defaultRefMode === "custom"
+        ? "nearest_kept"
+        : defaultRefMode;
+    const peers = pickComparePeers({
+      model,
+      focusIndex: idx,
+      mode,
+      pending,
+      queueIndices: indices,
+      stagedDropIds,
+      customPinnedIndices: [],
+      maxPeers: 1,
+    });
+    if (peers[0]) out.set(idx, peers[0]);
+  }
+  return out;
+}
+
+/** 在逐张大图审片中做出留/删判决后，计算自动前进的下一张焦点下标（已在末尾则停留在末尾）。 */
+export function nextFocusAfterVerdict(queueIndices: readonly number[], currentFocus: number): number {
+  if (!queueIndices.length) return -1;
+  const pos = queueIndices.indexOf(currentFocus);
+  if (pos < 0) return queueIndices[0]!;
+  if (pos + 1 < queueIndices.length) return queueIndices[pos + 1]!;
+  return queueIndices[pos]!;
+}
+
 /** 比较两张图的标签集合，提炼共有标签与各自独有标签（用于并排对照判断训练增量价值）。 */
 export function diffTagSets(focusTags: readonly string[], peerTags: readonly string[]): TagDiffResult {
   const norm = (tag: string) => tag.trim().toLowerCase().replace(/_/g, " ");

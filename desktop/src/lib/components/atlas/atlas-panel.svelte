@@ -17,6 +17,7 @@
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import type { AtlasLens, AtlasModel } from "#lib/domain/atlas-model.ts";
   import type { KeepPlan } from "#lib/domain/atlas-ops.ts";
+  import type { AttentionQueue } from "#lib/domain/atlas-review.ts";
   import {
     hasAuthorCoverage,
     type BackfillQuerySuggestion,
@@ -41,6 +42,7 @@
     selection: { readonly live: readonly number[]; readonly removed: readonly number[] };
     keepN: number;
     plan: KeepPlan | null;
+    flaggedQueues?: readonly AttentionQueue[];
     styleFarIndices?: readonly number[];
     showRemoved: boolean;
     busy: boolean;
@@ -69,6 +71,7 @@
     onopenreviewstylefar?: () => void;
     onopenreviewsameface?: (clusterId: number, assetIds: readonly string[]) => void;
     onopenreviewform?: (clusterId: string | number, label: string, assetIds: readonly string[], status: FormClusterStatus) => void;
+    onopenqueue?: (queue: AttentionQueue) => void;
     oninspectselection?: (index: number) => void;
   }
 
@@ -82,6 +85,7 @@
     selection,
     keepN,
     plan,
+    flaggedQueues = [],
     styleFarIndices = [],
     showRemoved,
     busy,
@@ -110,6 +114,7 @@
     onopenreviewstylefar,
     onopenreviewsameface,
     onopenreviewform,
+    onopenqueue,
     oninspectselection,
   }: Props = $props();
 
@@ -158,6 +163,11 @@
   ]);
 
   const selectedCount = $derived(selection.live.length + selection.removed.length);
+  const crossTabQueues = $derived(
+    flaggedQueues.filter(
+      (q) => q.kind === "same_face" || q.kind === "form_tail" || q.kind === "form_dominant" || q.kind === "era_window",
+    ),
+  );
   const previewIndices = $derived(
     (selection.live.length ? selection.live : selection.removed).slice(0, MAX_PREVIEW_STRIP),
   );
@@ -395,6 +405,49 @@
             </Button>
           {/if}
         </div>
+      </section>
+    {:else if flaggedQueues.length > 0 && onopenqueue}
+      <section
+        class="flex flex-col gap-2.5 rounded-lg border border-line2 bg-bg2/85 p-3"
+        data-testid="atlas-attention-inbox"
+      >
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center gap-1.5">
+            <span class="size-2 shrink-0 rounded-full bg-warn" aria-hidden="true"></span>
+            <h3 class="text-xs font-semibold text-fg">
+              {m.atlas_attention_banner_title({ count: flaggedQueues.length })}
+            </h3>
+          </div>
+          <p class="text-2xs leading-4 text-fg2">{m.atlas_attention_banner_desc()}</p>
+        </div>
+
+        <Button
+          variant="primary"
+          size="sm"
+          class="w-full"
+          onclick={() => onopenqueue(flaggedQueues[0]!)}
+          data-testid="atlas-start-guided-review"
+        >
+          <Columns2Icon />
+          {m.atlas_attention_banner_start()}
+          <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">R</Kbd>
+        </Button>
+
+        {#if crossTabQueues.length > 0}
+          <div class="flex flex-col gap-1 border-t border-line/80 pt-2">
+            {#each crossTabQueues as q (q.id)}
+              <button
+                type="button"
+                class="flex items-center gap-1.5 rounded-sm px-2 py-1 text-left text-xs text-fg2 transition-colors hover:bg-bg3 hover:text-fg"
+                onclick={() => onopenqueue(q)}
+              >
+                <span class="size-1.5 shrink-0 rounded-full {q.severity === 'high' ? 'bg-danger' : 'bg-warn'}" aria-hidden="true"></span>
+                <span class="min-w-0 flex-1 truncate">{q.label}</span>
+                <span class="shrink-0 font-mono text-2xs text-fg3 tabular-nums">{q.indices.length}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </section>
     {/if}
 

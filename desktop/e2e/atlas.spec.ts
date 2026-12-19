@@ -631,3 +631,48 @@ test("审查工作台：过占比簇分栏逐张改判、离群图并排对照�
   await page.getByTestId("atlas-review-commit").click();
   await expect.poll(() => backend.removed.has("o1")).toBe(true);
 });
+
+test("一键逐项核查：同屏对照镜联动参照高亮、跨关注项保留暂存与双图即判即走", async ({ page }) => {
+  await forceRenderer(page, "canvas2d");
+  const backend = await mockReadyBackend(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openAtlas(page);
+
+  // 图谱总览顶部直接呈现待核查入口，一键进入首个过占比问题并自动展开留/删对照与右侧同屏对照镜。
+  await expect(page.getByTestId("atlas-attention-inbox")).toBeVisible();
+  await page.getByTestId("atlas-start-guided-review").click();
+
+  await expect(page.getByTestId("atlas-page")).toHaveAttribute("data-workspace", "review");
+  await expect(page.getByTestId("atlas-review-workbench")).toHaveAttribute("data-subview", "split");
+  await expect(page.getByTestId("atlas-proof-inspector")).toBeVisible();
+  await expect(page.getByTestId("atlas-review-keep-n")).toBeVisible();
+
+  const firstDrop = page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card").first();
+  await firstDrop.hover();
+  await expect(firstDrop).toContainText("相近保留：");
+  await expect(page.locator('[data-testid="atlas-review-card"][data-ref-peer="true"]')).toHaveCount(1);
+
+  const overDropCount = await page.getByTestId("atlas-split-drop").getByTestId("atlas-review-card").count();
+  expect(overDropCount).toBeGreaterThan(1);
+
+  // 切换到离群图队列：不丢失过占比簇的暂存决定，且离群队列不再渲染无意义的抽稀数字框。
+  await page.locator('[data-testid="atlas-queue-item"][data-queue-id="outliers"]').click();
+  await expect(page.getByTestId("atlas-review-keep-n")).toHaveCount(0);
+  await expect(page.locator('[data-testid="atlas-queue-item"][data-queue-id="over:0"]')).toContainText(`−${overDropCount}`);
+
+  // 在离群队列再标记 o1 待移除，底部确认按钮汇总跨队列全部暂存数并一次性提交。
+  await page.getByTestId("atlas-review-card").first().locator("button").first().click();
+  await expect(page.getByTestId("atlas-review-commit")).toContainText(`确认移除 ${overDropCount + 1} 张`);
+
+  // 回到过占比簇进入 1v1 逐张大图审片，默认仅展示 1 张最佳参照图，点击「保留」自动推进到下一张。
+  await page.locator('[data-testid="atlas-queue-item"][data-queue-id="over:0"]').click();
+  await page.getByTestId("atlas-review-subview").locator('[data-value="compare"]').click();
+  await expect(page.getByTestId("atlas-compare-deck")).toBeVisible();
+  await expect(page.getByTestId("atlas-compare-peer")).toHaveCount(1);
+  await expect(page.getByTestId("atlas-compare-counter")).toHaveText("1 / 12");
+  await page.getByTestId("atlas-compare-keep").click();
+  await expect(page.getByTestId("atlas-compare-counter")).toHaveText("2 / 12");
+
+  await page.getByTestId("atlas-review-commit").click();
+  await expect.poll(() => backend.removed.has("o1")).toBe(true);
+});

@@ -111,9 +111,11 @@
   let workspaceMode = $state<WorkspaceMode>("map");
   let colorMode = $state<AtlasColorMode>("cluster");
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
+  let hasManualSelection = $state(false);
   let stagedDropIds = $state.raw<ReadonlySet<string>>(new Set());
   let suggestedDropIds = $state.raw<ReadonlySet<string>>(new Set());
   let stagedRestoreIds = $state.raw<ReadonlySet<string>>(new Set());
+  let seededQueueIds = $state.raw<ReadonlySet<string>>(new Set());
   let activeQueueId = $state<string | null>(null);
   let customClusterQueueId = $state<number | null>(null);
   let customFormQueue = $state.raw<{ readonly id: string; readonly label: string; readonly assetIds: readonly string[]; readonly status: FormClusterStatus; readonly clusterId?: number } | null>(null);
@@ -197,6 +199,7 @@
     customFormQueue = null;
     eraDraft = null;
     stagedRestoreIds = new Set();
+    seededQueueIds = new Set();
     reviewSubView = "grid";
     reviewFocusIndex = -1;
     reviewRangeAnchor = null;
@@ -211,11 +214,10 @@
     const hadSelection = selectedIds.size > 0;
     lens = next;
     plan = null;
-    stagedDropIds = new Set();
-    suggestedDropIds = new Set();
     eraDraft = null;
     customClusterQueueId = null;
     customFormQueue = null;
+    seededQueueIds = new Set();
     job = null;
     runError = null;
     carriedSelection = hadSelection;
@@ -248,12 +250,24 @@
   });
   const selection = $derived(model ? partitionSelection(model, pending, selected) : { live: [], removed: [] });
 
-  // 地图上的红圈标记直接反映当前暂存待移除项（包含多样性预览与审查台改判）。
+  // 地图上的红圈标记直接反映当前全部存活暂存待移除项（跨队列与跨视图持久保留）。
+  const liveStagedDropIndices = $derived.by(() => {
+    const out = new Set<number>();
+    if (!model) return out;
+    for (const assetId of stagedDropIds) {
+      const idx = model.indexOf.get(assetId);
+      if (idx !== undefined && !isRemoved(model, pending, idx)) out.add(idx);
+    }
+    return out;
+  });
+
   const dropIndices = $derived.by(() => {
     if (!model) return new Set<number>();
-    if (stagedDropIds.size > 0) return indicesOf(stagedDropIds, model);
+    if (liveStagedDropIndices.size > 0) return liveStagedDropIndices;
     return new Set(activePlan?.drop ?? []);
   });
+
+  const globalDropCount = $derived(liveStagedDropIndices.size);
 
   // 切透镜或换选区后让 keepN 保持合法范围。
   $effect(() => {
@@ -380,7 +394,7 @@
       model,
       pending,
       liveTotal,
-      selectedLive: selection.live,
+      selectedLive: hasManualSelection ? selection.live : [],
       coverage: coverageReport,
       sameFaceAudit: sameFaceQ.data ?? null,
       eraDraft,
@@ -477,10 +491,11 @@
     });
   });
 
-  // 统计当前图谱上程序指出的关注项总数（不含普通选区和已移除）。
-  const flaggedAttentionCount = $derived(
-    attentionQueues.filter((q) => q.kind !== "selection" && q.kind !== "removed" && q.kind !== "cluster").length,
+  // 统计当前图谱上程序指出的关注项（不含普通选区、自选簇和已移除）。
+  const flaggedOnlyQueues = $derived(
+    attentionQueues.filter((q) => q.kind !== "selection" && q.kind !== "removed" && q.kind !== "cluster"),
   );
+  const flaggedAttentionCount = $derived(flaggedOnlyQueues.length);
 
   const lensOptions = $derived<{ value: AtlasLens; label: string }[]>([
     { value: "content", label: m.atlas_lens_content() },
@@ -492,10 +507,10 @@
     {
       value: "review",
       label:
-        selectedIds.size > 0
-          ? m.atlas_mode_review_count({ count: selectedIds.size })
-          : flaggedAttentionCount > 0
-            ? m.atlas_mode_review_count({ count: flaggedAttentionCount })
+        flaggedAttentionCount > 0
+          ? m.atlas_mode_review_count({ count: flaggedAttentionCount })
+          : hasManualSelection && selectedIds.size > 0
+            ? m.atlas_mode_review_count({ count: selectedIds.size })
             : m.atlas_mode_review(),
     },
   ]);
@@ -543,10 +558,12 @@
     const next = applySelection(selected, indices, mode);
     const current = model;
     selectedIds = new Set([...next].map((index) => current.ids[index]!));
+    hasManualSelection = next.size > 0;
     carriedSelection = false;
     plan = null;
     stagedDropIds = new Set();
     suggestedDropIds = new Set();
+    seededQueueIds = new Set();
     const live = partitionSelection(current, pending, next).live.length;
     keepN = Math.max(1, Math.min(live, keep ?? Math.round(live / 2)));
   }
@@ -577,9 +594,18 @@
 
   function clearSelection() {
     selectedIds = new Set();
+    hasManualSelection = false;
     stagedDropIds = new Set();
     suggestedDropIds = new Set();
+    seededQueueIds = new Set();
     carriedSelection = false;
+    plan = null;
+  }
+
+  function clearStagedDrops() {
+    stagedDropIds = new Set();
+    suggestedDropIds = new Set();
+    seededQueueIds = new Set();
     plan = null;
   }
 
@@ -628,24 +654,29 @@
     }
 
     if (!options.preserveStaged) {
-      // 同步选中集合，使地图返回时保持一致。
-      selectedIds = new Set(queue.indices.map((idx) => model!.ids[idx]!));
-      if (queue.initialDropIndices?.length) {
-        const drops = new Set(idsOf(queue.initialDropIndices));
-        stagedDropIds = drops;
-        suggestedDropIds = new Set(drops);
-        plan = null;
-      } else if (queue.kind === "over_cluster" && model.vectors && queue.suggestedKeepCount && queue.indices.length >= 2) {
-        keepN = queue.suggestedKeepCount;
-        const result = keepDiverse(model, queue.indices, queue.suggestedKeepCount);
-        plan = result ? { ...result, model } : null;
-        const drops = result ? new Set(idsOf(result.drop)) : new Set<string>();
-        stagedDropIds = drops;
-        suggestedDropIds = new Set(drops);
+      // 不伪造地图选区，仅保留用户真实框选，并跨关注项保留已标记的暂存决定。
+      if (!seededQueueIds.has(queue.id)) {
+        if (queue.initialDropIndices?.length) {
+          const added = idsOf(queue.initialDropIndices);
+          stagedDropIds = new Set([...stagedDropIds, ...added]);
+          suggestedDropIds = new Set([...suggestedDropIds, ...added]);
+          seededQueueIds = new Set([...seededQueueIds, queue.id]);
+          plan = null;
+        } else if (queue.kind === "over_cluster" && model.vectors && queue.suggestedKeepCount && queue.indices.length >= 2) {
+          keepN = queue.suggestedKeepCount;
+          const result = keepDiverse(model, queue.indices, queue.suggestedKeepCount);
+          plan = result ? { ...result, model } : null;
+          if (result) {
+            const added = idsOf(result.drop);
+            stagedDropIds = new Set([...stagedDropIds, ...added]);
+            suggestedDropIds = new Set([...suggestedDropIds, ...added]);
+          }
+          seededQueueIds = new Set([...seededQueueIds, queue.id]);
+        } else {
+          plan = null;
+          keepN = Math.max(1, Math.min(queue.indices.length, queue.suggestedKeepCount ?? Math.round(queue.indices.length / 2)));
+        }
       } else {
-        plan = null;
-        stagedDropIds = new Set();
-        suggestedDropIds = new Set();
         keepN = Math.max(1, Math.min(queue.indices.length, queue.suggestedKeepCount ?? Math.round(queue.indices.length / 2)));
       }
     }
@@ -734,9 +765,6 @@
     });
     if (!indices.length) return;
     activeQueueId = `form-custom:${clusterId}`;
-    selectedIds = new Set(indices.map((idx) => model!.ids[idx]!));
-    stagedDropIds = new Set();
-    suggestedDropIds = new Set();
     plan = null;
     reviewFocusIndex = indices[0] ?? -1;
     compareRefMode = "queue_peers";
@@ -755,9 +783,6 @@
     const members = clusterMembers(model, clusterId, (idx) => !isRemoved(model, pending, idx));
     if (!members.length) return;
     activeQueueId = `cluster:${clusterId}`;
-    selectedIds = new Set(members.map((idx) => model!.ids[idx]!));
-    stagedDropIds = new Set();
-    suggestedDropIds = new Set();
     plan = null;
     keepN = Math.max(1, Math.min(members.length, keepTarget(liveTotal, members.length, model.shareThreshold)));
     reviewFocusIndex = members[0] ?? -1;
@@ -784,10 +809,17 @@
     const combined = [...excludedIndices, ...includedIndices];
     if (!combined.length) return;
     activeQueueId = "era-window";
-    selectedIds = new Set(combined.map((idx) => model!.ids[idx]!));
-    const drops = new Set(idsOf(excludedIndices));
-    stagedDropIds = drops;
-    suggestedDropIds = new Set(drops);
+    const drops = idsOf(excludedIndices);
+    const combinedIds = new Set(idsOf(combined));
+    const nextDrops = new Set([...stagedDropIds].filter((aid) => !combinedIds.has(aid)));
+    const nextSuggested = new Set([...suggestedDropIds].filter((aid) => !combinedIds.has(aid)));
+    for (const aid of drops) {
+      nextDrops.add(aid);
+      nextSuggested.add(aid);
+    }
+    stagedDropIds = nextDrops;
+    suggestedDropIds = nextSuggested;
+    seededQueueIds = new Set([...seededQueueIds, "era-window"]);
     plan = null;
     reviewFocusIndex = excludedIndices[0] ?? includedIndices[0] ?? -1;
     compareRefMode = "core_reference";
@@ -893,29 +925,29 @@
     const result = keepDiverse(model, indices, keepN);
     if (!result) return;
     plan = { ...result, model };
-    const drops = new Set(idsOf(result.drop));
-    stagedDropIds = drops;
-    suggestedDropIds = new Set(drops);
+    const scopeIds = new Set(idsOf(indices));
+    const nextDrops = new Set([...stagedDropIds].filter((aid) => !scopeIds.has(aid)));
+    const nextSuggested = new Set([...suggestedDropIds].filter((aid) => !scopeIds.has(aid)));
+    for (const aid of idsOf(result.drop)) {
+      nextDrops.add(aid);
+      nextSuggested.add(aid);
+    }
+    stagedDropIds = nextDrops;
+    suggestedDropIds = nextSuggested;
     if (reviewSubView === "grid") reviewSubView = "split";
   }
 
   function commitReviewDecisions() {
     if (!model || !activeQueue || busy) return;
     if (activeQueue.removedMode) {
-      const ids = activeQueue.indices
-        .map((idx) => model!.ids[idx]!)
-        .filter((aid) => stagedRestoreIds.has(aid));
+      const ids = model.ids.filter((aid, idx) => stagedRestoreIds.has(aid) && isRemoved(model!, pending, idx));
       if (!ids.length) return;
       stagedRestoreIds = new Set();
       void decide(id, ids, true, true);
     } else {
-      const ids = activeQueue.indices
-        .map((idx) => model!.ids[idx]!)
-        .filter((aid) => stagedDropIds.has(aid));
+      const ids = [...liveStagedDropIndices].map((idx) => model!.ids[idx]!);
       if (!ids.length) return;
-      stagedDropIds = new Set();
-      suggestedDropIds = new Set();
-      plan = null;
+      clearStagedDrops();
       void decide(id, ids, false, true);
     }
   }
@@ -1198,14 +1230,14 @@
       label: m.atlas_review_flip_to_drop,
       group,
       run: () => {
+        if (reviewSubView === "compare") {
+          reviewWorkbench?.decideCompare(true);
+          return;
+        }
         const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
         const target = reviewFocusIndex >= 0 ? reviewFocusIndex : order[0];
         if (target === undefined) return;
-        if (reviewSubView === "compare" && !activeQueue?.removedMode) {
-          setVerdictForIndex(target, true);
-        } else {
-          toggleReviewItem(target, false, order);
-        }
+        toggleReviewItem(target, false, order);
       },
       when: reviewReady,
     },
@@ -1215,6 +1247,10 @@
       label: m.atlas_key_keep,
       group,
       run: () => {
+        if (reviewSubView === "compare") {
+          reviewWorkbench?.decideCompare(false);
+          return;
+        }
         const order = reviewWorkbench?.visibleOrder() ?? activeQueue?.indices ?? [];
         const target = reviewFocusIndex >= 0 ? reviewFocusIndex : order[0];
         if (target !== undefined) setVerdictForIndex(target, false);
@@ -1316,46 +1352,38 @@
 >
   <!-- 双透镜切换、工作区切换与着色叠加顶栏 -->
   <div
-    class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-bg1/55 px-5 py-1.5"
+    class="flex flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-line bg-bg1/55 px-5 py-1.5"
     data-testid="atlas-topbar"
   >
-    <div class="flex items-center gap-2">
-      <span class="text-2xs text-fg3">{m.atlas_lens_label()}</span>
-      <Segmented
-        size="sm"
-        label={m.atlas_lens_label()}
-        value={lens}
-        options={lensOptions}
-        onchange={switchLens}
-        data-testid="atlas-lens-switcher"
-      />
-    </div>
+    <Segmented
+      size="sm"
+      label={m.atlas_lens_label()}
+      value={lens}
+      options={lensOptions}
+      onchange={switchLens}
+      data-testid="atlas-lens-switcher"
+    />
 
     {#if hasMap}
-      <div class="flex items-center gap-2">
-        <span class="text-2xs text-fg3">{m.atlas_mode_label()}</span>
-        <Segmented
-          size="sm"
-          label={m.atlas_mode_label()}
-          value={workspaceMode}
-          options={workspaceOptions}
-          onchange={switchWorkspace}
-          data-testid="atlas-workspace-mode"
-        />
-      </div>
+      <Segmented
+        size="sm"
+        label={m.atlas_mode_label()}
+        value={workspaceMode}
+        options={workspaceOptions}
+        onchange={switchWorkspace}
+        data-testid="atlas-workspace-mode"
+      />
 
       {#if workspaceMode === "map"}
-        <div class="flex items-center gap-2">
-          <span class="text-2xs text-fg3">{m.atlas_color_label()}</span>
-          <Segmented
-            size="sm"
-            label={m.atlas_color_label()}
-            value={colorMode}
-            options={colorOptions}
-            onchange={(next) => (colorMode = next)}
-            data-testid="atlas-color-mode"
-          />
-        </div>
+        <span class="hidden h-4 w-px bg-line2 sm:inline-block" aria-hidden="true"></span>
+        <Segmented
+          size="xs"
+          label={m.atlas_color_label()}
+          value={colorMode}
+          options={colorOptions}
+          onchange={(next) => (colorMode = next)}
+          data-testid="atlas-color-mode"
+        />
       {/if}
     {/if}
 
@@ -1401,6 +1429,7 @@
         {stagedDropIds}
         {suggestedDropIds}
         {stagedRestoreIds}
+        {globalDropCount}
         {keepN}
         {busy}
         {provenanceByAsset}
@@ -1418,6 +1447,7 @@
         onbulkverdict={bulkVerdict}
         onkeepn={setKeepN}
         onproposediverse={proposeDiverseInReview}
+        onclearstaged={clearStagedDrops}
         oncommit={commitReviewDecisions}
         ontag={() => (tagOpen = true)}
         onbacktomap={backToMap}
@@ -1448,6 +1478,7 @@
           {selection}
           {keepN}
           plan={activePlan}
+          flaggedQueues={flaggedOnlyQueues}
           {styleFarIndices}
           {showRemoved}
           {busy}
@@ -1462,8 +1493,7 @@
           onapply={applyKeep}
           oncancelplan={() => {
             plan = null;
-            stagedDropIds = new Set();
-            suggestedDropIds = new Set();
+            clearStagedDrops();
           }}
           onclear={clearSelection}
           ontag={() => (tagOpen = true)}
@@ -1480,6 +1510,7 @@
           onopenreviewstylefar={openReviewForStyleFar}
           onopenreviewsameface={openReviewForSameFace}
           onopenreviewform={openReviewForForm}
+          onopenqueue={(q) => activateReviewQueue(q)}
           oninspectselection={(idx) => openViewer(selection.live.length ? selection.live : selection.removed, idx)}
         />
       </div>
@@ -1568,7 +1599,7 @@
       {@const itemTags = tagsOf(modelIdx)}
       <div class="flex flex-col gap-4 p-4 text-xs" data-testid="atlas-viewer-aside">
         <section class="flex flex-col gap-2">
-          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.atlas_viewer_aside_meta()}</h3>
+          <h3 class="text-xs font-semibold text-fg2">{m.atlas_viewer_aside_meta()}</h3>
           <dl class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
             <dt class="text-fg3">{m.atlas_viewer_aside_cluster()}</dt>
             <dd class="flex min-w-0 items-center gap-1.5 text-fg">
@@ -1604,7 +1635,7 @@
         </section>
 
         <section class="flex flex-col gap-2 border-t border-line pt-3">
-          <h3 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">
+          <h3 class="text-xs font-semibold text-fg2">
             {m.atlas_viewer_aside_tags({ count: itemTags.length })}
           </h3>
           {#if itemTags.length === 0}

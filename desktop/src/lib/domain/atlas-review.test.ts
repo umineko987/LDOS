@@ -3,15 +3,19 @@ import { describe, expect, it } from "vitest";
 import { buildAtlasModel, type AtlasResponse } from "./atlas-model.ts";
 import {
   buildAttentionQueues,
+  buildReferencePairMap,
+  countQueueStagedMarks,
   diffTagSets,
   filterReviewIndices,
   findCoreReferenceAnchors,
   findNearestIndices,
   findStyleFarIndices,
   formatYearMonth,
+  nextFocusAfterVerdict,
   pickComparePeers,
   publishedAtOf,
   sortReviewIndices,
+  supportsDiversitySampling,
   vectorDistanceSq,
   type AttentionQueueLabels,
 } from "./atlas-review.ts";
@@ -326,5 +330,77 @@ describe("atlas-review", () => {
     expect(formatYearMonth(1_700_000_000)).toBe("2023-11");
     expect(formatYearMonth(Number.NaN)).toBeNull();
     expect(formatYearMonth(0)).toBeNull();
+  });
+
+  it("supports diversity sampling predicates, staged counts, paired references, and auto-advance focus", () => {
+    const model = makeModel();
+    expect(supportsDiversitySampling("over_cluster")).toBe(true);
+    expect(supportsDiversitySampling("same_face")).toBe(true);
+    expect(supportsDiversitySampling("form_dominant")).toBe(true);
+    expect(supportsDiversitySampling("cluster")).toBe(true);
+    expect(supportsDiversitySampling("selection")).toBe(true);
+    expect(supportsDiversitySampling("outliers")).toBe(false);
+    expect(supportsDiversitySampling("style_far")).toBe(false);
+    expect(supportsDiversitySampling("form_tail")).toBe(false);
+    expect(supportsDiversitySampling("era_window")).toBe(false);
+    expect(supportsDiversitySampling("removed")).toBe(false);
+
+    expect(
+      countQueueStagedMarks(model, { indices: [0, 1, 2], removedMode: false }, new Set(["a0", "a2"]), new Set()),
+    ).toBe(2);
+    expect(
+      countQueueStagedMarks(model, { indices: [0, 1], removedMode: true }, new Set(["a0"]), new Set(["a1"])),
+    ).toBe(1);
+    expect(
+      countQueueStagedMarks(model, { indices: [0, 1], removedMode: false }, new Set(), new Set()),
+    ).toBe(0);
+
+    expect(
+      buildReferencePairMap({
+        model,
+        indices: [],
+        queueKind: "over_cluster",
+        defaultRefMode: "nearest_kept",
+        pending: EMPTY_PENDING,
+        stagedDropIds: new Set(),
+      }).size,
+    ).toBe(0);
+
+    const overPairs = buildReferencePairMap({
+      model,
+      indices: [-1, 0, 1, 2],
+      queueKind: "over_cluster",
+      defaultRefMode: "custom",
+      pending: EMPTY_PENDING,
+      stagedDropIds: new Set(["a1"]),
+    });
+    expect(overPairs.get(1)?.index).toBe(0);
+    expect(overPairs.get(1)?.role).toBe("nearest_kept");
+    expect(overPairs.get(0)?.index).toBe(2);
+
+    const outlierPairs = buildReferencePairMap({
+      model,
+      indices: [5],
+      queueKind: "outliers",
+      defaultRefMode: "core_reference",
+      pending: EMPTY_PENDING,
+      stagedDropIds: new Set(["o1"]),
+    });
+    expect(outlierPairs.get(5)?.role).toBe("cluster_core");
+
+    const eraPairs = buildReferencePairMap({
+      model,
+      indices: [0, 2],
+      queueKind: "era_window",
+      defaultRefMode: "core_reference",
+      pending: EMPTY_PENDING,
+      stagedDropIds: new Set(["a2"]),
+    });
+    expect(eraPairs.get(2)?.role).toBe("nearest_kept");
+
+    expect(nextFocusAfterVerdict([], 0)).toBe(-1);
+    expect(nextFocusAfterVerdict([3, 4, 5], 99)).toBe(3);
+    expect(nextFocusAfterVerdict([3, 4, 5], 3)).toBe(4);
+    expect(nextFocusAfterVerdict([3, 4, 5], 5)).toBe(5);
   });
 });

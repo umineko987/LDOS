@@ -17,6 +17,8 @@
     overridden?: boolean;
     removedMode?: boolean;
     focused?: boolean;
+    isReferencePeer?: boolean;
+    pairedKeepName?: string | null;
     fit?: "contain" | "cover";
     thumbUrl: string;
     clusterLabel: string;
@@ -25,6 +27,7 @@
     authorLabel?: string | null;
     siteLabel?: string | null;
     compareHint?: string;
+    onpreview?: () => void;
     ontoggle: (event: MouseEvent) => void;
     oncompare: () => void;
     oninspect: () => void;
@@ -38,6 +41,8 @@
     overridden = false,
     removedMode = false,
     focused = false,
+    isReferencePeer = false,
+    pairedKeepName = null,
     fit = "contain",
     thumbUrl,
     clusterLabel,
@@ -46,6 +51,7 @@
     authorLabel = null,
     siteLabel = null,
     compareHint,
+    onpreview,
     ontoggle,
     oncompare,
     oninspect,
@@ -83,19 +89,25 @@
 <article
   class={cn(
     "group relative flex flex-col overflow-hidden rounded-md border bg-bg1 transition-[border-color,background-color] duration-(--t-color)",
-    focused && "ring-2 ring-gold ring-offset-1 ring-offset-bg0",
-    removedMode
-      ? marked
-        ? "border-ok/60 bg-ok-12/20"
-        : "border-line hover:border-line3"
-      : marked
-        ? "border-danger/60 bg-danger-12/20"
-        : "border-line hover:border-line3",
+    focused
+      ? "ring-2 ring-gold ring-offset-1 ring-offset-bg0"
+      : isReferencePeer
+        ? "border-info/65 ring-1 ring-info/45"
+        : removedMode
+          ? marked
+            ? "border-ok/60 bg-ok-12/20"
+            : "border-line hover:border-line3"
+          : marked
+            ? "border-danger/60 bg-danger-12/20"
+            : "border-line hover:border-line3",
   )}
+  onpointerenter={() => onpreview?.()}
+  onfocusin={() => onpreview?.()}
   data-testid="atlas-review-card"
   data-asset={assetId}
   data-verdict={removedMode ? (marked ? "restore" : "removed") : marked ? "drop" : "keep"}
   data-focused={focused || undefined}
+  data-ref-peer={isReferencePeer || undefined}
 >
   <button
     type="button"
@@ -152,6 +164,12 @@
             {m.atlas_review_overridden()}
           </span>
         {/if}
+
+        {#if isReferencePeer && !focused}
+          <span class="rounded-sm border border-info/50 bg-bg0/92 px-1.5 py-0.5 text-[10px] leading-4 font-medium text-info">
+            {m.atlas_card_ref_badge()}
+          </span>
+        {/if}
       </div>
     </div>
 
@@ -169,15 +187,21 @@
           </span>
         {/if}
       </div>
-      <div class="flex min-w-0 items-center gap-1.5 text-2xs text-fg3">
-        <span class="size-2 shrink-0 rounded-full" style:background={clusterColor} aria-hidden="true"></span>
-        <span class="min-w-0 truncate">{clusterLabel}</span>
-        {#if authorLabel}
-          <span class="truncate text-fg3">· {authorLabel}</span>
-        {:else if siteLabel}
-          <span class="shrink-0 text-fg3">· {siteLabel}</span>
-        {/if}
-      </div>
+      {#if marked && !removedMode && pairedKeepName}
+        <div class="truncate text-2xs text-info" title={m.atlas_card_paired_with({ name: pairedKeepName })}>
+          {m.atlas_card_paired_with({ name: pairedKeepName })}
+        </div>
+      {:else}
+        <div class="flex min-w-0 items-center gap-1.5 text-2xs text-fg3">
+          <span class="size-2 shrink-0 rounded-full" style:background={clusterColor} aria-hidden="true"></span>
+          <span class="min-w-0 truncate">{clusterLabel}</span>
+          {#if authorLabel}
+            <span class="truncate text-fg3">· {authorLabel}</span>
+          {:else if siteLabel}
+            <span class="shrink-0 text-fg3">· {siteLabel}</span>
+          {/if}
+        </div>
+      {/if}
     </div>
   </button>
 
