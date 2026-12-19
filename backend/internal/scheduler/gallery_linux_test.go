@@ -72,6 +72,7 @@ func TestNativeDownloadClassification(t *testing.T) {
 		artifacts int
 		retry     bool
 	}{
+		{gallery.ErrNativeConfiguration, "incompatible_legacy_args", 0, false},
 		{nativesites.ErrNoCollectibleImages, "no_collectible_images", 0, false},
 		{errors.Join(nativesites.ErrMediaIdleTimeout, errors.New("login required")), "download_stall_timeout", 1, true},
 		{nativesites.NewStatusError(http.StatusForbidden), "authentication", 1, false},
@@ -83,5 +84,21 @@ func TestNativeDownloadClassification(t *testing.T) {
 		if d.ErrorClass != tc.class || d.Retryable != tc.retry || d.ProxyFault {
 			t.Errorf("%v with %d artifacts: %+v", tc.err, tc.artifacts, d)
 		}
+	}
+}
+
+func TestS06GalleryRunnerClassifiesIncompatibleLegacyArgs(t *testing.T) {
+	root := t.TempDir()
+	runner, err := gallery.NewNative(gallery.Settings{CacheFile: filepath.Join(root, "cache.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (GalleryRunner{Runner: runner}).Run(context.Background(), "legacy-task", RunRequest{
+		URL: "https://x.com/example/status/42", Site: "twitter", OutputDir: root,
+		ExtraArgs: []string{"--unsupported-legacy-flag=1"},
+		Policy:    Policy{HTTPTimeout: 1, TaskTimeout: 2},
+	})
+	if err != nil || got.Decision == nil || got.Decision.ErrorClass != "incompatible_legacy_args" || got.Decision.Retryable {
+		t.Fatalf("expected non-retryable incompatible_legacy_args, got res=%+v decision=%+v err=%v", got, got.Decision, err)
 	}
 }

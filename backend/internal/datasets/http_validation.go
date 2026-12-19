@@ -48,14 +48,27 @@ func decisionsSchema() requestSchema {
 	item := stringRule("", 1, 128, false, false)
 	return requestSchema{fields: []requestField{literalRule("stage", true, false, Stages[:]...), {name: "asset_ids", kind: "list", min: 1, max: 5000, required: true, item: &item}, literalRule("decision", true, false, "exclude", "approve", "clear"), stringRule("reason", 0, 500, false, false)}}
 }
+
+// The first value is the default for both HTTP and direct service callers.
+var captionOptions = []requestField{
+	literalRule("caption_mode", false, false, "separate_files", "tags_txt", "nl_txt", "hybrid_txt"),
+	literalRule("hybrid_separator", false, false, "newline", "period"),
+	literalRule("hybrid_order", false, false, "tags_first", "nl_first"),
+	literalRule("hybrid_tags", false, false, "full_cleaned", "anchors_only"),
+	literalRule("missing_prose", false, false, "block", "empty", "fallback_tags"),
+	literalRule("nl_trigger_placement", false, false, "none", "prefix", "suffix"),
+}
+
 func exportSchema() requestSchema {
 	item := stringRule("", 1, 200, false, false)
-	return requestSchema{fields: []requestField{
+	fields := []requestField{
 		stringRule("target_path", 1, 4096, true, false), literalRule("layout", false, false, "kohya", "flat"), {name: "repeats", kind: "int", min: 1, max: 10000},
 		stringRule("trigger_word", 0, 120, false, true), stringRule("folder_name", 0, 120, false, true), literalRule("rename", false, false, "none", "sequential"),
 		{name: "include_captions", kind: "bool"}, {name: "pin_trigger", kind: "bool"}, {name: "tag_blacklist", kind: "list", max: 500, item: &item},
 		{name: "underscore_to_space", kind: "bool"}, {name: "dry_run", kind: "bool"},
-	}}
+		{name: "include_metadata_jsonl", kind: "bool"},
+	}
+	return requestSchema{fields: append(fields, captionOptions...)}
 }
 func validationError(details ...Record) *Error {
 	return &Error{Status: 422, Code: "validation_error", Message: "请求参数校验失败", Details: details}

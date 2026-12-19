@@ -1,0 +1,22 @@
+alpn: &id003
+- h2
+- http/1.1
+extensions:
+  distinct-list: []
+  distinct-map: {}
+  empty-list: &id002 []
+  empty-map: &id001 {}
+http-opts:
+  headers: &id004
+    Host: edge.invalid
+    X-Empty: *id001
+    X-List: *id002
+name: ALIAS
+port: 443
+server: fixture.invalid
+tls-opts:
+  alpn: *id003
+type: vmess
+uuid: fixture
+ws-opts:
+  headers: *id004

@@ -91,16 +91,19 @@ skills-lock.json
 *.p12
 *.pfx
 
-# gallery-dl backend machine-local configuration and run output
+# Go backend configuration, local runtime and development sandbox
 /gallery-dl-backend/config.json
 /gallery-dl-backend/credentials/
 /gallery-dl-backend/runtime/
+/gallery-dl-backend/.dev-sandbox/
 /gallery-dl-backend/bin/mihomo
 /gallery-dl-backend/bin/mihomo.exe
 /gallery-dl-backend/bin/proxy-core
 /gallery-dl-backend/bin/proxy-core.exe
 /gallery-dl-backend/bin/verge-mihomo
 /gallery-dl-backend/bin/verge-mihomo.exe
+/gallery-dl-backend/*_Clash_*.yaml
+/gallery-dl-backend/*_Clash_*.yml
 
 # Local airport subscriptions may contain connection credentials
 /*_Clash_*.yaml

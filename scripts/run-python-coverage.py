@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one Python component's tests and enforce its measured coverage floor."""
+"""Run repository tests and enforce the measured dedup coverage floor."""
 
 from __future__ import annotations
 
@@ -14,27 +14,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COVERAGE_CONFIG = ROOT / "gallery-dl-backend" / "pyproject.toml"
+COVERAGE_CONFIG = ROOT / "pyproject.toml"
 BASELINES_PATH = ROOT / "scripts" / "coverage-baselines.json"
 
-COMPONENTS = {
-    "backend": {
-        "cwd": ROOT / "gallery-dl-backend",
-        "coverage_args": ["--source=gdl_backend"],
-        "report_args": [],
-        "test_args": ["-m", "unittest", "discover", "-s", "tests", "-v"],
-        "source_description": "all Python files under gallery-dl-backend/gdl_backend",
-        "omissions": [],
-    },
-    "dedup": {
-        "cwd": ROOT,
-        "coverage_args": ["--include=dedup/dedup_*.py"],
-        "report_args": ["--include=dedup/dedup_*.py"],
-        "test_args": ["-m", "unittest", "discover", "-s", "tests", "-v"],
-        "source_description": "all dedup/dedup_*.py files",
-        "omissions": [],
-    },
-}
+SOURCE_PATTERN = "dedup/dedup_*.py"
 
 
 def _display_command(arguments: list[str]) -> str:
@@ -63,18 +46,6 @@ def _run_checked(arguments: list[str], *, cwd: Path) -> None:
     completed = subprocess.run(arguments, cwd=cwd, check=False)
     if completed.returncode != 0:
         raise SystemExit(completed.returncode)
-
-
-def _expected_sources(component: str) -> set[str]:
-    if component == "backend":
-        base = ROOT / "gallery-dl-backend"
-        return {
-            path.relative_to(base).as_posix()
-            for path in (base / "gdl_backend").rglob("*.py")
-        }
-    if component == "dedup":
-        return {path.relative_to(ROOT).as_posix() for path in (ROOT / "dedup").glob("dedup_*.py")}
-    raise ValueError(f"unknown component: {component}")
 
 
 def _normalized_report_sources(report: dict, cwd: Path) -> set[str]:
@@ -156,7 +127,7 @@ def _write_summary(path: Path, result: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("component", choices=sorted(COMPONENTS))
+    parser.add_argument("component", choices=["dedup"])
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--measure-only",
@@ -166,7 +137,6 @@ def main() -> int:
     args = parser.parse_args()
 
     component = args.component
-    specification = COMPONENTS[component]
     output = args.output or ROOT / "artifacts" / "coverage" / component
     if not output.is_absolute():
         output = ROOT / output
@@ -187,13 +157,13 @@ def main() -> int:
         "run",
         f"--rcfile={COVERAGE_CONFIG}",
         f"--data-file={data_path}",
-        *specification["coverage_args"],
-        *specification["test_args"],
+        f"--include={SOURCE_PATTERN}",
+        "-m", "unittest", "discover", "-s", "tests", "-v",
     ]
     print(f"coverage command: {_display_command(test_command)}")
     returncode = _run_logged(
         test_command,
-        cwd=specification["cwd"],
+        cwd=ROOT,
         log_path=test_log,
     )
     if returncode != 0:
@@ -206,16 +176,16 @@ def main() -> int:
         f"--data-file={data_path}",
         "-o",
         str(coverage_json),
-        *specification["report_args"],
+        f"--include={SOURCE_PATTERN}",
     ]
     print(f"report command: {_display_command(json_command)}")
-    _run_checked(json_command, cwd=specification["cwd"])
+    _run_checked(json_command, cwd=ROOT)
 
     report = json.loads(coverage_json.read_text(encoding="utf-8"))
     if not report["meta"].get("branch_coverage"):
         raise SystemExit("coverage report did not enable branch coverage")
-    expected = _expected_sources(component)
-    measured = _normalized_report_sources(report, specification["cwd"])
+    expected = {path.relative_to(ROOT).as_posix() for path in ROOT.glob(SOURCE_PATTERN)}
+    measured = _normalized_report_sources(report, ROOT)
     if measured != expected:
         missing = sorted(expected - measured)
         unexpected = sorted(measured - expected)
@@ -245,8 +215,8 @@ def main() -> int:
         "branch_coverage": report["meta"]["branch_coverage"],
         "command": _display_command(test_command),
         "report_command": _display_command(json_command),
-        "source": specification["source_description"],
-        "omissions": specification["omissions"],
+        "source": f"all {SOURCE_PATTERN} files",
+        "omissions": [],
         "source_files": sorted(measured),
         "tests": tests,
         "metrics": metrics,

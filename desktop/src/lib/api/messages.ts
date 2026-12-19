@@ -22,6 +22,8 @@ export function apiErrorMessage(error: unknown): string {
   if (error.message !== error.code) return error.message;
   switch (error.code) {
     case "source_changed": return m.api_error_source_changed();
+    case "subscription_check_active": return m.subs_error_check_active();
+    case "subscription_unsupported_source": return m.subs_error_unsupported();
     case "target_path_changed": return m.api_error_target_path_changed();
     case "trash_file_missing": return m.api_error_trash_file_missing();
     default: return m.api_error_unexpected();

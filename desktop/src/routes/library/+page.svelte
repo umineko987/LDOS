@@ -1,5 +1,7 @@
 <script lang="ts">
   import ClipboardCheckIcon from "@lucide/svelte/icons/clipboard-check";
+  import FolderIcon from "@lucide/svelte/icons/folder";
+  import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
   import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
   import LinkIcon from "@lucide/svelte/icons/link";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
@@ -13,6 +15,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
     importSource,
@@ -22,6 +25,7 @@
     removeSource,
     startScan,
     type LibrarySource,
+    type TrashUnregisterAction,
   } from "#lib/api/queries/library.ts";
   import { useScans } from "#lib/components/library/scans.svelte.ts";
   import SourcePathDialog from "#lib/components/library/source-path-dialog.svelte";
@@ -55,6 +59,8 @@
   let relinking = $state<LibrarySource | null>(null);
   let removing = $state<LibrarySource | null>(null);
   let deleteFiles = $state(false);
+  let removingBusy = $state(false);
+  let trashConflict = $state<{ batches: number; items: number } | null>(null);
 
   let now = $state(Date.now() / 1000);
   onMount(() => {
@@ -121,6 +127,14 @@
     }
   }
 
+  async function revealLocation(path: string) {
+    try {
+      await platform.revealInFileManager(path);
+    } catch {
+      toast.error(m.library_location_open_failed());
+    }
+  }
+
   async function relinkTo(source: LibrarySource, path: string) {
     await relinkSource(api, source.source_id, path);
     scans.started(source.source_id);
@@ -152,19 +166,37 @@
 
   function askRemove(source: LibrarySource) {
     deleteFiles = false;
+    trashConflict = null;
     removing = source;
   }
 
-  async function confirmRemove() {
+  function closeRemove() {
+    if (removingBusy) return;
+    removing = null;
+    trashConflict = null;
+  }
+
+  async function confirmRemove(trashAction?: TrashUnregisterAction) {
     const source = removing;
-    if (!source) return;
+    if (!source || removingBusy) return;
+    removingBusy = true;
     try {
-      await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles);
+      await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles, trashAction);
       removing = null;
+      trashConflict = null;
       void invalidateLibrary(client);
       toast.success(m.library_removed({ name: source.display_name }));
     } catch (error) {
-      toast.error(apiErrorMessage(error));
+      if (!trashAction && isApiError(error) && error.code === "source_has_trashed_items") {
+        const details = error.details && typeof error.details === "object" ? (error.details as Record<string, unknown>) : {};
+        const batches = typeof details.active_batch_count === "number" && details.active_batch_count > 0 ? details.active_batch_count : 1;
+        const items = typeof details.active_item_count === "number" && details.active_item_count > 0 ? details.active_item_count : batches;
+        trashConflict = { batches, items };
+      } else {
+        toast.error(apiErrorMessage(error));
+      }
+    } finally {
+      removingBusy = false;
     }
   }
 
@@ -232,6 +264,31 @@
                 </span>
               {/if}
             </div>
+            {#if source.root_path}
+              <div class="flex min-w-0 items-center gap-1.5 pl-4">
+                <span
+                  class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg0/65 px-1.5 py-0.5 font-mono text-2xs text-fg2"
+                  title={`${m.library_location_label()}: ${source.root_path}`}
+                  aria-label={`${m.library_location_label()}: ${source.root_path}`}
+                  data-testid="library-source-path"
+                >
+                  <FolderIcon class="size-3 flex-none text-fg3" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{source.root_path}</span>
+                </span>
+                {#if platform.capabilities.revealInFileManager && source.availability !== "offline"}
+                  <button
+                    type="button"
+                    class="inline-flex size-5 flex-none items-center justify-center rounded text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
+                    title={m.library_location_open()}
+                    aria-label={m.library_location_open()}
+                    onclick={() => void revealLocation(source.root_path!)}
+                    data-testid="library-source-reveal"
+                  >
+                    <FolderOpenIcon class="size-3" aria-hidden="true" />
+                  </button>
+                {/if}
+              </div>
+            {/if}
             <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-4 text-2xs text-fg3">
               <span class="font-medium text-fg2" data-testid="library-source-state">{STATES[state]()}</span>
               <span aria-hidden="true">·</span>
@@ -307,15 +364,17 @@
 <Dialog.Root
   open={removing !== null}
   onOpenChange={(next) => {
-    if (!next) removing = null;
+    if (!next) closeRemove();
   }}
 >
   <Dialog.Content data-testid="library-remove-dialog">
     <Dialog.Header>
       <Dialog.Title>{m.library_remove_title({ name: removing?.display_name ?? "" })}</Dialog.Title>
-      <Dialog.Description>{m.library_remove_hint()}</Dialog.Description>
+      <Dialog.Description>
+        {trashConflict ? m.library_remove_trash_conflict(trashConflict) : m.library_remove_hint()}
+      </Dialog.Description>
     </Dialog.Header>
-    {#if removing?.kind === "crawl_batch"}
+    {#if !trashConflict && removing?.kind === "crawl_batch"}
       <div class="flex items-center gap-2">
         <Checkbox id="library-remove-files" bind:checked={deleteFiles} />
         <Label for="library-remove-files" class="text-sm">{m.library_remove_files()}</Label>
@@ -323,11 +382,20 @@
     {/if}
     <Dialog.Footer>
       <Dialog.Close>
-        {#snippet child({ props })}<Button variant="ghost" {...props}>{m.common_cancel()}</Button>{/snippet}
+        {#snippet child({ props })}<Button variant="ghost" disabled={removingBusy} {...props}>{m.common_cancel()}</Button>{/snippet}
       </Dialog.Close>
-      <Button variant="destructive" onclick={confirmRemove} data-testid="library-remove-confirm">
-        {deleteFiles && removing?.kind === "crawl_batch" ? m.library_remove_confirm_files() : m.library_remove_confirm()}
-      </Button>
+      {#if trashConflict}
+        <Button variant="outline" disabled={removingBusy} onclick={() => void confirmRemove("restore")} data-testid="library-remove-trash-restore">
+          {m.library_remove_trash_restore()}
+        </Button>
+        <Button variant="destructive" disabled={removingBusy} onclick={() => void confirmRemove("purge")} data-testid="library-remove-trash-purge">
+          {m.library_remove_trash_purge()}
+        </Button>
+      {:else}
+        <Button variant="destructive" disabled={removingBusy} onclick={() => void confirmRemove()} data-testid="library-remove-confirm">
+          {deleteFiles && removing?.kind === "crawl_batch" ? m.library_remove_confirm_files() : m.library_remove_confirm()}
+        </Button>
+      {/if}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

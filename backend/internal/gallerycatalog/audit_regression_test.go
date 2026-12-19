@@ -32,7 +32,7 @@ func TestRenameCaptionOwnership(t *testing.T) {
 	put(t, root, "alice.txt", []byte("Alice caption"))
 	put(t, root, "tagged.txt", []byte("Tagged caption"))
 	sid := importScan(t, s, root)
-	bob := AssetID(sid, "bob.png")
+	bob := assetIDAt(t, s, sid, "bob.png")
 	_, e := s.Rename(ctx, bob, "alice")
 	wantError(t, e, "rename_target_conflict")
 	if exists(t, root, "alice.png") || !exists(t, root, "bob.png") || !exists(t, root, "alice.jpg") || str(imageAt(t, s, sid, "bob.png"), "asset_id") != bob {
@@ -40,7 +40,7 @@ func TestRenameCaptionOwnership(t *testing.T) {
 	}
 	checkDiskText(t, root, "alice.txt", "Alice caption")
 
-	_, e = s.Rename(ctx, AssetID(sid, "tagged.png"), "unlabeled")
+	_, e = s.Rename(ctx, assetIDAt(t, s, sid, "tagged.png"), "unlabeled")
 	wantError(t, e, "rename_target_conflict")
 	if !exists(t, root, "tagged.png") || exists(t, root, "unlabeled.png") || exists(t, root, "unlabeled.txt") {
 		t.Fatal("incoming pair partially moved")
@@ -51,7 +51,7 @@ func TestRenameCaptionOwnership(t *testing.T) {
 	_, e = s.Rename(ctx, bob, "free")
 	must(t, e)
 	put(t, root, "free.txt", []byte("Shared caption"))
-	for _, aid := range []string{bob, AssetID(sid, "free.jpg")} {
+	for _, aid := range []string{bob, assetIDAt(t, s, sid, "free.jpg")} {
 		a, e := s.GetAnnotation(ctx, aid)
 		must(t, e)
 		if str(a, "txt_state") != "pair_conflict" || a["content"] != nil {
@@ -76,7 +76,7 @@ func TestRenameCarriesCaptionCreatedAfterScan(t *testing.T) {
 	root := t.TempDir()
 	picture(t, root, "album/before.png")
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "album/before.png")
+	aid := assetIDAt(t, s, sid, "album/before.png")
 	put(t, root, "album/before.txt", []byte("late caption"))
 	op, e := s.Rename(ctx, aid, "after")
 	must(t, e)
@@ -104,7 +104,7 @@ func TestRenameRejectsCaptionConflictAfterPlanning(t *testing.T) {
 	picture(t, root, "before.png")
 	put(t, root, "before.txt", []byte("original caption"))
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "before.png")
+	aid := assetIDAt(t, s, sid, "before.png")
 	items, sources, e := s.selection(ctx, Selection{AssetIDs: []string{aid}})
 	must(t, e)
 	items[0].Target = "after.png"
@@ -149,7 +149,7 @@ func TestScanRetainsRenamedIDWhenOldPathIsReused(t *testing.T) {
 			put(t, root, "mark.png", old)
 			put(t, root, "mark.txt", []byte("original caption"))
 			sid := importScan(t, s, root)
-			oldID := AssetID(sid, "mark.png")
+			oldID := assetIDAt(t, s, sid, "mark.png")
 			_, e := s.Rename(ctx, oldID, "final")
 			must(t, e)
 			put(t, root, "mark.png", fresh)
@@ -195,7 +195,7 @@ func TestDirectoryTrashOnlyOwnsItsMovedMembers(t *testing.T) {
 			put(t, root, "dir/deep/original.txt", []byte("earlier caption"))
 			put(t, root, "dir/unindexed.bin", []byte("moves with directory"))
 			sid := importScan(t, s, root)
-			childID, parentID := AssetID(sid, "dir/deep/original.png"), AssetID(sid, "dir/remains.png")
+			childID, parentID := assetIDAt(t, s, sid, "dir/deep/original.png"), assetIDAt(t, s, sid, "dir/remains.png")
 			_, e := s.Rename(ctx, childID, "renamed")
 			must(t, e)
 			child, e := s.Trash(ctx, Selection{AssetIDs: []string{childID}})
@@ -247,7 +247,7 @@ func TestDirectorySubtreeUsesExactLinuxPath(t *testing.T) {
 	}
 	sid := importScan(t, s, root)
 	did := DirectoryID(sid, "Art")
-	one, three := AssetID(sid, "Art/one.png"), AssetID(sid, "Art/sub/three.png")
+	one, three := assetIDAt(t, s, sid, "Art/one.png"), assetIDAt(t, s, sid, "Art/sub/three.png")
 	d, e := s.GetDirectory(ctx, did)
 	must(t, e)
 	covers := d["cover_asset_ids"].([]string)
@@ -272,7 +272,7 @@ func TestDirectorySubtreeUsesExactLinuxPath(t *testing.T) {
 	_, e = s.Purge(ctx, op.OperationID)
 	must(t, e)
 	for _, rel := range []string{"art/two.png", "Artist/four.png"} {
-		a, e := s.GetImage(ctx, AssetID(sid, rel))
+		a, e := s.GetImage(ctx, assetIDAt(t, s, sid, rel))
 		must(t, e)
 		if str(a, "lifecycle_state") != "active" || !exists(t, root, rel) {
 			t.Fatal(a)
@@ -288,7 +288,7 @@ func TestRestoreLastImageRebuildsAncestorsAfterScan(t *testing.T) {
 	put(t, root, "top/deep/last.txt", []byte("restored caption"))
 	must(t, os.MkdirAll(filepath.Join(root, "top/empty"), 0755))
 	sid := importScan(t, s, root)
-	aid := AssetID(sid, "top/deep/last.png")
+	aid := assetIDAt(t, s, sid, "top/deep/last.png")
 	op, e := s.Trash(ctx, Selection{AssetIDs: []string{aid}})
 	must(t, e)
 	_, e = s.Scan(ctx, sid)

@@ -352,7 +352,7 @@ func groupsTx(ctx context.Context, tx *sql.Tx, i identity, q GroupQuery) (Page, 
 		args = append(args, q.Kind)
 	}
 	if q.Classification != "" {
-		where += " AND EXISTS(SELECT 1 FROM " + im + " i WHERE i." + c + "=" + g + "." + c + " AND i.group_id=" + g + ".id AND json_extract(i.metadata_json,'$.classification')=?)"
+		where += " AND EXISTS(SELECT 1 FROM " + im + " i, json_each(i.metadata_json,'$.classifications') label WHERE i." + c + "=" + g + "." + c + " AND i.group_id=" + g + ".id AND label.value=?)"
 		args = append(args, q.Classification)
 	}
 	count, e := store.QueryRowTx(ctx, tx, "SELECT COUNT(*) AS n FROM "+g+" WHERE "+where, args...)

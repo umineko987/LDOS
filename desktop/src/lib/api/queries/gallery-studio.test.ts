@@ -11,6 +11,7 @@ import {
   galleryCaptionBatchesQuery,
   galleryCaptionOps,
   galleryCaptionsQuery,
+  galleryProseOps,
   galleryKeptQuery,
   saveGalleryKept,
 } from "./gallery-studio.ts";
@@ -48,6 +49,22 @@ function fixture(reply: (call: Call) => { body?: unknown; status?: number }) {
 const sourcePath = "/api/v1/gallery/sources/source";
 
 describe("gallery studio queries", () => {
+  it("writes the same prose to source and subtree caches without altering the tag cache", async () => {
+    const caption = { ...assetA, tags: [], text: "First, second.\nNext.", version: "p2" };
+    const { api, client, calls } = fixture(() => ({ body: { caption, batch_id: "prose" } }));
+    const tags = galleryCaptionsQuery(api, "source", null);
+    const prose = galleryCaptionsQuery(api, "source", null, "prose");
+    const subtree = galleryCaptionsQuery(api, "source", "folder", "prose");
+    for (const query of [tags, prose, subtree]) client.setQueryData(query.queryKey, list("source", [assetA]));
+    const response = await editGalleryCaption(api, "source", "a", { text: caption.text, expected_version: "p1" }, "prose");
+    await cacheGalleryCaptionEdit(client, "source", response, "prose");
+    expect(client.getQueryData(tags.queryKey)?.items).toEqual([assetA]);
+    for (const query of [prose, subtree]) expect(client.getQueryData(query.queryKey)?.items).toEqual([caption]);
+    expect(calls[0]?.url.searchParams.get("track")).toBe("prose");
+    const body = { action: "cleanup" as const, dry_run: true, asset_ids: ["a"], expected_versions: { a: "p2" } };
+    await galleryProseOps(api, "source", body);
+    expect(calls[1]).toMatchObject({ url: { pathname: sourcePath + "/captions/prose-ops" }, body });
+  });
   it("caches source and subtree captions independently and reuses the matching scope’s ETag", async () => {
     const { api, client, calls } = fixture(({ url, ifNoneMatch }) => {
       if (ifNoneMatch) return { status: 304 };

@@ -1,4 +1,4 @@
-"""Pinned, offline CPU ONNX inference. Heavy imports run only in the dedup Python.
+"""Pinned, offline ONNX inference. Heavy imports run only in the dedup Python.
 
 Transforms follow deepghs/imgutils@46df848dc4d20ac93f4919a40e2636d5f7c19766
 (generic/classify.py and metrics/ccip.py). Model cards declare MIT / OpenRAIL.
@@ -38,9 +38,9 @@ MODEL_FILES = {
          f"https://huggingface.co/deepghs/ccip_onnx/resolve/{CCIP_REVISION}/ccip-caformer-24-randaug-pruned/model_metrics.onnx"),
     ),
 }
-# Published max-F1 distance threshold; the larger rejection cutoff is an LDOS
-# engineering conservative band, NOT a calibrated probability or multi-person guarantee.
-CCIP_MATCH_DISTANCE = 0.17847511429108218
+# Same-face audit cutoff calibrated on E1/E2. The separate, conservative
+# character rejection cutoff is a distance, not a probability.
+CCIP_MATCH_DISTANCE = 0.165
 CCIP_REJECT_DISTANCE = 0.35
 
 
@@ -85,7 +85,7 @@ def encode_image(image: Any, *, ccip: bool = False) -> Any:
 
 
 class FilterModels:
-    def __init__(self, root: Path, names: list[str]) -> None:
+    def __init__(self, root: Path, names: list[str], *, providers: list[str] | None = None) -> None:
         import numpy as np
         import onnxruntime as ort
         self.np = np
@@ -98,7 +98,7 @@ class FilterModels:
                 settings.inter_op_num_threads = 1
                 settings.log_severity_level = 3
                 self.sessions[path.stem] = ort.InferenceSession(
-                    str(path), sess_options=settings, providers=["CPUExecutionProvider"],
+                    str(path), sess_options=settings, providers=providers or ["CPUExecutionProvider"],
                 )
         # Check execution, shapes and numerical validity, not merely imports/files.
         from PIL import Image
@@ -130,20 +130,29 @@ class FilterModels:
         return COMPLETENESS_LABELS[int(self.np.argmax(output[0]))]
 
     def feature(self, image: Any) -> Any:
-        output = self.sessions["ccip_feat"].run(["output"], {"input": encode_image(image, ccip=True)[None]})[0]
-        if output.shape != (1, 768) or not self.np.isfinite(output).all() or self.np.linalg.norm(output) == 0:
+        return self.feature_batch([image])[0]
+
+    def feature_batch(self, images: list[Any]) -> Any:
+        batch = self.np.stack([encode_image(image, ccip=True) for image in images])
+        output = self.sessions["ccip_feat"].run(["output"], {"input": batch})[0]
+        if (output.shape != (len(images), 768) or not self.np.isfinite(output).all()
+                or (self.np.linalg.norm(output, axis=1) == 0).any()):
             raise RuntimeError("CCIP 特征输出无效")
-        return output[0]
+        return output
+
+    def distance_matrix(self, features: list[Any]) -> Any:
+        batch = self.np.stack(features).astype(self.np.float32, copy=False)
+        output = self.sessions["ccip_metric"].run(["output"], {"input": batch})[0]
+        if output.shape != (len(batch), len(batch)) or not self.np.isfinite(output).all():
+            raise RuntimeError("CCIP 距离输出无效")
+        return output
 
     def distances(self, feature: Any, references: list[Any]) -> Any:
         # Use the official learned metric, not a substitute cosine similarity.
         # Small chunks avoid an unbounded reference-by-reference NxN matrix.
         distances = []
         for start in range(0, len(references), 32):
-            batch = self.np.stack([feature, *references[start:start + 32]]).astype(self.np.float32)
-            output = self.sessions["ccip_metric"].run(["output"], {"input": batch})[0]
-            if output.shape != (len(batch), len(batch)) or not self.np.isfinite(output).all():
-                raise RuntimeError("CCIP 距离输出无效")
+            output = self.distance_matrix([feature, *references[start:start + 32]])
             distances.extend(output[0, 1:].tolist())
         return self.np.asarray(distances)
 

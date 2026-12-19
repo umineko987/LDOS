@@ -33,7 +33,7 @@ func NativeImageAssets(ctx context.Context, db *store.Store, datasetID, site str
 		WHERE s.availability='available' AND a.lifecycle_state='active' AND a.read_state='ok' AND a.dedup_visibility!='excluded'
 			AND instr(s.root_path||'/'||a.relative_path,?)>0 AND `+memberPredicate()+`
 	) SELECT id,source_id,relative_path,size_bytes,modified_ns,root_path FROM assets
-	WHERE substr(work_path,1,instr(work_path,'/')-1) IN (SELECT value FROM json_each(?)) ORDER BY source_id,id`, prefix, prefix, prefix, datasetID, datasetID, workJSON)
+	WHERE substr(work_path,1,instr(work_path,'/')-1) IN (SELECT value FROM json_each(?)) ORDER BY source_id,id`, prefix, prefix, prefix, datasetID, datasetID, datasetID, datasetID, workJSON)
 	if err != nil {
 		return nil, err
 	}

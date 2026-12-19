@@ -2,37 +2,10 @@
   "schema_version": 1,
   "policy": "Each minimum is the exact measured covered/total ratio. Initial floors equal, rather than undercut, the measured baseline.",
   "python": {
-    "backend": {
-      "command": "gallery-dl-backend/.venv/bin/python scripts/run-python-coverage.py backend --output artifacts/coverage/backend",
-      "measured_environment": "Linux x86_64, CPython 3.14.6, coverage.py 7.15.4",
-      "source": "all Python files under gallery-dl-backend/gdl_backend; no production omissions",
-      "baseline": {
-        "line": {
-          "covered": 8709,
-          "total": 11190,
-          "percent": 77.828418230563
-        },
-        "branch": {
-          "covered": 2437,
-          "total": 3828,
-          "percent": 63.662486938349005
-        }
-      },
-      "minimum": {
-        "line": {
-          "covered": 8709,
-          "total": 11190
-        },
-        "branch": {
-          "covered": 2437,
-          "total": 3828
-        }
-      }
-    },
     "dedup": {
       "command": ".venv/bin/python scripts/run-python-coverage.py dedup --output artifacts/coverage/dedup",
       "measured_environment": "Linux x86_64, CPython 3.14.6, coverage.py 7.15.4",
-      "source": "all four repository-root dedup_*.py files; no omissions",
+      "source": "all dedup/dedup_*.py files; no omissions",
       "baseline": {
         "line": {
           "covered": 1298,

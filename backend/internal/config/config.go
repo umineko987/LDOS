@@ -39,6 +39,7 @@ type Settings struct {
 	Proxy              Proxy          `json:"proxy"`
 	EncryptedDNS       EncryptedDNS   `json:"encrypted_dns"`
 	RuntimeDir         string         `json:"runtime_dir"`
+	SettingsDir        string         `json:"settings_dir"`
 	DatabasePath       string         `json:"database_path"`
 	DefaultOutputRoot  string         `json:"default_output_root"`
 	AllowedOutputRoots []string       `json:"allowed_output_roots"`
@@ -125,6 +126,7 @@ func Load(path string, getenv func(string) string) (Settings, error) {
 	s.Path = abs
 	base := filepath.Dir(abs)
 	s.RuntimeDir = resolve(base, s.RuntimeDir, filepath.Join(base, "runtime"))
+	s.SettingsDir = resolve(base, s.SettingsDir, s.RuntimeDir)
 	s.DatabasePath = resolve(base, s.DatabasePath, filepath.Join(s.RuntimeDir, "backend.sqlite3"))
 	s.DefaultOutputRoot = resolve(base, s.DefaultOutputRoot, filepath.Join(s.RuntimeDir, "downloads"))
 	s.AllowedOutputRoots = resolveRoots(base, s.AllowedOutputRoots, s.DefaultOutputRoot)
@@ -149,6 +151,16 @@ func validateEndpoint(s Server) error {
 }
 
 func (s Server) Address() string { return net.JoinHostPort(s.Host, strconv.Itoa(s.Port)) }
+
+// EffectiveSettingsDir returns the persistent directory for runtime-edited
+// settings (download settings, HF token, managed proxy sources), falling back
+// to RuntimeDir so existing configurations and callers remain compatible.
+func (s Settings) EffectiveSettingsDir() string {
+	if s.SettingsDir != "" {
+		return s.SettingsDir
+	}
+	return s.RuntimeDir
+}
 
 var environmentVariable = regexp.MustCompile(`\$\w+|\$\{[^}]*\}`)
 

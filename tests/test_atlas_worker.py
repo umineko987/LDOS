@@ -264,6 +264,101 @@ class JobParsingTests(unittest.TestCase):
                 atlas_worker.parse_job(payload)
 
 
+class TopArtistsTests(unittest.TestCase):
+    def test_hide_only_if_both_confidence_measures_are_low(self):
+        records = [{"sha256": str(i)} for i in range(10)]
+
+        def aggregate(top1, shared):
+            predictions = {str(i): [{"artist": str(i), "score": top1}, {"artist": "shared", "score": shared}]
+                           for i in range(len(records))}
+            return atlas_worker.aggregate_top_artists(records, predictions)
+
+        self.assertEqual(aggregate(0.099999, 0.049999), [])
+        self.assertTrue(aggregate(0.10, 0.01))
+        self.assertEqual(aggregate(0.08, 0.05)[0]["artist"], "shared")
+
+
+class ReadItemTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.path = root / "source.bmp"
+        self.thumb = root / "thumb.png"
+        Image.new("RGB", (32, 32), "red").save(self.path)
+        Image.new("RGB", (16, 16), "blue").save(self.thumb)
+        info = self.path.stat()
+        self.item = atlas_worker.parse_job({"output_dir": str(root), "items": [{
+            "asset_id": "one", "path": str(self.path), "thumbnail_path": str(self.thumb),
+            "sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+            "size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns,
+        }]})["items"][0]
+
+    def test_cached_snapshot_uses_thumbnail_and_skips_hash(self):
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected rehash")):
+            result = atlas_worker._read_item(self.item, need_hash=False, sprites=True)
+            self.assertEqual(result["sha256"], self.item["sha256"])
+            self.assertEqual(result["cell"].getpixel((0, 0)), (0, 0, 255))
+            with mock.patch.object(atlas_worker, "make_cell") as render:
+                result = atlas_worker._read_item(self.item, need_hash=False, sprites=False)
+                render.assert_not_called()
+                self.assertIsNone(result["cell"])
+
+    def test_untrusted_hash_is_checked_even_with_valid_thumbnail(self):
+        wrong = {**self.item, "sha256": "0" * 64}
+        for need_hash, overrides in [(True, {}), (False, {"size_bytes": None}), (False, {"mtime_ns": 1}),
+                                     (False, {"size_bytes": True}), (False, {"mtime_ns": True}),
+                                     (False, {"size_bytes": self.item["size_bytes"] + 1})]:
+            with self.subTest(need_hash=need_hash, overrides=overrides):
+                result = atlas_worker._read_item({**wrong, **overrides}, need_hash, sprites=True)
+                self.assertEqual(result, {"status": "changed"})
+
+    def test_ctime_newer_than_mtime_reuses_hash_when_size_and_mtime_match(self):
+        # 模拟 Linux 下 chmod / rename / cp -p 保留旧 mtime_ns 但更新 ctime_ns 的常见场景。
+        older_mtime = self.item["mtime_ns"] - 5_000_000_000
+        os.utime(self.path, ns=(older_mtime, older_mtime))
+        os.chmod(self.path, 0o640)
+        info = self.path.stat()
+        self.assertGreater(info.st_ctime_ns, info.st_mtime_ns)
+        item = {**self.item, "size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns}
+        with mock.patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected rehash")):
+            result = atlas_worker._read_item(item, need_hash=False, sprites=True)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["sha256"], self.item["sha256"])
+
+    def test_same_size_overwrite_with_explicit_ctime_ns_is_changed(self):
+        old = self.item["mtime_ns"] - 1_000_000_000
+        os.utime(self.path, ns=(old, old))
+        stat_before = self.path.stat()
+        item = {**self.item, "mtime_ns": stat_before.st_mtime_ns, "ctime_ns": stat_before.st_ctime_ns}
+        Image.new("RGB", (32, 32), "green").save(self.path)
+        os.utime(self.path, ns=(old, old))
+        self.assertEqual(self.path.stat().st_size, item["size_bytes"])
+        self.assertEqual(atlas_worker._read_item(item, False, True), {"status": "changed"})
+
+    def test_content_and_mtime_change_recomputes_hash(self):
+        Image.new("RGB", (32, 32), "green").save(self.path)
+        expected = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        # 索引仍带旧哈希时应识别为 changed
+        self.assertEqual(atlas_worker._read_item(self.item, False, False), {"status": "changed"})
+        # 缺失哈希时应重算最新哈希
+        rehashed = atlas_worker._read_item({**self.item, "sha256": None}, False, False)
+        self.assertEqual(rehashed["status"], "ok")
+        self.assertEqual(rehashed["sha256"], expected)
+
+    def test_bad_thumbnail_falls_back_but_symlink_source_is_rejected(self):
+        link = self.path.with_name("link.png")
+        link.symlink_to(self.thumb)
+        broken = self.path.with_name("broken.png")
+        broken.write_bytes(b"invalid")
+        for thumbnail in (link, broken, self.path.with_name("missing.png")):
+            with self.subTest(thumbnail=thumbnail):
+                result = atlas_worker._read_item({**self.item, "thumbnail_path": str(thumbnail)}, False, True)
+                self.assertEqual(result["cell"].getpixel((0, 0)), (255, 0, 0))
+        result = atlas_worker._read_item({**self.item, "path": str(link)}, False, True)
+        self.assertEqual(result, {"status": "missing"})
+
+
 class RunJobTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -409,6 +504,21 @@ class RunJobTests(unittest.TestCase):
         self.assertEqual(atlas["counts"]["skipped"], 1)
         self.assertEqual(atlas["vectors"]["data"], "")
         self.assertEqual(atlas["sprites"]["sheets"], [])
+
+    def test_cached_embedding_still_verifies_disk_bytes_before_rendering_sprite(self):
+        # X06: even when item['sha256'] hits the embedding cache, silently replacing
+        # the disk file must be detected and skipped as 'changed' rather than
+        # pairing the old cached vector with the new disk thumbnail.
+        items = self.good_items()[:5]
+        self.fill_cache(items)
+        # Overwrite item[2] on disk with different pixels while passing the old indexed sha256.
+        replaced_path = Path(items[2]["path"])
+        Image.new("RGB", (40, 24), (255, 0, 255)).save(replaced_path)
+        with mock.patch.object(dedup_models, "DeepEmbeddingExtractor", side_effect=AssertionError("model loaded")):
+            atlas = self.run_job(items, clusters=2)
+        self.assertEqual(atlas["skipped"], [{"asset_id": items[2]["asset_id"], "reason": "changed"}])
+        self.assertEqual(atlas["counts"]["items"], 4)
+        self.assertNotIn(items[2]["asset_id"], [entry["asset_id"] for entry in atlas["items"]])
 
 
 class CommandLineTests(unittest.TestCase):

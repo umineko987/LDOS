@@ -78,6 +78,11 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 				meta.name = name
 			}
 			meta.path = str(src, "root_path")
+		} else if snap, err := s.db.QueryRow(ctx, "SELECT source_name_snapshot,root_path_snapshot FROM trash_batches WHERE source_id=? ORDER BY created_at DESC LIMIT 1", sourceID); err == nil && snap != nil {
+			if name := str(snap, "source_name_snapshot"); name != "" {
+				meta.name = name
+			}
+			meta.path = str(snap, "root_path_snapshot")
 		}
 		sources[sourceID] = meta
 		return meta

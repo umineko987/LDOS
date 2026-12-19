@@ -28,8 +28,8 @@ type FileOperation struct {
 }
 type operationItem struct {
 	SourceID, TargetSourceID, ItemType, DirectoryID, AssetID, Origin, Target string
-	HasTxt                                                                   bool
-	ExpectedAssetVersion, ExpectedTxtVersion                                 int64
+	HasTxt, HasProse                                                         bool
+	ExpectedAssetVersion, ExpectedTxtVersion, ExpectedProseVersion           int64
 	Ordinal                                                                  int
 	Status                                                                   string
 	Snapshot                                                                 Row
@@ -42,6 +42,8 @@ type itemNative struct {
 	BtrfsFSID      *[2]int32         `json:"btrfs_fsid,omitempty"`
 	Image          fileIdentity      `json:"image"`
 	Caption        fileIdentity      `json:"caption"`
+	Prose          fileIdentity      `json:"prose"`
+	SharedPair     bool              `json:"shared_pair,omitempty"`
 	Provenance     *fileIdentity     `json:"provenance,omitempty"`
 	Members        *directoryMembers `json:"directory_members,omitempty"`
 	TrashOperation string            `json:"trash_operation,omitempty"`
@@ -79,7 +81,7 @@ func (s *Service) selection(ctx context.Context, selected Selection) ([]operatio
 				return nil, nil, failure("directory_selection_overlap", 409)
 			}
 		}
-		items = append(items, operationItem{SourceID: str(d, "source_id"), TargetSourceID: str(d, "source_id"), ItemType: "directory", DirectoryID: str(d, "directory_id"), AssetID: "", Origin: str(d, "relative_path"), ExpectedAssetVersion: 1, ExpectedTxtVersion: 1, Snapshot: Row{}})
+		items = append(items, operationItem{SourceID: str(d, "source_id"), TargetSourceID: str(d, "source_id"), ItemType: "directory", DirectoryID: str(d, "directory_id"), AssetID: "", Origin: str(d, "relative_path"), ExpectedAssetVersion: 1, ExpectedTxtVersion: 1, ExpectedProseVersion: 1, Snapshot: Row{}})
 		sources = append(sources, str(d, "source_id"))
 	}
 	for _, aid := range unique(selected.AssetIDs) {
@@ -99,7 +101,10 @@ func (s *Service) selection(ctx context.Context, selected Selection) ([]operatio
 		if covered {
 			continue
 		}
-		items = append(items, operationItem{SourceID: str(a, "source_id"), TargetSourceID: str(a, "source_id"), ItemType: "asset", AssetID: aid, Origin: str(a, "relative_path"), HasTxt: str(a, "txt_relative_path") != "" && str(a, "txt_state") != "missing" && str(a, "txt_state") != "pair_conflict", ExpectedAssetVersion: num(a, "content_version"), ExpectedTxtVersion: num(a, "txt_version"), Snapshot: Row{}})
+		items = append(items, operationItem{
+			SourceID: str(a, "source_id"), TargetSourceID: str(a, "source_id"), ItemType: "asset", AssetID: aid, Origin: str(a, "relative_path"),
+			ExpectedAssetVersion: num(a, "content_version"), ExpectedTxtVersion: num(a, "txt_version"), ExpectedProseVersion: num(a, "prose_version"), Snapshot: Row{},
+		})
 		sources = append(sources, str(a, "source_id"))
 	}
 	return items, unique(sources), nil
@@ -123,6 +128,7 @@ func (s *Service) openRoots(ctx context.Context, sourceIDs []string) (map[string
 }
 func (s *Service) prepareItems(ctx context.Context, items []operationItem, roots map[string]*SafeRoot, kind string) error {
 	destinations := map[string]bool{}
+	pairedTargets := map[string]bool{}
 	for i := range items {
 		it := &items[i]
 		it.Ordinal = i
@@ -164,7 +170,7 @@ func (s *Service) prepareItems(ctx context.Context, items []operationItem, roots
 		it.Native.TargetRoot = target.identity
 		it.Native.TargetSourceID = it.TargetSourceID
 		it.Native.Image = st
-		if it.ItemType == "asset" && (kind == "rename" || kind == "trash") {
+		if it.ItemType == "asset" {
 			if p, identity := r.readNativeProvenance(it.Origin); p != nil {
 				it.Native.Provenance = &identity
 			}
@@ -172,36 +178,35 @@ func (s *Service) prepareItems(ctx context.Context, items []operationItem, roots
 			if e != nil {
 				return e
 			}
-			it.HasTxt = false
-			if !peer || kind == "rename" {
-				txt, e := r.Stat(CaptionRelativePath(it.Origin))
-				if e == nil {
+			// A shared sidecar stays with the other images when recycling one of them.
+			it.Native.SharedPair = peer && kind == "trash"
+			if !it.Native.SharedPair {
+				for _, sidecar := range it.annotations() {
+					st, err := r.Stat(sidecar.track.relativePath(it.Origin))
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
 					if peer {
 						return failure("txt_pair_conflict", 409)
 					}
-					if txt.Mode&unix.S_IFMT != unix.S_IFREG {
+					if st.Mode&unix.S_IFMT != unix.S_IFREG {
 						return failure("unsafe_source_path", 409)
 					}
-					it.HasTxt, it.Native.Caption = true, txt
-				} else if !errors.Is(e, os.ErrNotExist) {
-					return e
+					*sidecar.present, *sidecar.identity = true, st
 				}
 			}
-			if kind == "rename" {
-				if e := checkRenameDestination(r, *it); e != nil {
-					return e
+			if kind != "trash" {
+				if err := checkSidecarDestination(target, *it, kind); err != nil {
+					return err
 				}
-			}
-		} else if it.HasTxt {
-			txt, e := r.Stat(CaptionRelativePath(it.Origin))
-			if errors.Is(e, os.ErrNotExist) {
-				it.HasTxt = false
-			} else if e != nil {
-				return e
-			} else if txt.Mode&unix.S_IFMT != unix.S_IFREG {
-				return failure("unsafe_source_path", 409)
-			} else {
-				it.Native.Caption = txt
+				key := it.TargetSourceID + ":" + imageStem(it.Target)
+				if paired, seen := pairedTargets[key]; seen && (paired || it.HasTxt || it.HasProse) {
+					return failure(conflictCode(kind), 409)
+				}
+				pairedTargets[key] = it.HasTxt || it.HasProse
 			}
 		}
 		for _, dest := range itemPaths(*it, false) {
@@ -222,44 +227,75 @@ func (s *Service) prepareItems(ctx context.Context, items []operationItem, roots
 	return nil
 }
 
-func checkRenameDestination(root *SafeRoot, it operationItem) error {
-	var conflict bool
-	var e error
-	if it.HasTxt {
-		conflict, e = root.hasCaptionPeer(it.Target)
-	} else {
-		conflict, e = root.Exists(CaptionRelativePath(it.Target))
+type operationAnnotation struct {
+	track    annotationTrack
+	present  *bool
+	identity *fileIdentity
+}
+
+func (it *operationItem) annotations() [2]operationAnnotation {
+	return [2]operationAnnotation{
+		{tagsTrack, &it.HasTxt, &it.Native.Caption},
+		{proseTrack, &it.HasProse, &it.Native.Prose},
 	}
-	if e != nil {
-		return e
+}
+
+// A planned sidecar may already have moved during recovery. pendingMove checks
+// its identity. Also reject an unexpected pairing at either end of the move.
+func checkSidecarDestination(root *SafeRoot, it operationItem, kind string) error {
+	if it.HasTxt || it.HasProse {
+		peer, err := root.hasCaptionPeer(it.Target)
+		if err != nil && !(kind == "restore" && errors.Is(err, os.ErrNotExist)) {
+			return err
+		}
+		if peer {
+			return failure(conflictCode(kind), 409)
+		}
 	}
-	if conflict {
-		return failure("rename_target_conflict", 409)
+	if kind == "restore" && it.Native.SharedPair {
+		return nil
+	}
+	for _, sidecar := range it.annotations() {
+		if !*sidecar.present {
+			exists, err := root.Exists(sidecar.track.relativePath(it.Target))
+			if err != nil {
+				return err
+			}
+			if exists {
+				return failure(conflictCode(kind), 409)
+			}
+		}
 	}
 	return nil
 }
 
-// A planned TXT may already be at the target after a partial rename. The move
-// itself checks the tracked TXT's identity; also reject changes to its pairing.
-func checkRenameCaption(root *SafeRoot, it operationItem) error {
-	if it.HasTxt {
-		peer, e := root.hasCaptionPeer(it.Origin)
-		if e != nil {
-			return e
+func checkSidecarPairing(source, target *SafeRoot, it operationItem, kind string) error {
+	if kind != "restore" && !it.Native.SharedPair {
+		if it.HasTxt || it.HasProse {
+			peer, err := source.hasCaptionPeer(it.Origin)
+			if err != nil {
+				return err
+			}
+			if peer {
+				return failure("txt_pair_conflict", 409)
+			}
 		}
-		if peer {
-			return failure("txt_pair_conflict", 409)
-		}
-	} else {
-		exists, e := root.Exists(CaptionRelativePath(it.Origin))
-		if e != nil {
-			return e
-		}
-		if exists {
-			return failure("source_changed", 409)
+		for _, sidecar := range it.annotations() {
+			if !*sidecar.present {
+				exists, err := source.Exists(sidecar.track.relativePath(it.Origin))
+				if err != nil {
+					return err
+				}
+				if exists {
+					return failure("source_changed", 409)
+				}
+			}
 		}
 	}
-	return checkRenameDestination(root, it)
+	if kind != "trash" {
+		return checkSidecarDestination(target, it, kind)
+	}
+	return nil
 }
 
 func conflictCode(kind string) string {
@@ -304,8 +340,12 @@ func itemPaths(item operationItem, origin bool) []string {
 		p = item.Origin
 	}
 	out := []string{p}
-	if item.HasTxt && item.ItemType != "directory" {
-		out = append(out, CaptionRelativePath(p))
+	if item.ItemType != "directory" {
+		for _, sidecar := range item.annotations() {
+			if *sidecar.present {
+				out = append(out, sidecar.track.relativePath(p))
+			}
+		}
 	}
 	if item.Native.Provenance != nil {
 		out = append(out, p+".json")
@@ -314,8 +354,12 @@ func itemPaths(item operationItem, origin bool) []string {
 }
 func itemIdentities(item operationItem) []fileIdentity {
 	out := []fileIdentity{item.Native.Image}
-	if item.HasTxt && item.ItemType != "directory" {
-		out = append(out, item.Native.Caption)
+	if item.ItemType != "directory" {
+		for _, sidecar := range item.annotations() {
+			if *sidecar.present {
+				out = append(out, *sidecar.identity)
+			}
+		}
 	}
 	if item.Native.Provenance != nil {
 		out = append(out, *item.Native.Provenance)
@@ -337,7 +381,10 @@ func (s *Service) persistOperation(ctx context.Context, operationID, kind string
 			return e
 		}
 		for _, it := range items {
-			_, e := tx.ExecContext(ctx, `INSERT INTO gallery_file_operation_items(operation_id,ordinal,source_id,item_type,directory_id,asset_id,origin_relative_path,target_relative_path,has_txt,expected_asset_version,expected_txt_version,review_snapshot_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, operationID, it.Ordinal, it.SourceID, it.ItemType, it.DirectoryID, it.AssetID, it.Origin, it.Target, it.HasTxt, it.ExpectedAssetVersion, it.ExpectedTxtVersion, it.snapshotJSON())
+			_, e := tx.ExecContext(ctx, `INSERT INTO gallery_file_operation_items(operation_id,ordinal,source_id,item_type,directory_id,asset_id,origin_relative_path,target_relative_path,
+				has_txt,has_prose,expected_asset_version,expected_txt_version,expected_prose_version,review_snapshot_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				operationID, it.Ordinal, it.SourceID, it.ItemType, it.DirectoryID, it.AssetID, it.Origin, it.Target,
+				it.HasTxt, it.HasProse, it.ExpectedAssetVersion, it.ExpectedTxtVersion, it.ExpectedProseVersion, it.snapshotJSON())
 			if e != nil {
 				return e
 			}
@@ -379,7 +426,12 @@ func (s *Service) operation(ctx context.Context, operationID string) (Row, []ope
 		if target == "" {
 			target = sid
 		}
-		it := operationItem{SourceID: sid, TargetSourceID: target, ItemType: str(r, "item_type"), DirectoryID: str(r, "directory_id"), AssetID: str(r, "asset_id"), Origin: str(r, "origin_relative_path"), Target: str(r, "target_relative_path"), HasTxt: truth(r, "has_txt"), ExpectedAssetVersion: num(r, "expected_asset_version"), ExpectedTxtVersion: num(r, "expected_txt_version"), Ordinal: int(num(r, "ordinal")), Status: str(r, "status"), Snapshot: snapshot, Native: native}
+		it := operationItem{
+			SourceID: sid, TargetSourceID: target, ItemType: str(r, "item_type"), DirectoryID: str(r, "directory_id"), AssetID: str(r, "asset_id"),
+			Origin: str(r, "origin_relative_path"), Target: str(r, "target_relative_path"), HasTxt: truth(r, "has_txt"), HasProse: truth(r, "has_prose"),
+			ExpectedAssetVersion: num(r, "expected_asset_version"), ExpectedTxtVersion: num(r, "expected_txt_version"), ExpectedProseVersion: num(r, "expected_prose_version"),
+			Ordinal: int(num(r, "ordinal")), Status: str(r, "status"), Snapshot: snapshot, Native: native,
+		}
 		if str(op, "kind") == "trash" && it.Target == "" {
 			it.Target = path.Join(".ldos/trash", operationID, "files", it.Origin)
 		}
@@ -610,23 +662,17 @@ func (s *Service) applyOperation(ctx context.Context, operationID, kind string, 
 		if it.Native.TargetRoot.Inode != 0 && !it.Native.TargetRoot.sameFile(target.identity) {
 			return failure("source_changed", 409)
 		}
-		if kind == "rename" {
-			if e := checkRenameCaption(source, *it); e != nil {
+		if it.ItemType == "asset" && kind != "purge" {
+			if e := checkSidecarPairing(source, target, *it, kind); e != nil {
 				return e
 			}
+		}
+		if it.ItemType == "asset" && kind != "copy" && kind != "purge" {
 			origins, dests, identities := itemPaths(*it, true), itemPaths(*it, false), itemIdentities(*it)
 			for j, origin := range origins {
 				if _, _, e := pendingMove(source, origin, target, dests[j], identities[j]); e != nil {
 					return e
 				}
-			}
-		} else if kind == "trash" && it.HasTxt {
-			peer, e := source.hasCaptionPeer(it.Origin)
-			if e != nil {
-				return e
-			}
-			if peer {
-				return failure("txt_pair_conflict", 409)
 			}
 		}
 		if it.ItemType == "directory" && it.Native.Members == nil && (kind == "trash" || kind == "restore" || kind == "purge") {
@@ -669,7 +715,7 @@ func (s *Service) applyOperation(ctx context.Context, operationID, kind string, 
 					return e
 				}
 				expected := itemIdentities(*it)[j]
-				if expected.Inode != 0 && !expected.sameFile(st) {
+				if expected.Inode != 0 && (!expected.sameFile(st) || j > 0 && !expected.sameSnapshot(st)) {
 					return failure("target_path_changed", 409)
 				}
 				if e = source.removeTree(rel, st); e != nil {
@@ -696,7 +742,7 @@ func (s *Service) applyOperation(ctx context.Context, operationID, kind string, 
 			list := []Row{}
 			for _, it := range items {
 				if it.SourceID == sid {
-					list = append(list, Row{"item_type": it.ItemType, "asset_id": it.AssetID, "directory_id": it.DirectoryID, "origin_relative_path": it.Origin, "target_relative_path": it.Target, "has_txt": it.HasTxt})
+					list = append(list, Row{"item_type": it.ItemType, "asset_id": it.AssetID, "directory_id": it.DirectoryID, "origin_relative_path": it.Origin, "target_relative_path": it.Target, "has_txt": it.HasTxt, "has_prose": it.HasProse})
 				}
 			}
 			manifest["items"] = list
@@ -713,11 +759,13 @@ func (s *Service) applyOperation(ctx context.Context, operationID, kind string, 
 		}
 	}
 	if kind == "copy" || kind == "move" {
-		for _, sid := range operationSources(items) {
-			if _, e := s.scanLocked(ctx, sid); e != nil {
-				return e
-			}
+		if len(items) == 0 {
+			return failure("operation_recovery_required", 500)
 		}
+		// Transfer has one destination source. A copy never changes the source
+		// tree, and moves are restricted to that same source.
+		_, err := s.scanTreeLocked(ctx, items[0].TargetSourceID, nil, operationID)
+		return err
 	}
 	return s.commitOperation(ctx, operationID, kind, items, roots)
 }
@@ -734,7 +782,7 @@ func pendingMove(source *SafeRoot, origin string, target *SafeRoot, dest string,
 		return st, false, failure("target_name_conflict", 409)
 	}
 	if errors.Is(se, os.ErrNotExist) && de == nil {
-		if expected.Inode != 0 && !expected.sameFile(dt) {
+		if expected.Inode != 0 && (!expected.sameFile(dt) || dt.Mode&unix.S_IFMT != unix.S_IFDIR && !expected.sameSnapshot(dt)) {
 			return st, false, failure("target_path_changed", 409)
 		}
 		return st, false, nil
@@ -779,7 +827,7 @@ func (s *Service) rollbackOperation(ctx context.Context, operationID, kind strin
 				return de
 			}
 			expected := identities[j]
-			if kind == "rename" && expected.Inode != 0 {
+			if expected.Inode != 0 {
 				if st, e := source.Stat(origin); e == nil && expected.sameFile(st) {
 					// This piece never moved. A competing destination is not ours.
 					continue
@@ -808,53 +856,67 @@ func (s *Service) rollbackOperation(ctx context.Context, operationID, kind strin
 		return e
 	})
 }
+
+// refreshSidecarsTx reindexes sidecars found on disk at operation time, including
+// any created after the previous scan. A path change alone is not a content edit.
+func refreshSidecarsTx(ctx context.Context, tx *sql.Tx, root *SafeRoot, assetID, image string, it operationItem, peer bool) (scannedAnnotation, error) {
+	var tags, prose scannedAnnotation
+	for _, sidecar := range it.annotations() {
+		a, readErr := scanAnnotation(root, image, sidecar.track, peer)
+		if it.ItemType == "asset" && !it.Native.SharedPair {
+			if *sidecar.present {
+				st, err := root.Stat(a.relative)
+				if err != nil || peer || (sidecar.identity.Inode != 0 && !sidecar.identity.sameSnapshot(st)) ||
+					errorCode(readErr) == "source_changed" || a.state == "missing" || (a.stat.Inode != 0 && !st.sameSnapshot(a.stat)) {
+					return scannedAnnotation{}, failure("target_path_changed", 409)
+				}
+				a.stat = st
+			} else if readErr != nil || a.stat.Inode != 0 {
+				return scannedAnnotation{}, failure("target_path_changed", 409)
+			}
+		}
+		if sidecar.track == tagsTrack {
+			tags = a
+		} else {
+			prose = a
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE gallery_assets SET
+		txt_version=txt_version+(txt_state!=? OR txt_size_bytes!=? OR txt_modified_ns!=? OR txt_sha256!=?),
+		txt_relative_path=?,txt_state=?,txt_size_bytes=?,txt_modified_ns=?,txt_sha256=?,
+		prose_version=prose_version+(prose_state!=? OR prose_size_bytes!=? OR prose_modified_ns!=? OR prose_sha256!=?),
+		prose_relative_path=?,prose_state=?,prose_size_bytes=?,prose_modified_ns=?,prose_sha256=? WHERE id=?`,
+		tags.state, tags.stat.Size, tags.stat.Modified, tags.hash, tags.relative, tags.state, tags.stat.Size, tags.stat.Modified, tags.hash,
+		prose.state, prose.stat.Size, prose.stat.Modified, prose.hash, prose.relative, prose.state, prose.stat.Size, prose.stat.Modified, prose.hash, assetID)
+	return tags, err
+}
+
 func commitRenameTx(ctx context.Context, tx *sql.Tx, root *SafeRoot, it operationItem) error {
-	if e := checkRenameCaption(root, it); e != nil {
+	if e := checkSidecarPairing(root, root, it, "rename"); e != nil {
 		return e
 	}
-	txt, hash, content := CaptionRelativePath(it.Target), "", ""
-	st := fileIdentity{}
-	state := "missing"
-	if it.HasTxt {
-		var e error
-		st, e = root.Stat(txt)
-		if e != nil {
-			return e
-		}
-		if it.Native.Caption.Inode != 0 && !it.Native.Caption.sameSnapshot(st) {
-			return failure("target_path_changed", 409)
-		}
-		b, _, readStat, e := root.ReadVersion(txt, 8<<20)
-		if errorCode(e) == "source_changed" || (e == nil && b == nil) || (readStat.Inode != 0 && !st.sameSnapshot(readStat)) {
-			return failure("target_path_changed", 409)
-		}
-		state = captionState(b, true, e == nil, false)
-		if e == nil {
-			hash = digest(b)
-			content, _ = decodeCaption(b)
-		}
-	} else {
-		peer, e := root.hasCaptionPeer(it.Target)
-		if e != nil {
-			return e
-		}
-		if peer {
-			state = "pair_conflict"
-		}
-	}
-	_, e := tx.ExecContext(ctx, `UPDATE gallery_assets SET relative_path=?,name=?,sort_key=?,file_version=file_version+1,
-		txt_version=txt_version+(txt_state!=? OR txt_size_bytes!=? OR txt_modified_ns!=? OR txt_sha256!=?),
-		txt_relative_path=?,txt_state=?,txt_size_bytes=?,txt_modified_ns=?,txt_sha256=?,updated_at=? WHERE id=?`,
-		it.Target, path.Base(it.Target), NaturalSortKey(path.Base(it.Target)), state, st.Size, st.Modified, hash,
-		txt, state, st.Size, st.Modified, hash, now(), it.AssetID)
+	peer, e := root.hasCaptionPeer(it.Target)
 	if e != nil {
+		return e
+	}
+	tags, e := refreshSidecarsTx(ctx, tx, root, it.AssetID, it.Target, it, peer)
+	if e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, `UPDATE gallery_assets SET relative_path=?,name=?,sort_key=?,file_version=file_version+1,updated_at=? WHERE id=?`,
+		it.Target, path.Base(it.Target), NaturalSortKey(path.Base(it.Target)), now(), it.AssetID)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `UPDATE dataset_pinned_assets SET last_known_path=?,last_known_name=? WHERE asset_id=?`,
+		it.Target, path.Base(it.Target), it.AssetID); e != nil {
 		return e
 	}
 	a, e := store.QueryRowTx(ctx, tx, "SELECT * FROM gallery_assets WHERE id=?", it.AssetID)
 	if e != nil {
 		return e
 	}
-	return refreshFTSTx(ctx, tx, a, content)
+	return refreshFTSTx(ctx, tx, a, tags.content)
 }
 
 func (s *Service) commitOperation(ctx context.Context, operationID, kind string, items []operationItem, roots map[string]*SafeRoot) error {
@@ -879,6 +941,7 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 				if e != nil {
 					return e
 				}
+				pairs := make(map[string]map[string]int)
 				for _, a := range rows {
 					aid := str(a, "id")
 					if kind == "purge" {
@@ -898,12 +961,21 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 							restoredLeaves[it.SourceID] = map[string]bool{}
 						}
 						restoredLeaves[it.SourceID][parentRelative(rel)] = true
-						if str(a, "txt_state") == "normal" && (it.HasTxt || it.ItemType == "directory") {
-							b, _, _, err := roots[it.SourceID].ReadVersion(CaptionRelativePath(rel), 8<<20)
-							if err == nil {
-								caption, _ = decodeCaption(b)
+						// Read each restored directory once, including unindexed image peers.
+						dir := parentRelative(rel)
+						if pairs[dir] == nil {
+							entries, err := roots[it.SourceID].ReadDir(dir)
+							if err != nil {
+								return err
 							}
+							pairs[dir] = imageStemCounts(entries)
 						}
+						peer := pairs[dir][imageStem(path.Base(rel))] > 1
+						tags, err := refreshSidecarsTx(ctx, tx, roots[it.SourceID], aid, rel, it, peer)
+						if err != nil {
+							return err
+						}
+						a["txt_state"], caption = tags.state, tags.content
 					}
 					if _, e = tx.ExecContext(ctx, "UPDATE gallery_assets SET lifecycle_state=?,updated_at=? WHERE id=?", life, now(), aid); e != nil {
 						return e
@@ -920,15 +992,32 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 				}
 			}
 		}
-		if kind != "copy" && kind != "move" {
-			for _, sid := range operationSources(items) {
-				if _, e := tx.ExecContext(ctx, "UPDATE gallery_sources SET content_version=content_version+1,indexed_version=indexed_version+1,updated_at=?,dedup_state=CASE WHEN dedup_required=1 AND dedup_applied_version>0 THEN 'stale' ELSE dedup_state END WHERE id=?", now(), sid); e != nil {
-					return e
+		for _, sid := range operationSources(items) {
+			if _, e := tx.ExecContext(ctx, "UPDATE gallery_sources SET content_version=content_version+1,indexed_version=indexed_version+1,updated_at=?,dedup_state=CASE WHEN dedup_required=1 AND dedup_applied_version>0 THEN 'stale' ELSE dedup_state END WHERE id=?", now(), sid); e != nil {
+				return e
+			}
+			if e := restoreAncestorsTx(ctx, tx, sid, restoredLeaves[sid]); e != nil {
+				return e
+			}
+			if e := refreshCountsTx(ctx, tx, sid); e != nil {
+				return e
+			}
+		}
+		if kind == "trash" {
+			countsBySource := map[string]int{}
+			for _, it := range items {
+				countsBySource[it.SourceID]++
+			}
+			at := now()
+			for sid, count := range countsBySource {
+				name, rootPath := sid, ""
+				if src, err := store.QueryRowTx(ctx, tx, "SELECT display_name,root_path FROM gallery_sources WHERE id=?", sid); err == nil && src != nil {
+					if dn := str(src, "display_name"); dn != "" {
+						name = dn
+					}
+					rootPath = str(src, "root_path")
 				}
-				if e := restoreAncestorsTx(ctx, tx, sid, restoredLeaves[sid]); e != nil {
-					return e
-				}
-				if e := refreshCountsTx(ctx, tx, sid); e != nil {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO trash_batches(operation_id,source_id,source_name_snapshot,root_path_snapshot,reason,status,item_count,created_at) VALUES(?,?,?,?,'manual','active',?,?) ON CONFLICT(operation_id,source_id) DO UPDATE SET status='active',item_count=excluded.item_count,settled_at=NULL`, operationID, sid, name, rootPath, count, at); e != nil {
 					return e
 				}
 			}
@@ -943,17 +1032,25 @@ func (s *Service) commitOperation(ctx context.Context, operationID, kind string,
 				if kind == "purge" {
 					status = "purged"
 				}
-				if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status=?,updated_at=? WHERE id=?", status, now(), prior); e != nil {
+				at := now()
+				if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status=?,updated_at=? WHERE id=?", status, at, prior); e != nil {
+					return e
+				}
+				if _, e := tx.ExecContext(ctx, "UPDATE trash_batches SET status=?,settled_at=? WHERE operation_id=?", status, at, prior); e != nil {
 					return e
 				}
 			}
 		}
-		if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operation_items SET status='done' WHERE operation_id=?", operationID); e != nil {
-			return e
-		}
-		_, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status='committed',updated_at=?,finished_at=? WHERE id=?", now(), now(), operationID)
-		return e
+		return finishOperationTx(ctx, tx, operationID)
 	})
+}
+
+func finishOperationTx(ctx context.Context, tx *sql.Tx, operationID string) error {
+	if _, e := tx.ExecContext(ctx, "UPDATE gallery_file_operation_items SET status='done' WHERE operation_id=?", operationID); e != nil {
+		return e
+	}
+	_, e := tx.ExecContext(ctx, "UPDATE gallery_file_operations SET status='committed',updated_at=?,finished_at=? WHERE id=?", now(), now(), operationID)
+	return e
 }
 func (s *Service) Restore(ctx context.Context, trashOperationID string) (FileOperation, error) {
 	return s.restoreOrPurge(ctx, trashOperationID, false)
@@ -1013,17 +1110,19 @@ func (s *Service) restoreOrPurge(ctx context.Context, trashOperationID string, p
 				return FileOperation{}, wrapIO(e, "trash_file_missing")
 			}
 			expected := itemIdentities(*it)[j]
-			isProvenance := it.Native.Provenance != nil && rel == it.Origin+".json"
-			if expected.Inode != 0 && (!expected.sameFile(st) || isProvenance && !expected.sameSnapshot(st)) {
+			if expected.Inode != 0 && (!expected.sameFile(st) || j > 0 && !expected.sameSnapshot(st)) {
 				return FileOperation{}, failure("target_path_changed", 409)
 			}
 			if j == 0 {
 				it.Native.Image = st
-			} else if !isProvenance {
-				it.Native.Caption = st
 			}
 		}
 		if !purge {
+			if it.ItemType == "asset" {
+				if e := checkSidecarDestination(roots[it.SourceID], *it, kind); e != nil {
+					return FileOperation{}, e
+				}
+			}
 			for _, dest := range itemPaths(*it, false) {
 				exists, e := roots[it.SourceID].Exists(dest)
 				if e != nil {

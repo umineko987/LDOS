@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { STAGE_ORDER } from "#lib/domain/funnel.ts";
 import {
   DATASET_STAGE_STORAGE_KEY,
   MAX_DATASET_STAGE_ENTRIES,
@@ -61,6 +62,11 @@ describe("dataset stage persistence", () => {
     expect(readDatasetStage("ds2", storage)).toBe("export");
     expect(readDatasetStage("ds3", storage)).toBeNull();
     expect(JSON.parse(values.get(DATASET_STAGE_STORAGE_KEY)!)).toEqual({ ds1: "atlas", ds2: "export" });
+    expect(STAGE_ORDER).toEqual(["collect", "clean", "dedup", "tag", "atlas", "export"]);
+    for (const stage of STAGE_ORDER) {
+      writeDatasetStage("ds-order", stage, storage);
+      expect(readDatasetStage("ds-order", storage)).toBe(stage);
+    }
   });
 
   it("bounds stored entries and refreshes LRU order on revisit", () => {

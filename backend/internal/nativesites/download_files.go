@@ -22,15 +22,22 @@ const maxDownloadProvenance = 256 << 10 // matches the catalog's sidecar read li
 var errDownloadConflict = errors.New("native download position already exists without a matching image and sidecar")
 
 type downloadProvenance struct {
-	Site      string   `json:"site"`
-	WorkID    string   `json:"work_id"`
-	Page      int      `json:"page"`
-	SourceURL string   `json:"source_url"`
-	Quality   string   `json:"quality"`
-	Author    string   `json:"author"`
-	Title     string   `json:"title"`
-	Tags      []string `json:"tags"`
-	Date      string   `json:"date"`
+	Site              string   `json:"site"`
+	WorkID            string   `json:"work_id"`
+	Page              int      `json:"page"`
+	SourceURL         string   `json:"source_url"`
+	Quality           string   `json:"quality"`
+	Author            string   `json:"author"`
+	Title             string   `json:"title"`
+	Tags              []string `json:"tags"`
+	Date              string   `json:"date"`
+	Artists           []string `json:"artists,omitempty"`
+	Characters        []string `json:"characters,omitempty"`
+	Copyrights        []string `json:"copyrights,omitempty"`
+	MetaTags          []string `json:"meta_tags,omitempty"`
+	Rating            string   `json:"rating,omitempty"`
+	Score             *int     `json:"score,omitempty"`
+	UpstreamSourceURL string   `json:"upstream_source_url,omitempty"`
 }
 
 // Open every path component without symlinks. Subsequent operations use the

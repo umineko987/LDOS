@@ -229,6 +229,7 @@ describe("打标页的选项和请求", () => {
         categories: ["character", "general"],
         format: { underscore_to_space: false, escape_parens: true },
         mode: "overwrite",
+        expectedVersions: { a: "ov:1" },
       }),
     ).toEqual({
       models: ["wd"],
@@ -237,6 +238,7 @@ describe("打标页的选项和请求", () => {
       categories: ["character", "general"],
       keep_underscores: true,
       escape_parens: true,
+      expected_versions: { a: "ov:1" },
     });
   });
 

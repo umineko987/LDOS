@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/egoist/mygo"
 )
+
+//go:embed icon.png
+var windowIcon []byte
 
 func allowedNavigation(raw, devOrigin string) bool {
 	u, err := url.Parse(raw)
@@ -69,7 +73,13 @@ func main() {
 		mygo.App.SetPath(mygo.PathUserData, filepath.Join(paths.data, "webview"))
 		mygo.App.SetPath(mygo.PathCache, paths.cache)
 		devOrigin, desktopOrigin, originErr := frontendOrigins(mygo.IsDev(), os.Getenv("MYGO_DEV_URL"))
-		window = mygo.NewWindow(mygo.WindowOptions{Title: "LDOS", URL: "/", Width: 1280, Height: 800, MinWidth: 880, MinHeight: 600})
+		window = mygo.NewWindow(mygo.WindowOptions{
+			Title: "LDOS", URL: "/", Width: 1280, Height: 800, MinWidth: 880, MinHeight: 600,
+			BackgroundColor: "#0b0c0e", // Match the darkroom before WebKit paints.
+		})
+		if err := window.SetIcon(windowIcon); err != nil {
+			fmt.Fprintln(os.Stderr, "LDOS: could not set window icon:", err)
+		}
 		page := window.Page()
 		page.OnWillNavigate(func(event *mygo.NavigateEvent) {
 			if allowedNavigation(event.URL, devOrigin) {

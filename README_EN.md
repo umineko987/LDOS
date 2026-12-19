@@ -20,13 +20,6 @@ LDOS is a local workbench for LoRA image datasets. Collect images from supported
 
 The desktop app supports Linux x86_64. Follow the [development guide](docs/development.en.md) to run it from source.
 
-## Configuration and Data
-
-- The configuration file is `gallery-dl-backend/config.json`; override it with `GDL_BACKEND_CONFIG`. Relative paths resolve from the configuration file.
-- `GDL_BACKEND_HOST` / `GDL_BACKEND_PORT` override the listening address and port, which use loopback by default.
-- Credentials, proxy subscriptions, databases, downloads and local models stay in the configured local directories and are excluded from version control.
-- To use the proxy pool, add a subscription and start the pool in Network settings. Login and model downloads share a proxy setting; acquisition uses site policies.
-
 ## Acknowledgments
 
 Some LDOS site adapters draw on [gallery-dl](https://codeberg.org/mikf/gallery-dl) extractors. Thank you to Mike Fährmann and all gallery-dl contributors for their years of work researching these sites and maintaining the extractors.

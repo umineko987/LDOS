@@ -1,12 +1,15 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
+  import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
+  import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
   import { createInfiniteQuery, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { recommendDatasetAnchors, type AnchorRecommendation } from "#lib/api/queries/knowledge.ts";
   import { useTriageEvents, useTriageSettled } from "#lib/api/queries/triage-live.svelte.ts";
   import {
     CLEAN_REASONS,
@@ -57,9 +60,39 @@
   let reason = $state<ReasonFilter>("all");
   let filters = $state<Record<Filter, boolean>>({ filter_monochrome: true, filter_sketch: true, filter_character: false });
   let references = $state.raw<string[]>([]);
+  let recommendedAnchors = $state.raw<readonly AnchorRecommendation[]>([]);
+  let recommending = $state(false);
   let pickerOpen = $state(false);
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
+
+  async function recommendReferences() {
+    if (!modelsReady || running || recommending) return;
+    recommending = true;
+    try {
+      const res = await recommendDatasetAnchors(api, id);
+      const ids = (res.recommended_asset_ids?.length ? res.recommended_asset_ids : res.asset_ids ?? []).slice(0, MAX_REFERENCES);
+      recommendedAnchors = res.recommendations ?? [];
+      if (ids.length === 0) {
+        toast(m.clean_recommend_empty());
+        return;
+      }
+      references = ids;
+      const msg =
+        res.total_clusters > 0
+          ? m.clean_recommend_done({
+              count: ids.length,
+              covered: res.clusters_covered?.length ?? 0,
+              total: res.total_clusters,
+            })
+          : m.clean_recommend_done_simple({ count: ids.length });
+      toast.success(msg);
+    } catch (error) {
+      toast.error(m.clean_recommend_failed({ reason: apiErrorMessage(error) }));
+    } finally {
+      recommending = false;
+    }
+  }
 
   const summary = createQuery(() => triageSummaryQuery(api, id, "clean"));
   useTriageEvents(() => id, "clean");
@@ -196,7 +229,7 @@
     extra: () => [
       { id: "clean.keep-all", label: m.clean_keep_all, group, palette: true, when: deckActive, run: () => setAll(true) },
       { id: "clean.drop-all", label: m.clean_drop_all, group, palette: true, when: deckActive, run: () => setAll(false) },
-      { id: "clean.rerun", label: m.triage_rerun, group, palette: true, when: () => ready && !configuring && !running, run: () => void (configuring = true) },
+      { id: "clean.rerun", label: m.triage_rerun, group, palette: true, when: () => ready && !configuring && !running && !session.busy, run: () => void (configuring = true) },
     ],
   });
 </script>
@@ -218,6 +251,21 @@
       {#if key === "filter_character" && filters[key]}
         <Button variant="outline" size="xs" onclick={() => (pickerOpen = true)} data-testid="clean-references">
           {references.length ? m.clean_references_picked({ count: references.length }) : m.clean_references_pick()}
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={!modelsReady || running || recommending}
+          onclick={() => void recommendReferences()}
+          data-testid="clean-recommend-anchors"
+        >
+          {#if recommending}
+            <LoaderCircleIcon class="size-3.5 animate-spin" data-icon="inline-start" />
+            {m.clean_recommend_loading()}
+          {:else}
+            <SparklesIcon class="size-3.5" data-icon="inline-start" />
+            {m.clean_recommend_anchors()}
+          {/if}
         </Button>
       {/if}
     </div>
@@ -287,7 +335,7 @@
       </span>
       {#if session.pending > 0}<span class="text-2xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
       <span class="grow"></span>
-      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running} data-testid="clean-rerun">
+      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="clean-rerun">
         <RotateCcwIcon />{m.triage_rerun()}
       </Button>
     </div>
@@ -367,5 +415,14 @@
   {/if}
 </div>
 
-<ReferencePicker bind:open={pickerOpen} dataset={id} value={references} max={MAX_REFERENCES} onsubmit={(ids) => (references = ids)} />
+<ReferencePicker
+  bind:open={pickerOpen}
+  dataset={id}
+  value={references}
+  max={MAX_REFERENCES}
+  recommendations={recommendedAnchors}
+  recommendDisabled={!modelsReady || running}
+  onrecommended={(recs) => (recommendedAnchors = recs)}
+  onsubmit={(ids) => (references = ids)}
+/>
 <Viewer items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />

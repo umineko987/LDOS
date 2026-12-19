@@ -3,10 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createApi } from "../client.ts";
 import { ApiError } from "../errors.ts";
 import {
+  applyCleanQueryFilter,
   browseCollect,
   countCollect,
   collectMediaUrl,
   createCollectSubmitTracker,
+  parseCollectBackfillParams,
   resolveCollect,
   submitCollect,
   type CollectSubmitRequest,
@@ -125,5 +127,52 @@ describe("collect api queries", () => {
     expect(tracker.attemptFor(req)).toEqual({ body: req, key: "collect-key-2" });
     tracker.reset();
     expect(tracker.attemptFor(req)).toEqual({ body: req, key: "collect-key-3" });
+  });
+
+  it("passes entity_kind and dataset_kind to resolveCollect and parses backfill/clean filters", async () => {
+    const resolved = {
+      resolved_mode: "keyword",
+      resolved_entity: {
+        kind: "character" as const,
+        canonical_tag: "hatsune_miku",
+        base_prior_tier: "strong" as const,
+        danbooru_count: 120000,
+        solo_count: 80000,
+        other_names: ["初音ミク", "初音未来"],
+      },
+      entity_candidates: [],
+      sources: [],
+      site_statuses: [],
+      warnings: [],
+    };
+    const { api, fetchImpl } = mockApi(Response.json(resolved));
+    const res = await resolveCollect(api, "ds-1", {
+      input: "初音未来",
+      sites: ["danbooru"],
+      entity_kind: "character",
+      dataset_kind: "character",
+    });
+    expect(res.resolved_entity?.canonical_tag).toBe("hatsune_miku");
+    expect(await fetchImpl.mock.calls[0][0].json()).toEqual({
+      input: "初音未来",
+      sites: ["danbooru"],
+      entity_kind: "character",
+      dataset_kind: "character",
+    });
+
+    expect(applyCleanQueryFilter("hatsune_miku solo", true)).toBe("hatsune_miku solo -comic -4koma -monochrome -chibi");
+    expect(applyCleanQueryFilter("hatsune_miku -comic -chibi", true)).toBe("hatsune_miku -comic -chibi -4koma -monochrome");
+    expect(applyCleanQueryFilter("hatsune_miku -comic -4koma -monochrome -chibi solo", false)).toBe("hatsune_miku solo");
+
+    expect(parseCollectBackfillParams("", "#/datasets/d1/collect/online?q=miku+full_body&kind=character&site=danbooru")).toEqual({
+      q: "miku full_body",
+      kind: "character",
+      site: "danbooru",
+    });
+    expect(parseCollectBackfillParams("?q=ask&kind=artist", "")).toEqual({
+      q: "ask",
+      kind: "artist",
+      site: null,
+    });
   });
 });

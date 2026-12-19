@@ -391,3 +391,129 @@ func TestDownloadDoesNotReplacePositionCreatedDuringTransfer(t *testing.T) {
 		t.Fatalf("concurrent file was modified: %q", got)
 	}
 }
+
+func TestDownloadDanbooruExtendedProvenanceAndLegacyReuse(t *testing.T) {
+	const original = "https://cdn.donmai.us/original/ab/cd/abcd.png"
+	const post = `{
+		"id": 9001,
+		"created_at": "2024-11-17T15:28:01.635Z",
+		"source": "https://www.pixiv.net/artworks/50000000",
+		"tag_string": "artist_one char_alpha series_beta highres 1girl",
+		"tag_string_artist": "artist_one artist_two",
+		"tag_string_character": "char_alpha",
+		"tag_string_copyright": "series_beta",
+		"tag_string_meta": "highres commentary_request",
+		"rating": "s",
+		"score": 42,
+		"file_ext": "png",
+		"file_url": "` + original + `"
+	}`
+	pngBytes := fixtureDownloadBytes(t, "png")
+	mediaFetches := 0
+	c := fixtureDownloadClient(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case "https://danbooru.donmai.us/posts/9001.json":
+			return fixtureDownloadResponse(r, 200, []byte(post)), nil
+		case original:
+			mediaFetches++
+			return fixtureDownloadResponse(r, 200, pngBytes), nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})
+	root := t.TempDir()
+	in := Input{Site: "danbooru", URL: "https://danbooru.donmai.us/posts/9001"}
+	var saved string
+	n, err := Download(context.Background(), c, in, root, func(f string) error {
+		saved = f
+		raw := fixtureReadDownload(t, f+".json")
+		var p downloadProvenance
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatalf("unmarshal provenance: %v", err)
+		}
+		if p.Site != "danbooru" || p.WorkID != "9001" || p.Page != 1 || p.Rating != "s" || p.Score == nil || *p.Score != 42 ||
+			p.UpstreamSourceURL != "https://www.pixiv.net/artworks/50000000" ||
+			!slices.Equal(p.Artists, []string{"artist_one", "artist_two"}) ||
+			!slices.Equal(p.Characters, []string{"char_alpha"}) ||
+			!slices.Equal(p.Copyrights, []string{"series_beta"}) ||
+			!slices.Equal(p.MetaTags, []string{"highres", "commentary_request"}) {
+			t.Fatalf("unexpected extended provenance: %+v (raw=%s)", p, raw)
+		}
+		return nil
+	})
+	if n != 1 || err != nil || mediaFetches != 1 {
+		t.Fatalf("first download = %d, %v, fetches=%d", n, err, mediaFetches)
+	}
+
+	// Replace the sidecar with a minimal legacy v1 sidecar (no extended fields)
+	// and verify existingDownload still recognizes and reuses it without re-fetching.
+	legacyJSON := `{"site":"danbooru","work_id":"9001","page":1,"source_url":"https://danbooru.donmai.us/posts/9001","quality":"original","author":"artist one","title":"series_beta","tags":["1girl"],"date":"2024-11-17T15:28:01.635Z"}`
+	if err := os.WriteFile(saved+".json", []byte(legacyJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var reused string
+	n, err = Download(context.Background(), c, in, root, func(f string) error {
+		reused = f
+		return nil
+	})
+	if n != 1 || err != nil || reused != saved || mediaFetches != 1 {
+		t.Fatalf("legacy reuse = %d, %v, reused=%s, fetches=%d", n, err, reused, mediaFetches)
+	}
+}
+
+func TestDownloadDanbooruZeroScoreAndOmitEmptyFields(t *testing.T) {
+	const original = "https://cdn.donmai.us/original/00/02/zero.png"
+	pngBytes := fixtureDownloadBytes(t, "png")
+
+	t.Run("explicit zero score preserved", func(t *testing.T) {
+		const post = `{"id":9002,"rating":"g","score":0,"file_ext":"png","file_url":"` + original + `","source":"https://example.com/art?token=secret"}`
+		c := fixtureDownloadClient(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == "https://danbooru.donmai.us/posts/9002.json" {
+				return fixtureDownloadResponse(r, 200, []byte(post)), nil
+			}
+			return fixtureDownloadResponse(r, 200, pngBytes), nil
+		})
+		n, err := Download(context.Background(), c, Input{Site: "danbooru", URL: "https://danbooru.donmai.us/posts/9002"}, t.TempDir(), func(f string) error {
+			raw := fixtureReadDownload(t, f+".json")
+			if bytes.Contains(raw, []byte("secret")) || bytes.Contains(raw, []byte("upstream_source_url")) {
+				t.Fatalf("unsafe upstream source URL persisted: %s", raw)
+			}
+			var p downloadProvenance
+			if err := json.Unmarshal(raw, &p); err != nil || p.Score == nil || *p.Score != 0 {
+				t.Fatalf("expected explicit score 0, got %+v (%v)", p, err)
+			}
+			if bytes.Contains(raw, []byte(`"artists"`)) || bytes.Contains(raw, []byte(`"characters"`)) || bytes.Contains(raw, []byte(`"meta_tags"`)) {
+				t.Fatalf("expected empty additive fields omitted: %s", raw)
+			}
+			return nil
+		})
+		if n != 1 || err != nil {
+			t.Fatalf("download = %d, %v", n, err)
+		}
+	})
+
+	t.Run("missing score omitted", func(t *testing.T) {
+		const post = `{"id":9003,"file_ext":"png","file_url":"` + original + `"}`
+		c := fixtureDownloadClient(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == "https://danbooru.donmai.us/posts/9003.json" {
+				return fixtureDownloadResponse(r, 200, []byte(post)), nil
+			}
+			return fixtureDownloadResponse(r, 200, pngBytes), nil
+		})
+		n, err := Download(context.Background(), c, Input{Site: "danbooru", URL: "https://danbooru.donmai.us/posts/9003"}, t.TempDir(), func(f string) error {
+			raw := fixtureReadDownload(t, f+".json")
+			if bytes.Contains(raw, []byte(`"score"`)) || bytes.Contains(raw, []byte(`"rating"`)) {
+				t.Fatalf("expected missing score/rating omitted: %s", raw)
+			}
+			var p downloadProvenance
+			if err := json.Unmarshal(raw, &p); err != nil || p.Score != nil {
+				t.Fatalf("expected nil score, got %+v (%v)", p, err)
+			}
+			return nil
+		})
+		if n != 1 || err != nil {
+			t.Fatalf("download = %d, %v", n, err)
+		}
+	})
+}

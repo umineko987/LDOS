@@ -44,6 +44,13 @@ describe("exportFormDefaults", () => {
       folder: "",
       rename: "none",
       captions: true,
+      captionMode: "separate_files",
+      metadata: false,
+      hybridSeparator: "newline",
+      hybridOrder: "tags_first",
+      hybridTags: "full_cleaned",
+      missingProse: "block",
+      proseTrigger: "none",
       pinTrigger: true,
       blacklist: "",
       underscores: false,
@@ -59,6 +66,13 @@ describe("exportFormDefaults", () => {
       folder: "",
       rename: "sequential",
       captions: false,
+      captionMode: "separate_files",
+      metadata: false,
+      hybridSeparator: "newline",
+      hybridOrder: "tags_first",
+      hybridTags: "full_cleaned",
+      missingProse: "block",
+      proseTrigger: "none",
       pinTrigger: false,
       blacklist: "a, b",
       underscores: true,
@@ -119,12 +133,35 @@ describe("exportRequest", () => {
       folder_name: null,
       rename: "none",
       include_captions: true,
+      caption_mode: "separate_files",
+      include_metadata_jsonl: false,
+      hybrid_separator: "newline",
+      hybrid_order: "tags_first",
+      hybrid_tags: "full_cleaned",
+      missing_prose: "block",
+      nl_trigger_placement: "none",
       pin_trigger: true,
       tag_blacklist: ["x", "y"],
       underscore_to_space: false,
     });
   });
 
+  it("按训练目标推荐格式，尊重本数据集的历史并隔离隐藏选项", () => {
+    expect(exportFormDefaults("", null, null, "tags").captionMode).toBe("tags_txt");
+    expect(exportFormDefaults("", null, null, "prose").captionMode).toBe("nl_txt");
+    const hybrid = exportFormDefaults("", {
+      ...LAST, include_captions: true, caption_mode: "hybrid_txt", hybrid_order: "nl_first", hybrid_separator: "period",
+      hybrid_tags: "anchors_only", missing_prose: "fallback_tags", nl_trigger_placement: "suffix", include_metadata_jsonl: true,
+    }, null, "tags");
+    expect(exportRequest(hybrid)).toMatchObject({
+      caption_mode: "hybrid_txt", hybrid_order: "nl_first", hybrid_separator: "period", hybrid_tags: "anchors_only",
+      missing_prose: "block", nl_trigger_placement: "suffix", include_metadata_jsonl: true,
+    });
+    expect(exportRequest({ ...hybrid, captionMode: "nl_txt" })).toMatchObject({ missing_prose: "fallback_tags", hybrid_order: "tags_first" });
+    expect(exportRequest({ ...hybrid, captions: false })).toMatchObject({
+      include_captions: false, include_metadata_jsonl: false, nl_trigger_placement: "none", hybrid_separator: "newline",
+    });
+  });
   it("flat 发默认 repeats；自定义文件夹名原样发", () => {
     expect(exportRequest(form({ layout: "flat", repeats: 0, folder: " set " }))).toMatchObject({ repeats: EXPORT_REPEATS_DEFAULT, folder_name: "set" });
   });
@@ -182,6 +219,16 @@ describe("计划树", () => {
     expect(planRows({ ...PLAN, image_count: 0, items: [] }).more).toBe(0);
   });
 
+  it("双轨只列出后端确实写入的描述文件与清单，保留标点和换行", () => {
+    const preview = "A girl, smiling.\nAt sunset.";
+    const { rows } = planRows({
+      ...PLAN,
+      options: { ...LAST, include_captions: true, include_metadata_jsonl: true },
+      items: [{ ...PLAN.items[0]!, prose_output_relative_path: "0001.caption", prose_preview: preview }, PLAN.items[1]!],
+    });
+    expect(rows.map((row) => row.path)).toEqual(["10_miku/", "metadata.jsonl", "0001.png", "0001.txt", "0001.caption", "b.png"]);
+    expect(rows[4]).toMatchObject({ preview });
+  });
   it("标注样例取第一条非空的", () => {
     expect(captionSample(PLAN)).toBe("miku, smile");
     expect(captionSample({ ...PLAN, items: [PLAN.items[1]!] })).toBeNull();

@@ -163,4 +163,26 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Undo(r.Context(), r.PathValue("dataset_id"), r.PathValue("stage"), o.BatchID)
 		captions.Respond(w, 200, v, e)
 	})
+	mux.HandleFunc("GET /api/v1/datasets/{dataset_id}/audit/same-face", func(w http.ResponseWriter, r *http.Request) {
+		v, e := s.GetSameFaceAudit(r.Context(), r.PathValue("dataset_id"))
+		captions.Respond(w, 200, v, e)
+	})
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/audit/same-face", func(w http.ResponseWriter, r *http.Request) {
+		var o SameFaceAuditRequest
+		if e := captions.Decode(w, r, &o, true); e != nil {
+			captions.Respond(w, 200, nil, e)
+			return
+		}
+		v, e := s.RunSameFaceAudit(r.Context(), r.PathValue("dataset_id"), o)
+		captions.Respond(w, 200, v, e)
+	})
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/clean/recommend-anchors", func(w http.ResponseWriter, r *http.Request) {
+		var o RecommendAnchorsRequest
+		if e := captions.Decode(w, r, &o, true); e != nil {
+			captions.Respond(w, 200, nil, e)
+			return
+		}
+		v, e := s.RecommendCCIPAnchors(r.Context(), r.PathValue("dataset_id"), o)
+		captions.Respond(w, 200, v, e)
+	})
 }

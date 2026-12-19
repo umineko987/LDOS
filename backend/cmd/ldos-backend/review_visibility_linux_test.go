@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"ldos/backend/internal/datasets"
-	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/reviews"
 )
 
 // Start with an indexed batch whose automatic move completed before the catalog
@@ -104,7 +104,7 @@ func nativeVisibilityPicture(t *testing.T, h http.Handler, target string, shade 
 	}
 }
 
-func nativeVisibilityAssertLists(t *testing.T, h http.Handler, sid, did string, want map[string]uint8) {
+func nativeVisibilityAssertLists(t *testing.T, b *businessRuntime, h http.Handler, sid, did string, want map[string]uint8) {
 	t.Helper()
 	type asset struct {
 		AssetID      string `json:"asset_id"`
@@ -123,7 +123,7 @@ func nativeVisibilityAssertLists(t *testing.T, h http.Handler, sid, did string, 
 	seen := map[string]bool{}
 	for _, member := range members.Items {
 		shade, ok := want[member.RelativePath]
-		if !ok || seen[member.RelativePath] || member.AssetID != gallerycatalog.AssetID(sid, member.RelativePath) {
+		if !ok || seen[member.RelativePath] || member.AssetID != nativeAssetID(t, b, sid, member.RelativePath) {
 			t.Fatalf("unexpected member: %+v", member)
 		}
 		seen[member.RelativePath] = true
@@ -148,14 +148,14 @@ func nativeVisibilityAssertLists(t *testing.T, h http.Handler, sid, did string, 
 	}
 	seen = map[string]bool{}
 	for _, item := range entries.Assets {
-		if _, ok := want[item.RelativePath]; !ok || seen[item.RelativePath] || item.AssetID != gallerycatalog.AssetID(sid, item.RelativePath) {
+		if _, ok := want[item.RelativePath]; !ok || seen[item.RelativePath] || item.AssetID != nativeAssetID(t, b, sid, item.RelativePath) {
 			t.Fatalf("gallery revived a rejected entry: %+v", item)
 		}
 		seen[item.RelativePath] = true
 	}
 }
 
-func nativeVisibilityAssertCaptions(t *testing.T, h http.Handler, sid, did string, want map[string]string) {
+func nativeVisibilityAssertCaptions(t *testing.T, b *businessRuntime, h http.Handler, sid, did string, want map[string]string) {
 	t.Helper()
 	var captions struct {
 		Items []struct {
@@ -170,7 +170,7 @@ func nativeVisibilityAssertCaptions(t *testing.T, h http.Handler, sid, did strin
 	}
 	expected := map[string]string{}
 	for path, text := range want {
-		expected[gallerycatalog.AssetID(sid, path)] = text
+		expected[nativeAssetID(t, b, sid, path)] = text
 	}
 	for _, caption := range captions.Items {
 		text, ok := expected[caption.AssetID]
@@ -191,8 +191,8 @@ func nativeVisibilitySync(t *testing.T, b *businessRuntime) {
 func TestNativeReviewVisibilityHTTPAfterAutomaticRecovery(t *testing.T) {
 	b, h, _, sid, did := nativeVisibilityFixture(t)
 	nativeVisibilitySync(t, b)
-	nativeVisibilityAssertLists(t, h, sid, did, map[string]uint8{"kept.png": 10, "manual.png": 30})
-	nativeVisibilityAssertCaptions(t, h, sid, did, map[string]string{"kept.png": "kept, caption", "manual.png": "manual, caption"})
+	nativeVisibilityAssertLists(t, b, h, sid, did, map[string]uint8{"kept.png": 10, "manual.png": 30})
+	nativeVisibilityAssertCaptions(t, b, h, sid, did, map[string]string{"kept.png": "kept, caption", "manual.png": "manual, caption"})
 	// Automatic groups are hidden from the manual page, but their moved files
 	// must still be readable through the production review image endpoint.
 	nativeVisibilityPicture(t, h, "/api/v1/crawls/visibility/review/images/automatic", 20)
@@ -220,14 +220,23 @@ func TestNativeReviewVisibilityCaptionPairsSurviveApplyAndRescan(t *testing.T) {
 				// and its own caption must move together without overwriting it.
 				nativeOK(t, os.WriteFile(filepath.Join(output, "duplicates/manual.txt"), []byte("unrelated caption"), 0600))
 			}
-			var operation struct {
-				Status   string `json:"status"`
-				Failed   int    `json:"failed_image_count"`
-				Rejected int    `json:"rejected_image_count"`
+			// Retired HTTP mutation endpoints return 410 crawl_review_retired.
+			for _, req := range [][3]string{
+				{"PUT", "/api/v1/crawls/visibility/review/decisions", `{"groups":[{"group_id":"manual-group","selected_image_ids":["kept"]}]}`},
+				{"POST", "/api/v1/crawls/visibility/review/apply", ""},
+			} {
+				r := httptest.NewRequest(req[0], req[1], strings.NewReader(req[2]))
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
+					t.Fatalf("%s %s: got %d %s", req[0], req[1], w.Code, w.Body.String())
+				}
 			}
-			nativeVisibilityJSON(t, h, "PUT", "/api/v1/crawls/visibility/review/decisions", `{"groups":[{"group_id":"manual-group","selected_image_ids":["kept"]}]}`, &operation)
-			nativeVisibilityJSON(t, h, "POST", "/api/v1/crawls/visibility/review/apply", "", &operation)
-			if operation.Status != "applied" || operation.Failed != 0 || operation.Rejected != 2 {
+			_, err := b.reviews.UpdateCrawlDecisions(b.ctx, "visibility", []reviews.Decision{{GroupID: "manual-group", SelectedImageIDs: []string{"kept"}}})
+			nativeOK(t, err)
+			operation, err := b.reviews.ApplyCrawl(b.ctx, "visibility")
+			nativeOK(t, err)
+			if operation["status"] != "applied" || valueFloat(operation["failed_image_count"]) != 0 || valueFloat(operation["rejected_image_count"]) != 2 {
 				t.Fatalf("apply failed: %+v", operation)
 			}
 			finalStem := "duplicates/manual"
@@ -260,8 +269,8 @@ func TestNativeReviewVisibilityCaptionPairsSurviveApplyAndRescan(t *testing.T) {
 			}
 			assertVisible := func() {
 				t.Helper()
-				nativeVisibilityAssertLists(t, h, sid, did, map[string]uint8{"kept.png": 10})
-				nativeVisibilityAssertCaptions(t, h, sid, did, map[string]string{"kept.png": "kept, caption"})
+				nativeVisibilityAssertLists(t, b, h, sid, did, map[string]uint8{"kept.png": 10})
+				nativeVisibilityAssertCaptions(t, b, h, sid, did, map[string]string{"kept.png": "kept, caption"})
 				nativeVisibilityPicture(t, h, "/api/v1/crawls/visibility/review/images/manual", 30)
 				nativeVisibilityPicture(t, h, "/api/v1/crawls/visibility/review/images/automatic", 20)
 				assertPairs()

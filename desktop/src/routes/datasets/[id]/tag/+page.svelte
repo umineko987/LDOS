@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
+  import HardDriveUploadIcon from "@lucide/svelte/icons/hard-drive-upload";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
@@ -10,16 +11,33 @@
 
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import {
     assetThumbnailPath,
     captionBatchesQuery,
     captionsFromTagger,
     captionsQuery,
+    invalidateCaptions,
+    syncCaptionsToGallery,
+    proseCaptionsQuery,
     type CaptionsFromTaggerRequest,
+    type CaptionSyncToGalleryResponse,
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
+  import {
+    entityProfileToCharacterPrior,
+    indexResolvedTags,
+    datasetEntityProfile,
+    knowledgeTarget,
+    knowledgeEntityPriorQuery,
+    normalizeResolveTags,
+    resolvedTagsToLookup,
+    resolveKnowledgeTagsQuery,
+    tagResolveSignature,
+  } from "#lib/api/queries/knowledge-studio.ts";
   import {
     cancelTagger,
     candidatesQuery,
@@ -34,16 +52,28 @@
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
+  import ProseStudio from "#lib/components/studio/prose-studio.svelte";
+  import ProseDiff from "#lib/components/studio/prose-diff.svelte";
+  import { leakageTerms } from "#lib/components/studio/prose.ts";
+  import {
+    atlasClusterMap,
+    buildCandidateScoreRows,
+    effectiveTagThreshold,
+    otherNamesTooltip,
+    primaryOtherName,
+  } from "#lib/components/studio/semantic-helpers.ts";
   import { taggerModelGuide } from "#lib/components/tag/model-guidance.ts";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
+  import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
-  import { categoryIndex, dedupe, type CaptionMode } from "#lib/domain/captions.ts";
-  import { distillTags } from "#lib/domain/distill.ts";
+  import { categoryIndex, dedupe, normalizeTag, type CaptionMode } from "#lib/domain/captions.ts";
+  import { distillSemanticTags } from "#lib/domain/distill.ts";
   import { blacklistOf, candidateCategoryLookup, withBlacklist } from "#lib/domain/studio.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import {
     activeCategories,
     categoryOptions,
@@ -67,7 +97,7 @@
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { isActiveJob, jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
-  import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { useKeymap } from "#lib/keys/context.ts";
   import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -99,10 +129,20 @@
   let chosenCategories = $state.raw<readonly string[] | null>(null);
   let format = $state.raw<TagFormat>(DEFAULT_TAG_FORMAT);
   let mode = $state<CaptionMode>("merge");
-  let view = $state<"tagger" | "studio">("tagger");
+  let view = $state<"tagger" | "studio" | "prose">("tagger");
+  let focusAsset = $state<string | null>(null);
+  let proseLocked = $state(false);
+  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), enabled: view === "prose" }));
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
+  let frozenWriteRequest = $state.raw<CaptionsFromTaggerRequest | null>(null);
+  let syncTrack = $state<"tags" | "prose">("tags");
+  let syncOpen = $state(false);
+  let syncLoading = $state(false);
+  let syncApplying = $state(false);
+  let syncError = $state<string | null>(null);
+  let syncPreview = $state.raw<CaptionSyncToGalleryResponse | null>(null);
   let initializedFor = "";
 
   // 模型表和批次历史都到了以后初始化一次：沿用最近一次打标写入的设置，否则选第一个已安装的模型。
@@ -110,7 +150,6 @@
     const models = taggerModels.data;
     if (initializedFor === id || !models || batches.isPending) return;
     initializedFor = id;
-    view = "tagger";
     const known = new Set(models.map((model) => model.key));
     const latest = latestTagBatch(batches.data);
     const saved = latest ? savedTagSettings(latest.params) : null;
@@ -146,6 +185,7 @@
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
   const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
+  const overlayCount = $derived((view === "prose" ? prose.data?.list.items ?? [] : entries).filter((item) => item.overlay).length);
   const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
 
@@ -169,16 +209,107 @@
     composed ? planTagging(entries, composed, { mode, triggerWord: dataset.triggerWord, categoryOf }) : null,
   );
   const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
-  const distill = $derived(
+  const brief = $derived(readTrainingBrief(dataset.detail?.config));
+  let viewDataset = "";
+  $effect(() => {
+    if (viewDataset === id || !dataset.detail) return;
+    viewDataset = id;
+    view = brief.annotationTarget === "prose" ? "prose" : "tagger";
+    focusAsset = null;
+    proseLocked = false;
+  });
+  const target = $derived(knowledgeTarget(brief, dataset.kind, dataset.triggerWord, dataset.name));
+  const entityPrior = createQuery(() => knowledgeEntityPriorQuery(api, target.kind, target.tag));
+  const profile = $derived(datasetEntityProfile(entityPrior.data, brief.unlistedOc));
+  const characterPrior = $derived(entityProfileToCharacterPrior(profile));
+  const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
+  const clusterOf = $derived(atlasClusterMap(atlas.data?.atlas));
+  const candidateScores = $derived(buildCandidateScoreRows(candidates.data?.candidates, entries, format));
+  const activeThreshold = $derived(effectiveTagThreshold(candidates.data?.candidates, overrides));
+
+  // 汇总待解析标签并对变化做防抖，拖动打标滑块时不频繁触发 /knowledge/tags/resolve。
+  const rawTagsToResolve = $derived.by(() => {
+    const bag: string[] = [...currentBlacklist, ...(characterPrior?.looks ?? []), ...(characterPrior?.outfit ?? [])];
+    for (const item of entries) {
+      for (const tag of item.tags) bag.push(tag);
+    }
+    for (const row of plan?.frequency ?? []) bag.push(row.tag);
+    return normalizeResolveTags(bag);
+  });
+  const rawTagSignature = $derived(tagResolveSignature(rawTagsToResolve));
+  let debouncedTags = $state.raw<readonly string[]>([]);
+  let debouncedSignature = "";
+  $effect(() => {
+    const nextTags = rawTagsToResolve;
+    const nextSig = rawTagSignature;
+    if (nextSig === debouncedSignature) return;
+    if (!debouncedSignature && nextTags.length > 0) {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+      return;
+    }
+    const timer = setTimeout(() => {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+
+  const resolvedTags = createQuery(() =>
+    resolveKnowledgeTagsQuery(api, debouncedTags, {
+      datasetId: id,
+      entityTag: target.tag,
+    }),
+  );
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, profile));
+  const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
+  const protectedTerms = $derived(dataset.kind ? leakageTerms(entries, {
+    kind: dataset.kind, brief, triggerWord: dataset.triggerWord, blacklist: currentBlacklist,
+    knowledge: knowledgeLookup, characterPrior, categoryOf: studioCategoryOf,
+  }, resolvedByTag) : currentBlacklist);
+
+  const existingCaptionTexts = $derived(
+    entries.map((item) => item.text || item.tags.join(", ")).filter(Boolean),
+  );
+
+  const semanticDistill = $derived(
     plan && dataset.kind
-      ? distillTags({
+      ? distillSemanticTags({
           kind: dataset.kind,
           total: plan.total,
           entries: plan.frequency,
+          captions:
+            mode === "overwrite"
+              ? undefined
+              : existingCaptionTexts.length > 0
+                ? existingCaptionTexts
+                : undefined,
           triggerWord: dataset.triggerWord,
           blacklist: currentBlacklist,
+          brief,
+          knowledge: knowledgeLookup,
+          characterPrior,
+          clusterOf,
+          candidateScores,
+          activeThreshold,
         })
       : null,
+  );
+  const pendingBlacklistCandidates = $derived(
+    semanticDistill
+      ? [
+          ...semanticDistill.quadrants.absorb,
+          ...semanticDistill.tagHygiene.filter((item) => item.actionKind === "remove_tag"),
+        ].filter((item) => item.autoChecked && !item.blacklisted)
+      : [],
+  );
+  const totalRecommendedForBlacklist = $derived(
+    semanticDistill
+      ? [
+          ...semanticDistill.quadrants.absorb,
+          ...semanticDistill.tagHygiene.filter((item) => item.actionKind === "remove_tag"),
+        ].filter((item) => item.autoChecked).length
+      : 0,
   );
   let blacklistingDistill = $state(false);
   const estimate = $derived(mode === "merge");
@@ -249,7 +380,17 @@
     }
   }
 
-  // ---- 写入 ----
+  // ---- 写入（冻结预览时的 expected_versions 防止并发覆盖，W01） ----
+
+  function openWriteDialog() {
+    if (!request) return;
+    const versions: Record<string, string> = {};
+    for (const item of entries) {
+      if (item.version) versions[item.asset_id] = item.version;
+    }
+    frozenWriteRequest = Object.keys(versions).length ? { ...request, expected_versions: versions } : request;
+    writeOpen = true;
+  }
 
   const previewWrite = (body: CaptionsFromTaggerRequest) =>
     captionsFromTagger(api, id, { ...body, dry_run: true, sample_limit: SAMPLE_ROWS });
@@ -258,6 +399,49 @@
     const result = await captionsFromTagger(api, id, { ...body, dry_run: false, sample_limit: 0 });
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
+
+  // 显式同步当前轨道，确认时校验预览版本。
+
+  async function openSyncDialog() {
+    syncTrack = view === "prose" ? "prose" : "tags";
+    syncOpen = true;
+    syncLoading = true;
+    syncError = null;
+    syncPreview = null;
+    try {
+      syncPreview = await syncCaptionsToGallery(api, id, { dry_run: true, sample_limit: SAMPLE_ROWS }, syncTrack);
+    } catch (error) {
+      syncError = apiErrorMessage(error);
+    } finally {
+      syncLoading = false;
+    }
+  }
+
+  const syncPendingChanges = $derived(syncPreview ? syncPreview.stats.changed + syncPreview.stats.new : 0);
+
+  async function confirmSyncToGallery() {
+    if (syncApplying || !syncPreview || syncPendingChanges === 0) return;
+    syncApplying = true;
+    syncError = null;
+    try {
+      const result = await syncCaptionsToGallery(api, id, { dry_run: false, sample_limit: 0, preview_token: syncPreview.preview_token }, syncTrack);
+      syncOpen = false;
+      void invalidateCaptions(client, id);
+      const { written, conflicts, failed } = result.stats;
+      if (conflicts > 0 || failed > 0) {
+        toast.warning(m.tag_sync_gallery_done_partial({ written, conflicts, failed }));
+      } else {
+        toast.success(m.tag_sync_gallery_done({ written }));
+      }
+    } catch (error) {
+      syncPreview = null;
+      syncError = isApiError(error) && error.code === "sync_preview_changed" ? m.tag_sync_gallery_changed() : apiErrorMessage(error);
+    } finally {
+      syncApplying = false;
+    }
+  }
+
+  useOverlay(() => syncOpen, { id: "tag-sync-gallery" });
 
   const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
   const group = m.keys_group_tag;
@@ -269,9 +453,7 @@
       group,
       palette: true,
       when: canWrite,
-      run: () => {
-        writeOpen = true;
-      },
+      run: () => openWriteDialog(),
     },
     {
       id: "tag.run",
@@ -286,6 +468,7 @@
   const viewOptions = $derived([
     { value: "tagger" as const, label: m.tag_view_tagger() },
     { value: "studio" as const, label: m.tag_view_studio() },
+    { value: "prose" as const, label: m.prose_track() },
   ]);
   const modes = [
     { value: "merge" as const, label: m.tag_mode_merge() },
@@ -301,10 +484,10 @@
   const formatDelta = (delta: number) => (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "");
 
   async function blacklistRecommended() {
-    if (!distill || !distill.pendingRecommended.length || blacklistingDistill) return;
+    if (!semanticDistill || !pendingBlacklistCandidates.length || blacklistingDistill) return;
     blacklistingDistill = true;
     try {
-      const additions = distill.pendingRecommended.map((item) => item.tag);
+      const additions = pendingBlacklistCandidates.map((item) => item.tag);
       const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
       const baseConfig = latestDetail?.config ?? dataset.detail?.config;
       const merged = dedupe([...blacklistOf(baseConfig), ...additions]);
@@ -326,6 +509,7 @@
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
   <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-bg1/40 px-7 py-2" data-testid="tag-subbar">
+    <fieldset class="min-w-0 disabled:opacity-60" disabled={proseLocked}>
     <Segmented
       options={viewOptions}
       value={view}
@@ -334,16 +518,26 @@
       size="sm"
       data-testid="tag-view-mode"
     />
+    </fieldset>
     {#if view === "studio"}
       {#if dataset.triggerWord}
         <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
           {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
         </span>
       {/if}
-      <Button variant="ghost" size="xs" class="ml-auto" href={resolve("/datasets/[id]/export", { id })} data-testid="tag-studio-export">
-        {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
-      </Button>
     {/if}
+    <div class="ml-auto flex items-center gap-2">
+      {#if overlayCount > 0}
+        <Button variant="outline" size="xs" disabled={proseLocked} onclick={() => void openSyncDialog()} data-testid="tag-sync-gallery">
+          <HardDriveUploadIcon data-icon="inline-start" />{view === "prose" ? m.prose_sync({ count: overlayCount }) : m.tag_sync_gallery_action({ count: overlayCount })}
+        </Button>
+      {/if}
+      {#if view !== "tagger"}
+        <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/atlas", { id })} data-testid="tag-studio-atlas">
+          {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+        </Button>
+      {/if}
+    </div>
   </div>
 
   {#if view === "tagger"}
@@ -474,7 +668,7 @@
     </div>
 
     <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5">
-      <Button variant="primary" disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
+      <Button variant="primary" disabled={!canWrite()} onclick={openWriteDialog} data-testid="tag-write">
         {m.tag_write()}
       </Button>
       <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
@@ -484,7 +678,7 @@
         <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
           {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
-        <Button variant="outline" href={resolve("/datasets/[id]/export", { id })}>
+        <Button variant="outline" href={resolve("/datasets/[id]/atlas", { id })}>
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
       {/if}
@@ -582,70 +776,99 @@
             {@render section(m.tag_frequency())}
             <span class="text-2xs text-fg3 tabular-nums">{m.tag_frequency_count({ count: plan.frequency.length })}</span>
           </div>
-          {#if distill && plan.frequency.length}
-            {@const previewTags = distill.pendingRecommended.slice(0, 6).map((item) => item.tag)}
-            <div
-              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
-              data-testid="tag-distill-summary"
-            >
-              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
-                    <SparklesIcon class="size-3.5 text-warn" />
-                    {m.tag_distill_title({ kind: KIND_LABEL[distill.kind]() })}
-                  </span>
-                  <span class="font-mono text-2xs text-fg3 tabular-nums">
-                    {m.tag_distill_summary({
-                      core: distill.counts.core,
-                      variable: distill.counts.variable,
-                      tail: distill.counts.tail,
-                    })}
-                  </span>
-                </div>
-                {#if previewTags.length > 0}
-                  <p class="truncate text-2xs text-fg2">
-                    {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
-                  </p>
-                {:else if distill.counts.recommended > 0}
-                  <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
-                {:else}
-                  <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
-                {/if}
-              </div>
-              <div class="flex flex-none items-center gap-1.5">
-                {#if distill.counts.pendingRecommended > 0}
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={blacklistingDistill}
-                    onclick={() => void blacklistRecommended()}
-                    data-testid="tag-distill-blacklist"
-                  >
-                    <BanIcon class="size-3" />
-                    {m.tag_distill_add_blacklist({ count: distill.counts.pendingRecommended })}
-                  </Button>
-                {/if}
+          {#if semanticDistill && plan.frequency.length}
+            {#if semanticDistill.naturalLanguageMode}
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/35 bg-info-12/30 px-3.5 py-2.5"
+                data-testid="tag-distill-summary"
+              >
+                <p class="min-w-0 flex-1 text-2xs leading-4 text-fg2" data-testid="tag-nl-mode-banner">
+                  {m.studio_nl_mode_banner()}
+                </p>
                 <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
                   {m.tag_distill_open_studio()}
                 </Button>
               </div>
-            </div>
+            {:else}
+              {@const previewTags = pendingBlacklistCandidates.slice(0, 6).map((item) => item.tag)}
+              {@const interferenceTotal = semanticDistill.creatorGroups.counts.interference + semanticDistill.tagHygiene.length}
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
+                data-testid="tag-distill-summary"
+              >
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
+                      <SparklesIcon class="size-3.5 text-warn" />
+                      {m.tag_distill_title({ kind: KIND_LABEL[semanticDistill.kind]() })}
+                    </span>
+                    <span class="font-mono text-2xs text-fg3 tabular-nums">
+                      {m.studio_creator_groups_summary({
+                        kind: KIND_LABEL[semanticDistill.kind](),
+                        bind: semanticDistill.creatorGroups.counts.bindToTrigger,
+                        keep: semanticDistill.creatorGroups.counts.keepForPrompt,
+                        interference: interferenceTotal,
+                      })}
+                    </span>
+                    {#if semanticDistill.counts.imageExclusions > 0}
+                      <span class="rounded-sm border border-danger/35 bg-danger-12 px-1.5 py-0.5 font-mono text-2xs text-danger tabular-nums">
+                        {m.tag_distill_antipattern_alert({ count: semanticDistill.counts.imageExclusions })}
+                      </span>
+                    {/if}
+                  </div>
+                  {#if previewTags.length > 0}
+                    <p class="truncate text-2xs text-fg2">
+                      {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
+                    </p>
+                  {:else if totalRecommendedForBlacklist > 0}
+                    <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
+                  {:else}
+                    <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
+                  {/if}
+                </div>
+                <div class="flex flex-none items-center gap-1.5">
+                  {#if pendingBlacklistCandidates.length > 0}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={blacklistingDistill}
+                      onclick={() => void blacklistRecommended()}
+                      data-testid="tag-distill-blacklist"
+                    >
+                      <BanIcon class="size-3" />
+                      {m.tag_distill_add_blacklist({ count: pendingBlacklistCandidates.length })}
+                    </Button>
+                  {/if}
+                  <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                    {m.tag_distill_open_studio()}
+                  </Button>
+                </div>
+              </div>
+            {/if}
           {/if}
           {#if plan.frequency.length}
             <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
+                {@const resolved = resolvedByTag.get(normalizeTag(row.tag))}
+                {@const otherName = primaryOtherName(resolved, row.tag)}
                 <li
                   class="relative grid h-7 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line/80 px-1.5 text-xs"
                   data-tag={row.tag}
                   data-count={row.count}
                   data-delta={row.delta}
+                  title={otherNamesTooltip(row.tag, resolved)}
                 >
                   <span
                     aria-hidden="true"
                     class="pointer-events-none absolute inset-y-0.5 left-0 w-full origin-left rounded-[3px] bg-bg2/85"
                     style:transform="scaleX({Math.min(1, row.count / maxFrequency)})"
                   ></span>
-                  <span class={cn("relative truncate", TAG_TEXT_CLASS[row.category])}>{row.tag}</span>
+                  <span class={cn("relative flex min-w-0 items-baseline gap-1.5", TAG_TEXT_CLASS[row.category])}>
+                    <span class="truncate">{row.tag}</span>
+                    {#if otherName}
+                      <span class="max-w-[45%] flex-none truncate text-2xs text-fg3">{otherName}</span>
+                    {/if}
+                  </span>
                   <span class="relative font-mono text-fg2 tabular-nums">{row.count}</span>
                   <span class={cn("relative text-right font-mono text-2xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
                     {formatDelta(row.delta)}
@@ -695,9 +918,16 @@
     {/if}
       </div>
     </div>
+  {:else if view === "prose"}
+    {#key id}
+      <ProseStudio ownerId={id} items={prose.data?.list.items} tags={entries} terms={protectedTerms}
+        initialAsset={focusAsset} bind:locked={proseLocked} error={prose.error ?? captions.error}
+        retry={() => Promise.all([prose.refetch(), captions.refetch()])} />
+    {/key}
   {:else}
     {#key id}
       <DatasetStudio
+        onfocusAsset={(assetId) => (focusAsset = assetId)}
         datasetId={id}
         datasetKind={dataset.kind}
         triggerWord={dataset.triggerWord}
@@ -705,9 +935,72 @@
         {captions}
         {batches}
         categoryOf={studioCategoryOf}
+        {brief}
+        knowledge={knowledgeLookup}
+        {resolvedByTag}
+        {characterPrior}
+        {clusterOf}
+        {candidateScores}
+        {activeThreshold}
       />
     {/key}
   {/if}
 </div>
 
-<WriteDialog bind:open={writeOpen} {request} {nameOf} preview={previewWrite} apply={applyWrite} />
+<WriteDialog bind:open={writeOpen} request={frozenWriteRequest ?? request} {nameOf} preview={previewWrite} apply={applyWrite} />
+
+<Dialog.Root
+  open={syncOpen}
+  onOpenChange={(next) => {
+    if (!next && !syncApplying) syncOpen = false;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[560px]" data-testid="tag-sync-gallery-dialog">
+    <Dialog.Header>
+      <Dialog.Title>{syncTrack === "prose" ? m.prose_sync_title() : m.tag_sync_gallery_title()}</Dialog.Title>
+      <Dialog.Description>{syncTrack === "prose" ? m.prose_sync_hint() : m.tag_sync_gallery_hint()}</Dialog.Description>
+    </Dialog.Header>
+
+    {#if syncLoading}
+      <p class="text-xs text-fg3" role="status">{m.tag_write_loading()}</p>
+    {:else if syncPreview}
+      {@const stats = syncPreview.stats}
+      <p class="text-sm text-fg" data-testid="tag-sync-gallery-stats">
+        {syncPendingChanges > 0
+          ? m.tag_sync_gallery_stats({ overlay: stats.overlay, changed: stats.changed, newCount: stats.new, skipped: stats.skipped })
+          : syncTrack === "prose" ? m.prose_sync_none() : m.tag_sync_gallery_none()}
+      </p>
+      {#if syncPreview.samples.length}
+        <ul class="flex max-h-[260px] flex-col overflow-y-auto border-y border-line" data-testid="tag-sync-gallery-samples">
+          {#each syncPreview.samples as sample (sample.asset_id)}
+            <li class="flex flex-col gap-0.5 border-b border-line py-1.5 last:border-b-0">
+              <span class="truncate text-xs text-fg2">{nameOf(sample.asset_id)}</span>
+              {#if syncTrack === "prose"}
+                <ProseDiff {sample} />
+              {:else}
+                <TagDiff added={sample.added} removed={sample.removed} />
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+    {#if syncError}<p class="text-xs text-danger" role="alert">{syncError}</p>{/if}
+
+    <Dialog.Footer>
+      <Button variant="ghost" disabled={syncApplying} onclick={() => (syncOpen = false)}>{m.common_cancel()}</Button>
+      {#if syncError}
+        <Button variant="outline" onclick={() => void openSyncDialog()}>{m.common_retry()}</Button>
+      {:else}
+        <Button
+          variant="destructive"
+          disabled={syncLoading || syncApplying || !syncPreview || syncPendingChanges === 0}
+          onclick={() => void confirmSyncToGallery()}
+          data-testid="tag-sync-gallery-confirm"
+        >
+          {syncTrack === "prose" ? m.prose_sync_confirm() : m.tag_sync_gallery_confirm()}
+        </Button>
+      {/if}
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

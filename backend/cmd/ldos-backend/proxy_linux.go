@@ -24,7 +24,7 @@ type proxyRuntime struct {
 }
 
 func newProxyRuntime(settings config.Settings) (*proxyRuntime, error) {
-	sources, err := proxysources.New(settings.Proxy.SourceSettings(), settings.RuntimeDir, settings.ProjectDir)
+	sources, err := proxysources.New(settings.Proxy.SourceSettings(), settings.EffectiveSettingsDir(), settings.ProjectDir)
 	if err != nil {
 		return nil, err
 	}

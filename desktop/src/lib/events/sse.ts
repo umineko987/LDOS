@@ -86,6 +86,17 @@ const PARSERS: { readonly [K in DomainEventKind]: Parser<K> } = {
     const reason = plainText(ownValue(data, "reason"), 64);
     return reason ? { dataset_id: dataset, reason } : { dataset_id: dataset };
   },
+  "dataset.subscriptions.updated": (data) => {
+    const dataset = id(data, "dataset_id");
+    if (!dataset) return null;
+    const subscriptionId = id(data, "subscription_id");
+    const reason = plainText(ownValue(data, "reason"), 64);
+    return {
+      dataset_id: dataset,
+      ...(subscriptionId ? { subscription_id: subscriptionId } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  },
   "dataset.stage.updated": (data) => {
     const dataset = id(data, "dataset_id");
     const stage = word(data, "stage");

@@ -166,6 +166,8 @@ func (s *Service) Get(ctx context.Context, id string) (map[string]any, error) {
 			g["status"] = "completed_with_errors"
 		case cancelled:
 			g["status"] = "cancelled"
+		case done && !failed:
+			g["status"] = "partially_cancelled"
 		}
 	}
 	batch["sources"] = sources

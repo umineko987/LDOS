@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"ldos/backend/internal/datasets"
-	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/reviews"
 )
 
@@ -53,7 +52,7 @@ func TestNativeReadyCrawlRecoversAutomaticMovesWithoutFinishingReview(t *testing
 		nativeOK(t, b.batchFinished(ctx, batch))
 		members, err := b.datasets.MemberRows(ctx, did)
 		nativeOK(t, err)
-		if len(members) != 1 || members[0]["asset_id"] != gallerycatalog.AssetID(sid, "kept.png") {
+		if len(members) != 1 || members[0]["asset_id"] != nativeAssetID(t, b, sid, "kept.png") {
 			t.Fatalf("members retain a moved original: %v", members)
 		}
 		source, err = b.gallery.GetSource(ctx, sid)

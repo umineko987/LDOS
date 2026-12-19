@@ -66,15 +66,25 @@ func galleryRequest(t *testing.T, f *fixture, method, path string, body any, sta
 	return result, w.Header().Get("ETag")
 }
 
+func assetIDByPath(t *testing.T, f *fixture, sourceID, relPath string) string {
+	t.Helper()
+	r, e := f.db.QueryRow(context.Background(), "SELECT id FROM gallery_assets WHERE source_id=? AND relative_path=?", sourceID, relPath)
+	must(t, e)
+	if r == nil {
+		t.Fatalf("missing gallery_asset %s/%s", sourceID, relPath)
+	}
+	return Text(r["id"])
+}
+
 func TestGalleryCaptionStudioHTTP(t *testing.T) {
 	f := newFixture(t)
 	cat := installGallery(t, f)
 	root, source := importCaptionSource(t, cat, "root.png", "inner/direct.png", "inner/child/nested.png", "inner/hidden.png")
 	_, other := importCaptionSource(t, cat, "other.png")
-	direct := gallerycatalog.AssetID(source, "inner/direct.png")
-	nested := gallerycatalog.AssetID(source, "inner/child/nested.png")
-	hidden := gallerycatalog.AssetID(source, "inner/hidden.png")
-	foreign := gallerycatalog.AssetID(other, "other.png")
+	direct := assetIDByPath(t, f, source, "inner/direct.png")
+	nested := assetIDByPath(t, f, source, "inner/child/nested.png")
+	hidden := assetIDByPath(t, f, source, "inner/hidden.png")
+	foreign := assetIDByPath(t, f, other, "other.png")
 	f.exec("UPDATE gallery_assets SET dedup_visibility='excluded' WHERE id=?", hidden)
 	f.exec("INSERT INTO caption_batches(id,dataset_id,kind,created_at) VALUES('legacy','d','edit',1)")
 	base := "/api/v1/gallery/sources/" + source
@@ -205,10 +215,10 @@ func TestGalleryManualKeepDurableAcrossTrashRestoreAndReopen(t *testing.T) {
 	cat := installGallery(t, f)
 	_, source := importCaptionSource(t, cat, "file.png", "second.png", "hidden.png")
 	_, other := importCaptionSource(t, cat, "other.png")
-	id := gallerycatalog.AssetID(source, "file.png")
-	second := gallerycatalog.AssetID(source, "second.png")
-	hidden := gallerycatalog.AssetID(source, "hidden.png")
-	foreign := gallerycatalog.AssetID(other, "other.png")
+	id := assetIDByPath(t, f, source, "file.png")
+	second := assetIDByPath(t, f, source, "second.png")
+	hidden := assetIDByPath(t, f, source, "hidden.png")
+	foreign := assetIDByPath(t, f, other, "other.png")
 	f.exec("UPDATE gallery_assets SET dedup_visibility='excluded' WHERE id=?", hidden)
 	path := "/api/v1/gallery/sources/" + source + "/kept"
 	get := func(want []any) {
@@ -268,8 +278,8 @@ func TestSourceJournalRecoveryChecksOwnership(t *testing.T) {
 	cat := installGallery(t, f)
 	root, source := importCaptionSource(t, cat, "mine.png")
 	otherRoot, other := importCaptionSource(t, cat, "foreign.png")
-	mine := gallerycatalog.AssetID(source, "mine.png")
-	foreign := gallerycatalog.AssetID(other, "foreign.png")
+	mine := assetIDByPath(t, f, source, "mine.png")
+	foreign := assetIDByPath(t, f, other, "foreign.png")
 	for file, id := range map[string]string{filepath.Join(root, "mine.txt"): mine, filepath.Join(otherRoot, "foreign.txt"): foreign} {
 		must(t, os.WriteFile(file, []byte("after"), 0600))
 		batch := "batch-" + id

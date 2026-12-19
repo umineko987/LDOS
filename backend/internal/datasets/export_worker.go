@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -186,6 +187,18 @@ func (s *Service) executeExport(ctx context.Context, id string) (*committedExpor
 	if e != nil {
 		return nil, e
 	}
+	var plan struct {
+		Captions map[string]captionSnapshot `json:"captions"`
+	}
+	planned, e := s.deps.Store.QueryRow(ctx, "SELECT detail_json FROM dataset_export_events WHERE job_id=? AND event_type='planned'", id)
+	if e != nil {
+		return nil, e
+	}
+	if json.Unmarshal([]byte(str(planned["detail_json"])), &plan) != nil || len(items) != int(num(row["sample_count"])) {
+		return nil, failure(409, "source_changed", "导出清单不完整")
+	}
+	reader := s.newExportReader(str(row["dataset_id"]), o)
+	reader.entityTag = str(o["entity_tag"])
 	staged := 0
 	for _, item := range items {
 		if str(item["copy_state"]) == "staged" {
@@ -203,20 +216,23 @@ func (s *Service) executeExport(ctx context.Context, id string) (*committedExpor
 		if e = verifyOwned(target, staging, owned); e != nil {
 			return nil, e
 		}
+		snap, ok := plan.Captions[str(item["asset_id"])]
+		if !ok && o["include_captions"] == true || (snap.Metadata != nil) != (o["include_metadata_jsonl"] == true) {
+			return nil, failure(409, "source_changed", "导出清单不完整")
+		}
 		if str(item["copy_state"]) == "staged" {
 			continue
 		}
 		if resumed {
-			if e = removeOutput(dir, str(item["output_relative_path"])); e != nil {
-				return nil, e
-			}
-			if name := str(item["txt_output_relative_path"]); name != "" {
-				if e = removeOutput(dir, name); e != nil {
-					return nil, e
+			for _, name := range []string{str(item["output_relative_path"]), str(item["txt_output_relative_path"]), snap.ProseName} {
+				if name != "" {
+					if e = removeOutput(dir, name); e != nil {
+						return nil, e
+					}
 				}
 			}
 		}
-		if e = s.copyExportItem(ctx, dir, item, o); e != nil {
+		if e = s.copyExportItem(ctx, dir, reader, item, snap); e != nil {
 			return nil, e
 		}
 		staged++
@@ -230,12 +246,42 @@ func (s *Service) executeExport(ctx context.Context, id string) (*committedExpor
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	expected := map[string]int64{}
+	expected := map[string]exportFile{}
 	for _, item := range items {
-		expected[str(item["output_relative_path"])] = num(item["image_size_bytes"])
-		if name := str(item["txt_output_relative_path"]); name != "" {
-			expected[name] = num(item["txt_size_bytes"])
+		snap := plan.Captions[str(item["asset_id"])]
+		if snap.ProseName != "" {
+			expected[snap.ProseName] = exportFile{snap.ProseBytes, snap.ProseHash}
 		}
+		expected[str(item["output_relative_path"])] = exportFile{num(item["image_size_bytes"]), str(item["image_sha256"])}
+		if name := str(item["txt_output_relative_path"]); name != "" {
+			expected[name] = exportFile{num(item["txt_size_bytes"]), str(item["txt_sha256"])}
+		}
+	}
+	if o["include_metadata_jsonl"] == true {
+		if resumed {
+			if e = removeOutput(dir, "metadata.jsonl"); e != nil {
+				return nil, e
+			}
+		}
+		digest := sha256.New()
+		e = writeExportFile(dir, "metadata.jsonl", func(w io.Writer) error {
+			encoder := json.NewEncoder(io.MultiWriter(w, digest))
+			for _, item := range items {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				meta := plan.Captions[str(item["asset_id"])].Metadata
+				meta.SHA256 = str(item["image_sha256"])
+				if err := encoder.Encode(meta); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if e != nil {
+			return nil, e
+		}
+		expected["metadata.jsonl"] = exportFile{num(o["metadata_bytes"]), hex.EncodeToString(digest.Sum(nil))}
 	}
 	if e = validateTree(ctx, dir, expected); e != nil {
 		return nil, e
@@ -323,9 +369,9 @@ func (s *Service) recoverCommittedExport(ctx context.Context, row Record) (*comm
 	return s.openCommittedExport(ctx, target, row, options, owned)
 }
 func exportStats(id string, o, row Record) Record {
-	return Record{"export_id": id, "exported": num(row["sample_count"]), "image_bytes": num(row["image_bytes"]), "txt_bytes": num(row["txt_bytes"]), "layout": o["layout"], "folder_name": o["folder_name"], "output_path": filepath.Join(str(row["target_path"]), str(o["folder_name"]))}
+	return Record{"export_id": id, "exported": num(row["sample_count"]), "image_bytes": num(row["image_bytes"]), "txt_bytes": num(row["txt_bytes"]), "prose_bytes": num(o["prose_bytes"]), "metadata_bytes": num(o["metadata_bytes"]), "layout": o["layout"], "folder_name": o["folder_name"], "output_path": filepath.Join(str(row["target_path"]), str(o["folder_name"]))}
 }
-func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Record) error {
+func (s *Service) copyExportItem(ctx context.Context, dir *os.File, reader *exportReader, item Record, snap captionSnapshot) error {
 	assetID, sourceID := str(item["asset_id"]), str(item["source_id"])
 	changed := failure(409, "source_changed", "来源图片或标注已变化", Record{"asset_id": assetID})
 	unlock, e := s.lockSource(ctx, sourceID)
@@ -333,11 +379,11 @@ func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Reco
 		return e
 	}
 	defer unlock()
-	asset, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM gallery_assets WHERE id=?", assetID)
+	asset, e := s.deps.Store.QueryRow(ctx, "SELECT a.*,src.root_path FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE a.id=?", assetID)
 	if e != nil {
 		return e
 	}
-	if asset == nil || str(asset["source_id"]) != sourceID || str(asset["lifecycle_state"]) != "active" || str(asset["relative_path"]) != str(item["source_relative_path"]) || num(asset["content_version"]) != num(item["expected_content_version"]) || num(asset["txt_version"]) != num(item["expected_txt_version"]) {
+	if asset == nil || str(asset["source_id"]) != sourceID || str(asset["lifecycle_state"]) != "active" || str(asset["relative_path"]) != str(item["source_relative_path"]) || num(asset["content_version"]) != num(item["expected_content_version"]) {
 		return changed
 	}
 	input, e := s.openSource(ctx, sourceID, str(item["source_relative_path"]))
@@ -382,43 +428,50 @@ func (s *Service) copyExportItem(ctx context.Context, dir *os.File, item, o Reco
 	if copied != num(item["image_size_bytes"]) || after.Size() != before.Size() || after.ModTime() != before.ModTime() || str(item["image_sha256"]) != "" && str(item["image_sha256"]) != sum {
 		return changed
 	}
-	if name := str(item["txt_output_relative_path"]); name != "" {
-		text := ""
-		if rel := str(item["txt_source_relative_path"]); rel != "" {
-			text, e = s.readCaption(ctx, sourceID, rel)
-			if e != nil {
-				return changed
-			}
+	item["image_sha256"] = sum
+	c, e := reader.read(ctx, asset, assetID)
+	if e != nil {
+		return e
+	}
+	if c.blocker != "" || c.snapshot.Tags != snap.Tags || c.snapshot.Prose != snap.Prose || c.writeTxt != (str(item["txt_output_relative_path"]) != "") || (c.sidecar != "") != (snap.ProseName != "") {
+		return changed
+	}
+	for _, file := range []struct{ name, text, hash string }{
+		{str(item["txt_output_relative_path"]), c.txt, str(item["txt_sha256"])},
+		{snap.ProseName, c.sidecar, snap.ProseHash},
+	} {
+		if file.name == "" {
+			continue
 		}
-		data := []byte(transform(text, o))
-		if hashBytes(data) != str(item["txt_sha256"]) {
+		if hashBytes([]byte(file.text)) != file.hash {
 			return changed
 		}
-		f, e := createOutput(dir, name)
-		if e != nil {
-			return targetError(e)
-		}
-		_, e = f.Write(data)
-		if e == nil {
-			e = f.Sync()
-		}
-		if e == nil {
-			e = verifyOutput(dir, name, f)
-		}
-		closeErr := f.Close()
-		if e != nil {
+		if e = writeExportFile(dir, file.name, func(w io.Writer) error {
+			_, err := io.WriteString(w, file.text)
+			return err
+		}); e != nil {
 			return e
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 	}
 	if e = dir.Sync(); e != nil {
 		return e
 	}
-	// The pair is durable before its per-file log becomes staged. An interrupted
-	// pending pair is removed and recopied; completed pairs are never recopied.
+	// The image and all selected sidecars must be durable before logging progress.
 	return s.exec(ctx, "UPDATE dataset_export_items SET copy_state='staged',image_sha256=?,committed_at=? WHERE job_id=? AND asset_id=?", sum, now(), item["job_id"], assetID)
+}
+
+func writeExportFile(dir *os.File, name string, write func(io.Writer) error) error {
+	f, err := createOutput(dir, name)
+	if err != nil {
+		return targetError(err)
+	}
+	if err = write(f); err == nil {
+		err = f.Sync()
+	}
+	if err == nil {
+		err = verifyOutput(dir, name, f)
+	}
+	return errors.Join(err, f.Close())
 }
 func (s *Service) removeStaging(ctx context.Context, id string) error {
 	r, e := s.exportRow(ctx, id)

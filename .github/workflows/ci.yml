@@ -76,10 +76,12 @@ jobs:
           .venv/bin/python -m pip install \
             --disable-pip-version-check --no-input \
             --require-hashes --only-binary=:all: \
-            -r gallery-dl-backend/requirements-test.txt
+            -r requirements-test.txt
 
       - name: Run repository tests
-        run: ./.venv/bin/python -m unittest discover -s tests -v
+        run: |
+          .venv/bin/python scripts/run-python-coverage.py dedup
+          .venv/bin/python -m unittest discover -s dedup/tests -v
 
       - name: Run Linux service smoke test
         run: ./scripts/smoke-linux-service.sh

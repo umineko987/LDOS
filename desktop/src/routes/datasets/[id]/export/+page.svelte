@@ -7,7 +7,8 @@
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
-  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import { atlasQuery } from "#lib/api/queries/atlas.ts";
+  import { captionsQuery, proseCaptionsQuery } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { useExportEvents } from "#lib/api/queries/exports-live.svelte.ts";
   import {
@@ -24,15 +25,46 @@
     type ExportPlan,
     type ExportRename,
   } from "#lib/api/queries/exports.ts";
+  import type { KnowledgePersonalCardKind } from "#lib/api/queries/knowledge.ts";
+  import {
+    datasetProvenanceQuery,
+    datasetSameFaceAuditQuery,
+    entityProfileToArtistPrior,
+    entityProfileToCharacterPrior,
+    indexResolvedTags,
+    invalidateKnowledgeStudioTags,
+    datasetEntityProfile,
+    knowledgeTarget,
+    knowledgeEntityPriorQuery,
+    normalizeResolveTags,
+    provenanceToPreflight,
+    resolvedTagsToLookup,
+    resolveKnowledgeTagsQuery,
+    sameFaceToAuditInput,
+    savePersonalEntityCard,
+    tagResolveSignature,
+    type KnowledgePersonalCard,
+  } from "#lib/api/queries/knowledge-studio.ts";
+  import { candidatesQuery, taggerModelsQuery } from "#lib/api/queries/tagger.ts";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
   import PreflightRadar from "#lib/components/export/preflight-radar.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
+  import {
+    atlasClusterMap,
+    atlasClusterSizes,
+    buildCandidateScoreRows,
+    buildDistilledPersonalCard,
+    removeFromTagList,
+  } from "#lib/components/studio/semantic-helpers.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
+  import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
+  import { Textarea } from "#lib/components/ui/textarea/index.ts";
+  import { analyzeDatasetCoverage, type CoverageAsset } from "#lib/domain/coverage.ts";
   import {
     appendTagList,
     EXPORT_REPEATS_MAX,
@@ -41,13 +73,16 @@
     exportFormIssue,
     exportRequest,
     folderHint,
+    parseTagList,
+    suggestedCaptionMode,
     type ExportForm,
     type ExportFormIssue,
   } from "#lib/domain/export-plan.ts";
   import { buildPreflightReport } from "#lib/domain/preflight.ts";
-  import { storedBlacklist } from "#lib/domain/studio.ts";
+  import { candidateCategoryLookup, storedBlacklist } from "#lib/domain/studio.ts";
+  import { readTrainingBrief } from "#lib/domain/training-brief.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
-  import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { usePlatform } from "#lib/platform/context.ts";
 
@@ -71,7 +106,40 @@
 
   const history = createQuery(() => datasetExportsQuery(api, id));
   const captions = createQuery(() => ({ ...captionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), notifyOnChangeProps: "all" as const }));
+  const proseItems = $derived(prose.data?.list.items);
+  const hasProse = $derived(proseItems?.some((item) => item.text.trim()) ?? false);
   const preflightMembers = createQuery(() => exportPreflightQuery(api, id));
+  const provenance = createQuery(() => datasetProvenanceQuery(api, id));
+  const sameFaceAudit = createQuery(() => ({
+    ...datasetSameFaceAuditQuery(api, id),
+    enabled: dataset.kind === "style" && Boolean(id),
+  }));
+  const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
+  const taggerModels = createQuery(() => ({ ...taggerModelsQuery(api), retry: false }));
+  const installedTaggerKeys = $derived(
+    (taggerModels.data ?? []).filter((model) => model.installed).map((model) => model.key),
+  );
+  const cachedCandidates = createQuery(() => ({
+    ...candidatesQuery(api, id, installedTaggerKeys),
+    enabled: installedTaggerKeys.length > 0 && Boolean(id),
+    retry: false,
+  }));
+
+  const brief = $derived(readTrainingBrief(dataset.detail?.config));
+  const target = $derived(knowledgeTarget(brief, dataset.kind, dataset.triggerWord, dataset.name));
+  const entityPrior = createQuery(() => knowledgeEntityPriorQuery(api, target.kind, target.tag));
+  const profile = $derived(datasetEntityProfile(entityPrior.data, brief.unlistedOc));
+  const characterPrior = $derived(entityProfileToCharacterPrior(profile));
+  const artistPrior = $derived(entityProfileToArtistPrior(profile));
+  const clusterMap = $derived(atlasClusterMap(atlas.data?.atlas));
+  const clusterSizes = $derived(atlasClusterSizes(atlas.data?.atlas));
+  const categoryOf = $derived(candidateCategoryLookup(cachedCandidates.data?.candidates.models));
+  const taggerScores = $derived(
+    buildCandidateScoreRows(cachedCandidates.data?.candidates, captions.data?.list.items ?? []),
+  );
+  const preflightProvenance = $derived(provenanceToPreflight(provenance.data));
+  const preflightSameFace = $derived(sameFaceToAuditInput(sameFaceAudit.data));
   let inputRevision = $state(0);
   useExportEvents(() => id, (captionsOnly) => {
     if (!captionsOnly || form.captions) inputRevision += 1;
@@ -80,6 +148,8 @@
 
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
+  let initialTarget = $state<typeof brief.annotationTarget>("both");
+  let modeEdited = $state(false);
   // 黑名单默认同步打标阶段「标签工作室」（dataset.config.tag_blacklist），用户在这里改过以后仅作用于本次导出。
   const studioBlacklist = $derived(storedBlacklist(dataset.detail?.config));
   let blacklistEdited = $state(false);
@@ -96,6 +166,7 @@
     form = exportFormDefaults("");
     initialized = false;
     blacklistEdited = false;
+    modeEdited = false;
     plan = null;
     planKey = null;
     planError = null;
@@ -111,7 +182,8 @@
     if (dataset.detail && dataset.detail.dataset_id !== id) return;
     const last = history.data?.find((record) => record.dataset_id === id)?.options ?? null;
     untrack(() => {
-      form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist) };
+      initialTarget = brief.annotationTarget;
+      form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist, brief.annotationTarget) };
       initialized = true;
     });
   });
@@ -122,13 +194,23 @@
     untrack(() => (form.blacklist = tags.join(", ")));
   });
 
+  // 在导出页编辑训练配置时，未手动选过的输出方式随目标更新。
+  $effect(() => {
+    if (!initialized || modeEdited || initialTarget === brief.annotationTarget) return;
+    initialTarget = brief.annotationTarget;
+    form.captionMode = suggestedCaptionMode(brief.annotationTarget);
+  });
   const request = $derived(exportRequest(form));
+  const usesProse = $derived(form.captions && (form.captionMode !== "tags_txt" || form.metadata));
+  const usesTags = $derived(form.captions && (form.captionMode !== "nl_txt" || form.metadata || form.missingProse === "fallback_tags"));
+  const outputTarget = $derived(!form.captions ? brief.annotationTarget
+    : form.captionMode === "nl_txt" ? "prose" : form.captionMode === "tags_txt" ? "tags" : "both");
   const issue = $derived(exportFormIssue(form));
   const hint = $derived(folderHint(form, dataset.name));
   const exportStage = $derived(dataset.funnel.find(({ stage }) => stage === "export"));
   const previewKey = $derived(JSON.stringify([
     request, inputRevision, exportStage?.input_digest, exportStage?.output, preflightMembers.data?.total,
-    form.captions ? captions.data?.etag : null, hint,
+    form.captions ? captions.data?.etag : null, usesProse ? prose.data?.etag : null, hint,
   ]));
   const fresh = $derived(plan !== null && planKey === previewKey);
   const records = $derived((history.data ?? []).filter((record) => record.dataset_id === id));
@@ -144,21 +226,172 @@
     canPreview && !acting && !exporting &&
       (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
   );
+  const rawTagsToResolve = $derived.by(() => {
+    const bag: string[] = [
+      ...parseTagList(form.blacklist),
+      ...(characterPrior?.looks ?? []),
+      ...(characterPrior?.outfit ?? []),
+    ];
+    for (const item of captions.data?.list.items ?? []) {
+      for (const tag of item.tags) bag.push(tag);
+    }
+    return normalizeResolveTags(bag);
+  });
+  const rawTagSignature = $derived(tagResolveSignature(rawTagsToResolve));
+  let debouncedTags = $state.raw<readonly string[]>([]);
+  let debouncedSignature = "";
+  $effect(() => {
+    const nextTags = rawTagsToResolve;
+    const nextSig = rawTagSignature;
+    if (nextSig === debouncedSignature) return;
+    if (!debouncedSignature && nextTags.length > 0) {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+      return;
+    }
+    const timer = setTimeout(() => {
+      debouncedTags = nextTags;
+      debouncedSignature = nextSig;
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+  const resolvedTags = createQuery(() =>
+    resolveKnowledgeTagsQuery(api, debouncedTags, {
+      datasetId: id,
+      entityTag: target.tag,
+    }),
+  );
+  const knowledgeLookup = $derived(resolvedTagsToLookup(resolvedTags.data, profile));
+  const resolvedByTag = $derived(indexResolvedTags(resolvedTags.data));
+
+  const preflightLoading = $derived(preflightMembers.isPending || dataset.loading ||
+    (outputTarget !== "tags" && prose.isPending) || (outputTarget !== "prose" && captions.isPending));
   const preflightReport = $derived(
-    preflightMembers.data && dataset.kind
+    !preflightLoading && preflightMembers.data && dataset.kind
       ? buildPreflightReport({
           kind: dataset.kind,
           members: preflightMembers.data.items,
           totalSurviving: preflightMembers.data.total,
           sampledCap: preflightMembers.data.capped,
           captions: captions.data?.list.items ?? null,
+          prose: proseItems,
+          proseTrigger: request.nl_trigger_placement !== "none",
           triggerWord: form.trigger,
           pinTrigger: form.pinTrigger,
           blacklist: form.blacklist,
           currentRepeats: form.repeats,
+          brief: { ...brief, annotationTarget: outputTarget },
+          knowledge: knowledgeLookup,
+          characterPrior,
+          categoryOf,
+          provenance: preflightProvenance.length > 0 ? preflightProvenance : null,
+          sameFaceAudit: preflightSameFace,
+          taggerScores: taggerScores.length > 0 ? taggerScores : null,
+          clusterSizes,
         })
       : null,
   );
+
+  const coverageReport = $derived.by(() => {
+    const capItems = captions.data?.list.items;
+    if (!capItems?.length || !dataset.kind) return null;
+    const provByAsset = provenance.data?.by_asset ?? {};
+    const assets: CoverageAsset[] = capItems.map((item) => {
+      const prov = provByAsset[item.asset_id];
+      return {
+        assetId: item.asset_id,
+        tags: item.tags,
+        text: item.text,
+        clusterId: clusterMap?.get(item.asset_id) ?? null,
+        author: prov?.author || null,
+        artists: prov?.artists,
+        characters: prov?.characters,
+      };
+    });
+    return analyzeDatasetCoverage({
+      kind: dataset.kind,
+      assets,
+      brief,
+      knowledge: knowledgeLookup,
+      characterPrior,
+      categoryOf,
+      triggerWord: form.trigger,
+      sameFaceAudit: preflightSameFace,
+    });
+  });
+
+  const hasSucceededExport = $derived(records.some((record) => record.status === "succeeded"));
+
+  // ---- 保存为本地实体模板 ----
+  let cardDialogOpen = $state(false);
+  let cardSaving = $state(false);
+  let cardError = $state<string | null>(null);
+  let cardKind = $state<KnowledgePersonalCardKind>("character");
+  let cardName = $state("");
+  let cardCanonicalTag = $state("");
+  let cardIsOc = $state(false);
+  let cardLooksText = $state("");
+  let cardStyleMediumText = $state("");
+  let cardNotes = $state("");
+
+  useOverlay(() => cardDialogOpen, { id: "export-personal-card" });
+
+  function openPersonalCardDialog() {
+    if (!dataset.kind) return;
+    const draft = buildDistilledPersonalCard({
+      datasetId: id,
+      datasetName: dataset.name,
+      datasetKind: dataset.kind,
+      triggerWord: form.trigger || dataset.triggerWord,
+      brief,
+      expectedAbsorbed: preflightReport?.absorption.expectedAbsorbed ?? [],
+      captions: captions.data?.list.items ?? null,
+      knowledge: knowledgeLookup,
+      artistPrior,
+    });
+    cardKind = draft.kind;
+    cardName = draft.name;
+    cardCanonicalTag = draft.canonical_tag ?? "";
+    cardIsOc = Boolean(draft.is_oc);
+    cardLooksText = (draft.looks ?? []).join(", ");
+    cardStyleMediumText = (draft.style_medium_tags ?? []).join(", ");
+    cardNotes = draft.notes ?? "";
+    cardError = null;
+    cardDialogOpen = true;
+  }
+
+  async function confirmSavePersonalCard(event: SubmitEvent) {
+    event.preventDefault();
+    if (cardSaving || !cardName.trim()) return;
+    cardSaving = true;
+    cardError = null;
+    try {
+      const payload: KnowledgePersonalCard = {
+        kind: cardKind,
+        name: cardName.trim(),
+        canonical_tag: cardCanonicalTag.trim() || undefined,
+        is_oc: cardIsOc,
+        looks: parseTagList(cardLooksText),
+        style_medium_tags: parseTagList(cardStyleMediumText),
+        source_dataset_id: id,
+        notes: cardNotes.trim() || undefined,
+      };
+      await savePersonalEntityCard(api, payload);
+      await invalidateKnowledgeStudioTags(client);
+      cardDialogOpen = false;
+      toast.success(m.preflight_card_saved({ name: payload.name }));
+    } catch (error) {
+      cardError = apiErrorMessage(error);
+    } finally {
+      cardSaving = false;
+    }
+  }
+
+  const cardKinds = $derived([
+    { value: "character" as const, label: m.dataset_kind_character() },
+    { value: "style" as const, label: m.dataset_kind_style() },
+    { value: "concept" as const, label: m.dataset_kind_concept() },
+  ]);
 
   const ISSUES: Record<ExportFormIssue, () => string> = {
     target_required: m.export_issue_target_required,
@@ -276,6 +509,9 @@
     { value: "sequential" as const, label: m.export_rename_sequential() },
   ];
 
+  const selectClass = "h-8 w-full min-w-0 rounded-md border border-line2 bg-bg2 px-2 text-xs text-fg hover:border-line3";
+  const optionClass = "grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-xs text-fg2";
+  const summaryClass = "cursor-pointer py-1.5 text-xs font-medium text-fg2 hover:text-fg";
   const group = m.keys_group_export;
   useBindings("page", () => [
     { id: "export.preview", label: m.export_preview, group, palette: true, when: () => canPreview, run: () => void preview() },
@@ -350,10 +586,74 @@
 {/snippet}
 
 {#snippet captionControl()}
-  <div class="flex flex-col gap-2 pt-1">
-    {@render check(form.captions, (value) => (form.captions = value), m.export_captions(), "export-captions")}
-    {#if form.captions}
-      {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_pin_trigger(), "export-pin-trigger")}
+  <select
+    class={selectClass}
+    aria-label={m.export_annotation_mode()}
+    data-testid="export-caption-mode"
+    value={form.captions ? form.captionMode : "images"}
+    onchange={(event) => {
+      const mode = event.currentTarget.value as Form["captionMode"] | "images";
+      modeEdited = true;
+      form.captions = mode !== "images";
+      if (mode !== "images") form.captionMode = mode;
+    }}
+  >
+    <option value="separate_files">{m.export_mode_separate()}</option>
+    <option value="tags_txt">{m.export_mode_tags()}</option>
+    <option value="nl_txt">{m.export_mode_prose()}</option>
+    <option value="hybrid_txt">{m.export_mode_hybrid()}</option>
+    <option value="images">{m.export_mode_images()}</option>
+  </select>
+  {#if form.captions && form.captionMode === "separate_files"}
+    <span class="text-2xs text-fg3">{m.export_separate_hint()}</span>
+  {:else if form.captions && form.captionMode === "hybrid_txt"}
+    <span class="text-2xs text-fg3">{m.export_hybrid_hint()}</span>
+  {/if}
+{/snippet}
+
+{#snippet captionOptions()}
+  <div class="flex flex-col gap-3">
+    {#if form.captionMode === "hybrid_txt"}
+      <label class={optionClass}>{m.export_hybrid_separator()}
+        <select class={selectClass} bind:value={form.hybridSeparator} data-testid="export-hybrid-separator">
+          <option value="newline">{m.export_hybrid_newline()}</option>
+          <option value="period">{m.export_hybrid_period()}</option>
+        </select>
+      </label>
+      <label class={optionClass}>{m.export_hybrid_order()}
+        <select class={selectClass} bind:value={form.hybridOrder} data-testid="export-hybrid-order">
+          <option value="tags_first">{m.export_hybrid_tags_first()}</option>
+          <option value="nl_first">{m.export_hybrid_prose_first()}</option>
+        </select>
+      </label>
+      <label class={optionClass}>{m.export_hybrid_scope()}
+        <select class={selectClass} bind:value={form.hybridTags} data-testid="export-hybrid-tags">
+          <option value="full_cleaned">{m.export_hybrid_all()}</option>
+          <option value="anchors_only">{m.export_hybrid_anchors()}</option>
+        </select>
+      </label>
+    {/if}
+    {#if form.captionMode === "nl_txt"}
+      <label class={optionClass}>{m.export_missing_prose()}
+        <select class={selectClass} bind:value={form.missingProse} data-testid="export-missing-prose">
+          <option value="block">{m.export_missing_block()}</option>
+          <option value="empty">{m.export_missing_empty()}</option>
+          <option value="fallback_tags">{m.export_missing_fallback()}</option>
+        </select>
+      </label>
+    {/if}
+    {@render check(form.metadata, (value) => (form.metadata = value), m.export_metadata(), "export-metadata")}
+    {#if usesProse && (hasProse || form.captionMode === "nl_txt" || form.captionMode === "hybrid_txt" || form.proseTrigger !== "none")}
+      <label class={optionClass}>{m.export_prose_trigger()}
+        <select class={selectClass} bind:value={form.proseTrigger} data-testid="export-prose-trigger">
+          <option value="none">{m.export_trigger_none()}</option>
+          <option value="prefix">{m.export_trigger_prefix()}</option>
+          <option value="suffix">{m.export_trigger_suffix()}</option>
+        </select>
+      </label>
+    {/if}
+    {#if usesTags}
+      {@render check(form.pinTrigger, (value) => (form.pinTrigger = value), m.export_tags_pin(), "export-pin-trigger")}
       {@render check(form.underscores, (value) => (form.underscores = value), m.export_underscores(), "export-underscores")}
       <label class="flex flex-col gap-1 pt-1 text-xs text-fg2">
         {m.export_blacklist()}
@@ -382,15 +682,32 @@
   >
     {@render field(m.export_target(), targetControl)}
     {@render field(m.export_layout(), layoutControl, form.layout === "kohya" ? m.export_layout_kohya_hint() : m.export_layout_flat_hint())}
-    {#if form.layout === "kohya"}
-      {@render field(m.export_repeats(), repeatsControl)}
-      {@render field(m.export_trigger(), triggerControl)}
+    {@render field(m.export_annotation_mode(), captionControl)}
+    <details class="border-t border-line pt-2">
+      <summary class={summaryClass} data-testid="export-file-options">
+        {m.export_file_options()}
+        {#if hint}<span class="ml-2 text-2xs break-all text-fg3">{m.export_folder_hint({ name: hint })}</span>{/if}
+      </summary>
+      <div class="flex flex-col gap-3 pt-2">
+        {#if form.layout === "kohya"}
+          {@render field(m.export_repeats(), repeatsControl)}
+        {/if}
+        {#if form.layout === "kohya" || form.captions}
+          {@render field(m.export_trigger(), triggerControl)}
+        {/if}
+        {@render field(m.export_folder(), folderControl)}
+        {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
+      </div>
+    </details>
+    {#if form.captions}
+      <details class="border-t border-line pt-2">
+        <summary class={summaryClass} data-testid="export-caption-options">
+          {m.export_annotation_options()}
+          {#if form.metadata}<span class="ml-2 text-2xs text-fg2">metadata.jsonl</span>{/if}
+        </summary>
+        <div class="pt-2">{@render captionOptions()}</div>
+      </details>
     {/if}
-    {@render field(m.export_folder(), folderControl, hint ? m.export_folder_hint({ name: hint }) : undefined)}
-    {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
-    <div class="border-t border-line/80 pt-4">
-      {@render field(m.export_captions_section(), captionControl)}
-    </div>
 
     <!-- 还没填目录只是提示；其余是填错了。 -->
     {#if issue}
@@ -411,14 +728,25 @@
   <div class="flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
     <PreflightRadar
       report={preflightReport}
-      loading={preflightMembers.isPending || dataset.loading}
+      loading={preflightLoading}
       captionsUnavailable={captions.isError}
+      proseUnavailable={outputTarget !== "tags" && prose.isError}
       layout={form.layout}
+      datasetId={id}
+      triggerWord={form.trigger}
+      {resolvedByTag}
+      backfillQueries={coverageReport?.backfillQueries ?? []}
+      {hasSucceededExport}
       onapplyRepeats={(repeats) => (form.repeats = repeats)}
       onaddBlacklist={(tags) => {
         form.blacklist = appendTagList(form.blacklist, tags);
         blacklistEdited = true;
       }}
+      onremoveBlacklist={(tags) => {
+        form.blacklist = removeFromTagList(form.blacklist, tags);
+        blacklistEdited = true;
+      }}
+      onsavePersonalCard={openPersonalCardDialog}
     />
 
     <!-- 这一页开始的导出、进行中的导出，或者可以续传的中断导出（后端重启过）。 -->
@@ -479,3 +807,116 @@
   </div>
 </div>
 {/if}
+
+<Dialog.Root
+  open={cardDialogOpen}
+  onOpenChange={(next) => {
+    if (!next && !cardSaving) cardDialogOpen = false;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[540px]" data-testid="preflight-personal-card-dialog">
+    <Dialog.Header>
+      <Dialog.Title>{m.preflight_card_dialog_title()}</Dialog.Title>
+      <Dialog.Description>{m.preflight_card_dialog_desc()}</Dialog.Description>
+    </Dialog.Header>
+
+    <form class="flex flex-col gap-3" onsubmit={confirmSavePersonalCard}>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          options={cardKinds}
+          value={cardKind}
+          onchange={(next) => (cardKind = next)}
+          label={m.preflight_card_kind()}
+          size="sm"
+          data-testid="preflight-card-kind"
+        />
+        <label class="flex items-center gap-2 text-xs text-fg2">
+          <Checkbox
+            checked={cardIsOc}
+            disabled={cardSaving}
+            onCheckedChange={(next) => (cardIsOc = next === true)}
+            data-testid="preflight-card-is-oc"
+          />
+          {m.preflight_card_is_oc()}
+        </label>
+      </div>
+
+      <div class="grid gap-2.5 sm:grid-cols-2">
+        <label class="flex flex-col gap-1 text-xs text-fg2">
+          {m.preflight_card_name()}
+          <Input
+            bind:value={cardName}
+            disabled={cardSaving}
+            class="h-8 text-xs text-fg"
+            placeholder={m.preflight_card_name_placeholder()}
+            data-testid="preflight-card-name"
+          />
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-fg2">
+          {m.preflight_card_canonical_tag()}
+          <Input
+            bind:value={cardCanonicalTag}
+            disabled={cardSaving}
+            class="h-8 font-mono text-xs text-fg"
+            placeholder={m.preflight_card_canonical_placeholder()}
+            data-testid="preflight-card-canonical"
+          />
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {cardKind === "concept" ? m.preflight_card_concept_tags() : m.preflight_card_looks()}
+        <Input
+          bind:value={cardLooksText}
+          disabled={cardSaving}
+          class="h-8 font-mono text-xs text-fg"
+          placeholder={m.preflight_card_looks_placeholder()}
+          data-testid="preflight-card-looks"
+        />
+      </label>
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {m.preflight_card_style_medium()}
+        <Input
+          bind:value={cardStyleMediumText}
+          disabled={cardSaving}
+          class="h-8 font-mono text-xs text-fg"
+          placeholder={m.preflight_card_style_medium_placeholder()}
+          data-testid="preflight-card-style-medium"
+        />
+      </label>
+
+
+      <label class="flex flex-col gap-1 text-xs text-fg2">
+        {m.preflight_card_notes()}
+        <Textarea
+          bind:value={cardNotes}
+          disabled={cardSaving}
+          rows={2}
+          class="text-xs text-fg"
+          placeholder={m.preflight_card_notes_placeholder()}
+          data-testid="preflight-card-notes"
+        />
+      </label>
+
+      {#if cardError}
+        <p class="text-xs text-danger" role="alert">{cardError}</p>
+      {/if}
+
+      <Dialog.Footer>
+        <Button type="button" variant="ghost" disabled={cardSaving} onclick={() => (cardDialogOpen = false)}>
+          {m.common_cancel()}
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={cardSaving || !cardName.trim()}
+          data-testid="preflight-card-submit"
+        >
+          {#if cardSaving}<LoaderCircleIcon class="size-3.5 animate-spin" />{/if}
+          {m.preflight_card_submit()}
+        </Button>
+      </Dialog.Footer>
+    </form>
+  </Dialog.Content>
+</Dialog.Root>

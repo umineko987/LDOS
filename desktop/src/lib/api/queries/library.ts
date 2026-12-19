@@ -81,9 +81,12 @@ const sourcePath = (source_id: string) => ({ params: { path: { source_id } } });
 const assetPath = (asset_id: string) => ({ params: { path: { asset_id } } });
 const operationPath = (operation_id: string) => ({ params: { path: { operation_id } } });
 
-/** 缩略图和原图的接口路径（交给 `api.resourceUrl()`）。 */
-export function assetThumbnailPath(assetId: string, size = 256): string {
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${size}`;
+export type ThumbnailSize = 256 | 512;
+
+/** 缩略图和原图的接口路径（交给 `api.resourceUrl()`，后端仅接受 256 / 512）。 */
+export function assetThumbnailPath(assetId: string, size: ThumbnailSize = 256): string {
+  const validSize: ThumbnailSize = size >= 512 ? 512 : 256;
+  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${validSize}`;
 }
 
 export function assetContentPath(assetId: string): string {
@@ -143,11 +146,21 @@ export function relinkSource(api: Api, sourceId: string, rootPath: string): Prom
   );
 }
 
-/** 移出图库；`deleteFiles` 时连磁盘上的文件一起删。 */
-export async function removeSource(api: Api, sourceId: string, deleteFiles = false): Promise<void> {
+export type TrashUnregisterAction = "restore" | "purge";
+
+/** 移出图库；`deleteFiles` 时连磁盘上的文件一起删；有未处理回收批时通过 `trashAction` 决定恢复或清除。 */
+export async function removeSource(
+  api: Api,
+  sourceId: string,
+  deleteFiles = false,
+  trashAction?: TrashUnregisterAction,
+): Promise<void> {
   await data(
     api.client.DELETE("/api/v1/gallery/sources/{source_id}", {
-      params: { path: { source_id: sourceId }, query: { delete_files: deleteFiles } },
+      params: {
+        path: { source_id: sourceId },
+        query: { delete_files: deleteFiles, ...(trashAction ? { trash_action: trashAction } : {}) },
+      },
     }),
   );
 }

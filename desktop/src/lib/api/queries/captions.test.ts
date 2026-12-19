@@ -11,8 +11,10 @@ import {
   captionOps,
   captionsFromTagger,
   captionsQuery,
+  proseCaptionsQuery,
   editCaption,
   invalidateCaptions,
+  syncCaptionsToGallery,
   undoCaptionBatch,
   type CaptionList,
   type CaptionsSnapshot,
@@ -61,10 +63,34 @@ const BATCH = {
   failed: [],
 };
 
+it("keeps prose text, ETags, versions, history and sync independent of tags", async () => {
+  const text = "  First, second.\nThird_line.  ";
+  const caption = { ...LIST.items[0]!, tags: [], text, version: "p2", overlay: true };
+  const { api, requests } = fakeApi((request) => {
+    if (request.method === "PUT") return { status: 200, body: { caption, batch_id: "p" } };
+    if (pathname(request).endsWith("/caption-batches")) return { status: 200, body: { items: [] } };
+    return { status: 200, body: LIST };
+  });
+  const client = newClient();
+  const tags = await client.fetchQuery(captionsQuery(api, "d1"));
+  const prose = proseCaptionsQuery(api, "d1");
+  await client.fetchQuery(prose);
+  const edit = await editCaption(api, "d1", "a", { text, expected_version: "p1" }, "prose");
+  applyCaptionEdit(client, "d1", edit, "prose");
+  expect(client.getQueryData(prose.queryKey)).toMatchObject({ etag: null, list: { items: [caption, LIST.items[1]] } });
+  expect(client.getQueryData(captionKeys.list("d1"))).toBe(tags);
+  await client.fetchQuery(captionBatchesQuery(api, "d1", 5, "prose"));
+  await syncCaptionsToGallery(api, "d1", { dry_run: true }, "prose");
+  expect(requests[1]?.request.headers.has("If-None-Match")).toBe(false);
+  expect(requests[2]?.body).toEqual({ text, expected_version: "p1" });
+  expect(requests.map(({ request }) => new URL(request.url).searchParams.get("track"))).toEqual([null, "prose", "prose", "prose", "prose"]);
+});
 describe("图片地址", () => {
-  it("缩略图和原图按 asset id 编码", () => {
+  it("缩略图和原图按 asset id 编码并强制限制缩略图尺寸为 256 或 512", () => {
     expect(assetThumbnailPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/thumbnail?size=256");
-    expect(assetThumbnailPath("a", 128)).toBe("/api/v1/gallery/assets/a/thumbnail?size=128");
+    expect(assetThumbnailPath("a", 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
+    expect(assetThumbnailPath("a", 128 as 256)).toBe("/api/v1/gallery/assets/a/thumbnail?size=256");
+    expect(assetThumbnailPath("a", 1024 as 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
     expect(assetContentPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/content");
   });
 });
@@ -157,6 +183,10 @@ describe("写操作", () => {
 
     await undoCaptionBatch(api, "b1");
     expect(pathname(requests[3]!.request)).toBe("/api/v1/caption-batches/b1/undo");
+
+    await syncCaptionsToGallery(api, "d1", { dry_run: true, sample_limit: 5 });
+    expect(pathname(requests[4]!.request)).toBe("/api/v1/datasets/d1/captions/sync-to-gallery");
+    expect(requests[4]!.body).toEqual({ dry_run: true, sample_limit: 5 });
   });
 
 });

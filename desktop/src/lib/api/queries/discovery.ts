@@ -127,7 +127,7 @@ export function discoverySitesQuery(api: Api) {
   });
 }
 
-// 生成的 schema 把带默认值的字段标成必填；这里照后端（gdl_backend/schemas.py）的默认值填上。
+// 生成的类型把带默认值的字段标为必填，这里按 Go 接口契约补齐默认值。
 const TIMEOUT_SECONDS = 180;
 const SEARCH_TIMEOUT_SECONDS = 45;
 const CRAWL_DEFAULTS = { concurrency: 20, max_tasks: 10_000, priority: 0, timeout_seconds: TIMEOUT_SECONDS } as const;

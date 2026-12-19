@@ -9,6 +9,7 @@ import {
   atlasJobId,
   atlasKeys,
   atlasQuery,
+  atlasSpritePath,
   atlasThumbnailPath,
   cancelAtlas,
   chunk,
@@ -18,6 +19,7 @@ import {
   restoreToAtlas,
   runAtlas,
   undoCaptionBatch,
+  withAtlasSpriteLens,
   type AtlasResponse,
   type AtlasSnapshot,
 } from "./atlas.ts";
@@ -86,6 +88,9 @@ describe("atlasQuery", () => {
     expect(atlasKeys.detail("d1")).toEqual(["atlas", "d1"]);
     expect(atlasJobId("d1")).toBe("atlas:d1");
     expect(atlasThumbnailPath("a/1")).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
+    expect(atlasThumbnailPath("a/1", 512)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=512");
+    expect(atlasThumbnailPath("a/1", 128 as 256)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
+    expect(atlasThumbnailPath("a/1", 1024 as 512)).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=512");
   });
 });
 
@@ -167,5 +172,36 @@ describe("atlas actions", () => {
     client.setQueryData(atlasKeys.detail("d1"), { etag: null, atlas: ATLAS });
     await invalidateAtlas(client, "d1");
     expect(client.getQueryState(atlasKeys.detail("d1"))?.isInvalidated).toBe(true);
+  });
+
+  it("支持画风透镜 lens 参数、jobId 与雪碧图 URL", async () => {
+    const { api, requests } = fakeApi(() => ({ status: 200, body: { ...ATLAS, lens: "style" } }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await client.fetchQuery(atlasQuery(api, "d1", "style"));
+    await runAtlas(api, "d1", { force: true, lens: "style" });
+    await cancelAtlas(api, "d1", "style");
+
+    expect(new URL(requests[0]!.request.url).searchParams.get("lens")).toBe("style");
+    expect(new URL(requests[1]!.request.url).searchParams.get("lens")).toBe("style");
+    expect(requests[1]!.body).toEqual({ force: true, lens: "style" });
+    expect(new URL(requests[2]!.request.url).searchParams.get("lens")).toBe("style");
+    expect(atlasKeys.detail("d1", "style")).toEqual(["atlas", "d1", "style"]);
+    expect(atlasJobId("d1", "style")).toBe("atlas:d1:style");
+    expect(atlasSpritePath("d1", 2, { run: "r1", lens: "style" })).toBe("/api/v1/datasets/d1/atlas/sprites/2?run=r1&lens=style");
+    expect(withAtlasSpriteLens("/api/v1/datasets/d1/atlas/sprites/0?run=r1", "style")).toBe(
+      "/api/v1/datasets/d1/atlas/sprites/0?run=r1&lens=style",
+    );
+    expect(withAtlasSpriteLens("/api/v1/datasets/d1/atlas/sprites/0?run=r1&lens=style", "style")).toBe(
+      "/api/v1/datasets/d1/atlas/sprites/0?run=r1&lens=style",
+    );
+    expect(withAtlasSpriteLens("/api/v1/datasets/d1/atlas/sprites/0?run=r1", "content")).toBe(
+      "/api/v1/datasets/d1/atlas/sprites/0?run=r1",
+    );
+
+    client.setQueryData(atlasKeys.detail("d1", "content"), { etag: null, atlas: ATLAS });
+    client.setQueryData(atlasKeys.detail("d1", "style"), { etag: null, atlas: { ...ATLAS, lens: "style" } });
+    await invalidateAtlas(client, "d1", "style");
+    expect(client.getQueryState(atlasKeys.detail("d1", "style"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(atlasKeys.detail("d1", "content"))?.isInvalidated).toBe(false);
   });
 });

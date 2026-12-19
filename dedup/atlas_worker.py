@@ -17,6 +17,7 @@
     "items": [
       {"asset_id": "a1", "path": "/abs/img.png",
        "sha256": "<64 位小写十六进制>" | null,   # null 时由 worker 计算
+       "size_bytes": 1234, "mtime_ns": 123456789, # 可选，与 sha256 同次索引的文件信息
        "thumbnail_path": "/abs/thumb.webp"}     # 可选，只用来做雪碧图
     ],
     "options": {                               # 全部可选，缺省见 DEFAULT_OPTIONS
@@ -59,6 +60,7 @@ import time
 import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -67,6 +69,8 @@ from PIL import Image, ImageOps, features
 
 
 SCHEMA_VERSION = 1
+VALID_LENSES = ("content", "style")
+ERA_DRIFT_MIN_DATED_ITEMS = 10
 WORKSPACE_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL_DIR = WORKSPACE_DIR / ".models"
 MAX_ITEMS = 200_000
@@ -87,6 +91,8 @@ OUTLIER_Z = 3.5
 OUTLIER_THRESHOLD = round(1.0 - math.exp(-OUTLIER_Z / 3.0), 4)
 
 DEFAULT_OPTIONS: dict[str, Any] = {
+    "lens": "content",
+    "repr_id": None,
     "perplexity": 30.0,
     "iterations": 750,
     "exact_max": 1000,
@@ -180,11 +186,27 @@ def parse_job(payload: Any, *, output_dir: str | os.PathLike[str] | None = None)
             if any(char not in "0123456789abcdef" for char in sha256):
                 raise JobError(f"sha256 无效: {asset_id}")
         thumbnail = raw.get("thumbnail_path")
+        published_ts = raw.get("published_ts")
+        if published_ts is not None:
+            if isinstance(published_ts, bool) or not isinstance(published_ts, (int, float)) or not math.isfinite(float(published_ts)):
+                raise JobError(f"published_ts 无效: {asset_id}")
+            published_ts = float(published_ts)
+        site = raw.get("site")
+        if site is not None:
+            if not isinstance(site, str) or "\0" in site or len(site) > 64:
+                raise JobError(f"site 无效: {asset_id}")
+            site = site.strip() or None
         items.append({
             "asset_id": asset_id,
             "path": _absolute_path(raw.get("path"), "path"),
             "sha256": sha256,
+            "size_bytes": raw.get("size_bytes"),
+            "mtime_ns": raw.get("mtime_ns"),
+            "ctime_ns": raw.get("ctime_ns"),
             "thumbnail_path": None if thumbnail is None else _absolute_path(thumbnail, "thumbnail_path"),
+            "published_ts": published_ts,
+            "published_confidence": raw.get("published_confidence"),
+            "site": site,
         })
 
     raw_options = payload.get("options") or {}
@@ -194,6 +216,8 @@ def parse_job(payload: Any, *, output_dir: str | os.PathLike[str] | None = None)
     if unknown:
         raise JobError(f"未知的选项: {', '.join(sorted(unknown))}")
     options = {**DEFAULT_OPTIONS, **raw_options}
+    if not isinstance(options["lens"], str) or options["lens"] not in VALID_LENSES:
+        raise JobError("options.lens 必须是 content 或 style")
     options["perplexity"] = _option(options, "perplexity", float, 2, 100)
     options["iterations"] = _option(options, "iterations", int, 100, 5000)
     # 精确路径要几个 n×n 矩阵：5000 点约 1.5 GB 已是上限
@@ -216,11 +240,18 @@ def parse_job(payload: Any, *, output_dir: str | os.PathLike[str] | None = None)
 
 
 def input_digest(job: dict[str, Any]) -> str:
-    """输入摘要：资源集合（asset_id + sha256）与影响结果的选项。"""
+    """输入摘要：资源集合（asset_id + sha256 + 可选时间/站点）与影响结果的选项（含 lens）。"""
 
     digest = hashlib.sha256()
     for item in sorted(job["items"], key=lambda item: item["asset_id"]):
-        digest.update(f"{item['asset_id']}\0{item['sha256'] or ''}\n".encode("utf-8"))
+        line = f"{item['asset_id']}\0{item['sha256'] or ''}"
+        if item.get("published_ts") is not None:
+            line += f"\0ts={float(item['published_ts'])}"
+            if item.get("published_confidence") == "reupload":
+                line += "\0reupload"
+        if item.get("site"):
+            line += f"\0site={item['site']}"
+        digest.update((line + "\n").encode("utf-8"))
     digest.update(json.dumps(job["options"], sort_keys=True).encode("utf-8"))
     return digest.hexdigest()
 
@@ -351,39 +382,59 @@ class SpriteWriter:
         }
 
 
+def _open_regular(path: str, flags: int) -> int:
+    descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("非普通文件")
+    except OSError:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 def _read_item(item: dict[str, Any], need_hash: bool, sprites: bool) -> dict[str, Any]:
     path = item["path"]
+    sha256 = item["sha256"]
     try:
-        info = os.lstat(path)
+        with open(path, "rb", opener=_open_regular) as handle:
+            info = os.fstat(handle.fileno())
+            # 缓存仅记录 size_bytes 与 mtime_ns；Linux 上 chmod/rename/cp -p 常令 ctime_ns > mtime_ns，
+            # 因此默认按 size_bytes + mtime_ns 复用哈希，仅当调用方显式提供 ctime_ns 时才额外比对。
+            ctime_ns = item.get("ctime_ns")
+            trusted = (
+                not need_hash and sha256 is not None
+                and type(item.get("size_bytes")) is int and item["size_bytes"] == info.st_size
+                and type(item.get("mtime_ns")) is int and item["mtime_ns"] == info.st_mtime_ns
+                and (ctime_ns is None or (type(ctime_ns) is int and ctime_ns == info.st_ctime_ns))
+            )
+            data = None
+            if not trusted:
+                data = handle.read()
+                actual = hashlib.sha256(data).hexdigest()
+                if sha256 is not None and sha256 != actual:
+                    return {"status": "changed"}
+                sha256 = actual
+
+            cell = None
+            if sprites and item.get("thumbnail_path"):
+                try:
+                    with open(item["thumbnail_path"], "rb", opener=_open_regular) as thumbnail:
+                        cell = make_cell(thumbnail)
+                except Exception:
+                    # 缩略图可能已被清理或损坏，回退到已打开的原图。
+                    cell = None
+            if sprites and cell is None:
+                try:
+                    cell = make_cell(handle if data is None else io.BytesIO(data))
+                except Exception:
+                    return {"status": "unreadable"}
+
+            current = os.stat(path, follow_symlinks=False)
+            if not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns:
+                return {"status": "changed"}
     except OSError:
         return {"status": "missing"}
-    if not stat.S_ISREG(info.st_mode):
-        return {"status": "missing"}
-    data: bytes | None = None
-    sha256 = item["sha256"]
-    if need_hash:
-        try:
-            data = Path(path).read_bytes()
-        except OSError:
-            return {"status": "missing"}
-        actual = hashlib.sha256(data).hexdigest()
-        if sha256 is not None and sha256 != actual:
-            return {"status": "changed"}
-        sha256 = actual
-    cell = None
-    if sprites:
-        if item["thumbnail_path"]:
-            try:
-                cell = make_cell(item["thumbnail_path"])
-            except Exception:
-                cell = None
-        if cell is None:
-            try:
-                if data is None:
-                    data = Path(path).read_bytes()
-                cell = make_cell(io.BytesIO(data))
-            except Exception:
-                return {"status": "unreadable"}
     return {"status": "ok", "sha256": sha256, "cell": cell}
 
 
@@ -417,10 +468,15 @@ def pca(matrix: np.ndarray, dims: int) -> np.ndarray:
     if dims == 0:
         return np.zeros((count, 0))
     centered = matrix - matrix.mean(axis=0)
-    covariance = centered.T @ centered / max(count - 1, 1)
-    values, vectors = np.linalg.eigh(covariance)
-    order = np.argsort(values)[::-1][:dims]
-    components = vectors[:, order].T
+    if width <= count:
+        covariance = centered.T @ centered / max(count - 1, 1)
+        values, vectors = np.linalg.eigh(covariance)
+        order = np.argsort(values)[::-1][:dims]
+        components = vectors[:, order].T
+    else:
+        # High-dimensional embeddings (width > count): avoid O(width^2) covariance allocation.
+        _u, _s, vt = np.linalg.svd(centered, full_matrices=False)
+        components = vt[:dims]
     pivots = np.abs(components).argmax(axis=1)
     signs = np.sign(components[np.arange(dims), pivots])
     signs[signs == 0] = 1.0
@@ -803,6 +859,10 @@ def outlier_scores(neighbor_squared: np.ndarray, knn: int) -> np.ndarray:
     if count < 3 or neighbor_squared.shape[1] == 0:
         return np.zeros(count)
     distance = np.sqrt(neighbor_squared[:, :knn]).mean(axis=1)
+    return _relative_outliers(distance)
+
+
+def _relative_outliers(distance: np.ndarray) -> np.ndarray:
     median = np.median(distance)
     spread = 1.4826 * np.median(np.abs(distance - median))
     if spread <= 1e-12:
@@ -832,6 +892,280 @@ def quantize(vectors: np.ndarray) -> dict[str, Any]:
 
 def default_cluster_count(count: int) -> int:
     return int(np.clip(round(math.sqrt(count)), 2, 64))
+
+
+def spherical_geometric_median(
+    vectors: np.ndarray,
+    *,
+    max_iter: int = 16,
+    tol: float = 1e-6,
+) -> np.ndarray:
+    """Outlier-resistant unit-sphere geometric median (Weiszfeld) for style core centroid."""
+
+    arr = normalize_rows(np.asarray(vectors, dtype=np.float64))
+    count = len(arr)
+    if count == 0:
+        return np.zeros((0,), dtype=np.float64)
+    if count == 1:
+        return arr[0].copy()
+    mean = arr.mean(axis=0)
+    norm = float(np.linalg.norm(mean))
+    current = mean / norm if norm > 1e-12 else arr[0].copy()
+    for _ in range(max_iter):
+        diff = arr - current[None, :]
+        dists = np.linalg.norm(diff, axis=1)
+        weights = 1.0 / np.maximum(dists, 1e-6)
+        candidate = (weights[:, None] * arr).sum(axis=0)
+        cand_norm = float(np.linalg.norm(candidate))
+        if cand_norm <= 1e-12:
+            break
+        candidate = candidate / cand_norm
+        if float(np.linalg.norm(candidate - current)) < tol:
+            current = candidate
+            break
+        current = candidate
+    return current
+
+
+def style_centroid_distances(vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return (core_centroid, per_item_cosine_distances) in [0, 2]."""
+
+    arr = normalize_rows(np.asarray(vectors, dtype=np.float64))
+    if len(arr) == 0:
+        return np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.float64)
+    core = spherical_geometric_median(arr)
+    distances = np.clip(1.0 - arr @ core, 0.0, 2.0)
+    return core, distances
+
+
+def _era_bucket_for_timestamp(ts: float, granularity: str) -> tuple[tuple[int, int], str, float, float]:
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    year = dt.year
+    if granularity == "quarter":
+        period = (dt.month - 1) // 3 + 1
+        start_month = (period - 1) * 3 + 1
+        label = f"{year}-Q{period}"
+        next_year = year + (1 if start_month + 3 > 12 else 0)
+        next_month = ((start_month - 1 + 3) % 12) + 1
+    else:
+        period = 1 if dt.month <= 6 else 2
+        start_month = 1 if period == 1 else 7
+        label = f"{year}-H{period}"
+        next_year = year + (1 if period == 2 else 0)
+        next_month = 7 if period == 1 else 1
+    start_ts = datetime(year, start_month, 1, tzinfo=timezone.utc).timestamp()
+    end_ts = datetime(next_year, next_month, 1, tzinfo=timezone.utc).timestamp()
+    return (year, period), label, start_ts, end_ts
+
+
+def _era_change(rows: np.ndarray, lengths: list[int]) -> tuple[int, float] | None:
+    """Compare the best chronological split with the best split under shuffled dates."""
+    rng = np.random.default_rng(2026)
+    cuts = np.cumsum(lengths)[:-1]
+    if len(rows) > 512:
+        sample = np.sort(rng.choice(len(rows), 512, replace=False))
+        rows = rows[sample]
+        cuts = np.searchsorted(sample, cuts)
+    valid = np.flatnonzero((cuts >= 5) & (len(rows) - cuts >= 5))
+    if not len(valid):
+        return None
+    cuts = cuts[valid]
+    centered = rows - rows.mean(axis=0)
+    weights = len(rows) / (cuts * (len(rows) - cuts))
+
+    def gains(values: np.ndarray) -> np.ndarray:
+        # Reduction in within-group squared error using two means instead of one.
+        sums = np.cumsum(values, axis=0)[cuts - 1]
+        return np.einsum("ij,ij->i", sums, sums) * weights
+
+    actual = gains(centered)
+    best = int(np.argmax(actual))
+    null = np.array([gains(rng.permutation(centered)).max() for _ in range(99)])
+    if np.count_nonzero(null >= actual[best]) >= 5:
+        return None
+    z = (actual[best] - null.mean()) / max(float(null.std()), 1e-12)
+    return int(valid[best]) + 1, float(z)
+
+def _merge_era_period(target: dict[str, Any], other: dict[str, Any]) -> None:
+    target["indices"].extend(other["indices"])
+    target["end_ts"] = other["end_ts"]
+    target["end_bucket"] = other["end_bucket"]
+    target["bucket"] = (
+        target["start_bucket"]
+        if target["start_bucket"] == target["end_bucket"]
+        else f"{target['start_bucket']}\u2013{target['end_bucket']}"
+    )
+
+
+def compute_era_drift(
+    records: list[dict[str, Any]],
+    vectors: np.ndarray,
+    centroid_distances: np.ndarray | None = None,
+    *,
+    min_dated_items: int = ERA_DRIFT_MIN_DATED_ITEMS,
+) -> dict[str, Any] | None:
+    """Compute chronological style-vector era drift buckets & inflection points."""
+
+    dated: list[tuple[int, float]] = []
+    for index, record in enumerate(records):
+        if record.get("published_confidence") == "reupload":
+            continue
+        ts = record.get("published_ts")
+        if ts is not None and math.isfinite(float(ts)):
+            dated.append((index, float(ts)))
+    if len(dated) < min_dated_items:
+        return None
+
+    arr = normalize_rows(np.asarray(vectors, dtype=np.float64))
+    timestamps = [ts for _idx, ts in dated]
+    earliest_ts = min(timestamps)
+    latest_ts = max(timestamps)
+    span_years = (latest_ts - earliest_ts) / (365.25 * 86400.0)
+    granularity = "quarter" if span_years <= 2.5 else "half_year"
+
+    grouped: dict[tuple[int, int], dict[str, Any]] = {}
+    for index, ts in dated:
+        key, label, start_ts, end_ts = _era_bucket_for_timestamp(ts, granularity)
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {
+                "bucket": label,
+                "start_bucket": label,
+                "end_bucket": label,
+                "start_ts": start_ts,
+                "end_ts": end_ts,
+                "indices": [],
+            }
+            grouped[key] = entry
+        entry["indices"].append(index)
+
+    # Accumulate adjacent periods, folding any short tail into the last complete one.
+    periods: list[dict[str, Any]] = []
+    for key in sorted(grouped):
+        entry = grouped[key]
+        if periods and len(periods[-1]["indices"]) < 5:
+            _merge_era_period(periods[-1], entry)
+        else:
+            periods.append(entry)
+    if len(periods) > 1 and len(periods[-1]["indices"]) < 5:
+        tail = periods.pop()
+        _merge_era_period(periods[-1], tail)
+    buckets: list[dict[str, Any]] = []
+    centroids: list[np.ndarray] = []
+    for entry in periods:
+        members = np.asarray(entry["indices"], dtype=np.int64)
+        centroid = spherical_geometric_median(arr[members])
+        dispersion = float(np.clip(1.0 - arr[members] @ centroid, 0.0, 2.0).mean())
+        drift_from_prev: float | None = None
+        if centroids:
+            drift_from_prev = round(float(np.clip(1.0 - float(np.dot(centroid, centroids[-1])), 0.0, 2.0)), 5)
+        first_centroid = centroids[0] if centroids else centroid
+        drift_from_first = round(float(np.clip(1.0 - float(np.dot(centroid, first_centroid)), 0.0, 2.0)), 5)
+        bucket_payload: dict[str, Any] = {
+            "bucket": entry["bucket"],
+            "start_ts": float(entry["start_ts"]),
+            "end_ts": float(entry["end_ts"]),
+            "count": int(len(members)),
+            "asset_ids": [records[int(idx)]["asset_id"] for idx in members],
+            "drift_from_prev": drift_from_prev,
+            "drift_from_first": drift_from_first,
+            "mean_internal_dispersion": round(dispersion, 5),
+        }
+        if centroid_distances is not None and len(centroid_distances) == len(records):
+            bucket_payload["mean_centroid_distance"] = round(float(centroid_distances[members].mean()), 5)
+        buckets.append(bucket_payload)
+        centroids.append(centroid)
+
+    transitions = [
+        (idx, float(buckets[idx]["drift_from_prev"]))
+        for idx in range(1, len(buckets))
+        if buckets[idx]["drift_from_prev"] is not None
+    ]
+    inflection_points: list[dict[str, Any]] = []
+    if transitions:
+        indices = [idx for period in periods for idx in period["indices"]]
+        lengths = [len(period["indices"]) for period in periods]
+        change = _era_change(arr[indices], lengths)
+        if change is not None:
+            bucket_idx, z_score = change
+            inflection_points.append({
+                "bucket": buckets[bucket_idx]["bucket"],
+                "previous_bucket": buckets[bucket_idx - 1]["bucket"],
+                "boundary_ts": buckets[bucket_idx]["start_ts"],
+                "drift": buckets[bucket_idx]["drift_from_prev"],
+                "z_score": round(z_score, 3),
+            })
+
+    max_step_drift = round(max((val for _i, val in transitions), default=0.0), 5)
+    cumulative_drift = buckets[-1]["drift_from_first"] if buckets else 0.0
+    return {
+        "granularity": granularity,
+        "dated_items": len(dated),
+        "total_items": len(records),
+        "coverage": round(len(dated) / max(len(records), 1), 4),
+        "earliest_ts": float(earliest_ts),
+        "latest_ts": float(latest_ts),
+        "buckets": buckets,
+        "max_step_drift": max_step_drift,
+        "cumulative_drift": cumulative_drift,
+        "inflection_points": inflection_points,
+    }
+
+
+def aggregate_top_artists(
+    records: list[dict[str, Any]],
+    artist_predictions: dict[str, list[dict[str, Any]]] | None,
+    *,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Aggregate Kaloscope artist predictions across active dataset items."""
+
+    if not artist_predictions or not records:
+        return []
+    score_totals: dict[str, float] = {}
+    max_scores: dict[str, float] = {}
+    top1_counts: dict[str, int] = {}
+    predicted_items = 0
+    top1_scores: list[float] = []
+
+    for record in records:
+        preds = artist_predictions.get(record["sha256"])
+        if not preds:
+            continue
+        predicted_items += 1
+        for rank, entry in enumerate(preds):
+            artist = entry.get("artist")
+            score = entry.get("score")
+            if not isinstance(artist, str) or not artist or not isinstance(score, (int, float)):
+                continue
+            value = float(score)
+            score_totals[artist] = score_totals.get(artist, 0.0) + value
+            max_scores[artist] = max(max_scores.get(artist, 0.0), value)
+            if rank == 0:
+                top1_scores.append(value)
+                top1_counts[artist] = top1_counts.get(artist, 0) + 1
+
+    if predicted_items == 0:
+        return []
+    # Kaloscope 的分数保留六位小数，累加时消除恰好落在门槛上的浮点误差。
+    mean_top1 = math.fsum(top1_scores) / predicted_items
+    best_mean = max(score_totals.values(), default=0.0) / predicted_items
+    if round(mean_top1, 12) < 0.10 and round(best_mean, 12) < 0.05:
+        return []
+    ranked = sorted(
+        score_totals.keys(),
+        key=lambda name: (-score_totals[name], -top1_counts.get(name, 0), name),
+    )[:limit]
+    return [
+        {
+            "artist": artist,
+            "mean_score": round(score_totals[artist] / predicted_items, 5),
+            "top1_count": top1_counts.get(artist, 0),
+            "top1_share": round(top1_counts.get(artist, 0) / predicted_items, 4),
+            "max_score": round(max_scores[artist], 5),
+        }
+        for artist in ranked
+    ]
 
 
 def analyze(embeddings: np.ndarray, options: dict[str, Any], reporter: Reporter) -> dict[str, Any]:
@@ -872,7 +1206,12 @@ def analyze(embeddings: np.ndarray, options: dict[str, Any], reporter: Reporter)
         k = default_cluster_count(count)
     k = max(1, min(k, count, _distinct_rows(vectors) if count else 1))
     labels = spherical_kmeans(vectors, k, options["seed"]) if count else np.zeros(0, dtype=np.int64)
-    scores = outlier_scores(neighbor_squared, options["knn"])
+    if options.get("lens") == "style" and count >= 3:
+        # For unit vectors, squared Euclidean distance is twice cosine distance.
+        _, squared = nearest_neighbors(vectors, 5)
+        scores = _relative_outliers(squared.mean(axis=1) * 0.5)
+    else:
+        scores = outlier_scores(neighbor_squared, options["knn"])
     return {
         "layout": layout,
         "method": method,
@@ -891,28 +1230,40 @@ def build_atlas(
     skipped: list[dict[str, str]],
     sprites: dict[str, Any] | None,
     timings: dict[str, float],
+    artist_predictions: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """atlas.json 结构（schema_version 1）：
 
+    - ``lens``：``"content"``（默认 DINOv2）或 ``"style"``（Kaloscope 画风空间）。
     - ``items``：与 ``vectors`` 同序。每项 ``asset_id``、``sha256``、``x``/``y``（居中后按最大
       绝对值缩放到 [-1, 1]，纵横同比）、``cluster``（0 起，按簇大小降序）、``outlier``（0..1，
-      ≥ ``params.outlier_threshold`` 视为离群）、``sprite``（``[sheet, cell]`` 或 null）。
+      ≥ ``params.outlier_threshold`` 视为离群）、``sprite``（``[sheet, cell]`` 或 null）；
+      当 ``lens == "style"`` 时附加 ``style_centroid_distance``（到数据集核心风格中位向量的余弦距离）。
     - ``clusters``：``id``、``size``、``share``、``medoid_asset_id``（离簇心最近的成员）、
       ``x``/``y``（成员坐标均值）。
     - ``vectors``：PCA-32 的 int8 量化，``data`` 为行主序 n×32 字节的 base64，v ≈ q * scales[d]。
     - ``sprites``：null 或 ``{format, sheet_size, cell_size, columns, per_sheet, sheets}``；格子
       cell 位于 ``((cell % columns) * cell_size, (cell // columns) * cell_size)``。
     - ``skipped``：``{asset_id, reason}``，reason ∈ missing / changed / unreadable。
+    - ``era_drift`` / ``top_artists``（仅 ``lens == "style"`` 时附加）：按时间分桶的风格漂移摘要及
+      画师风格聚合（均向后兼容）。
     """
 
     layout = result["layout"]
     labels = result["labels"]
     vectors = result["vectors"]
     scores = result["outliers"]
+    options = job["options"]
+    lens = options.get("lens", "content")
     count = len(records)
+
+    centroid_dists: np.ndarray | None = None
+    if lens == "style" and count > 0:
+        _core, centroid_dists = style_centroid_distances(vectors)
+
     items = []
     for index, record in enumerate(records):
-        items.append({
+        entry: dict[str, Any] = {
             "asset_id": record["asset_id"],
             "sha256": record["sha256"],
             "x": round(float(layout[index, 0]), 5),
@@ -920,7 +1271,14 @@ def build_atlas(
             "cluster": int(labels[index]),
             "outlier": round(float(scores[index]), 4),
             "sprite": list(record["sprite"]) if record["sprite"] is not None else None,
-        })
+        }
+        if lens == "style" and centroid_dists is not None:
+            entry["style_centroid_distance"] = round(float(centroid_dists[index]), 5)
+        if record.get("published_ts") is not None:
+            entry["published_ts"] = float(record["published_ts"])
+        if record.get("site"):
+            entry["site"] = record["site"]
+        items.append(entry)
     clusters = []
     cluster_count = int(labels.max()) + 1 if count else 0
     for cluster in range(cluster_count):
@@ -935,13 +1293,16 @@ def build_atlas(
             "x": round(float(layout[members, 0].mean()), 5),
             "y": round(float(layout[members, 1].mean()), 5),
         })
-    options = job["options"]
-    return {
+    atlas: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "lens": lens,
+        "repr_id": options.get("repr_id"),
         "generated_at": time.time(),
         "input_digest": input_digest(job),
         "method": result["method"],
         "params": {
+            "lens": lens,
+            "repr_id": options.get("repr_id"),
             "perplexity": options["perplexity"],
             "iterations": options["iterations"],
             "exact_max": options["exact_max"],
@@ -964,6 +1325,18 @@ def build_atlas(
         "skipped": skipped,
         "timings_seconds": {key: round(value, 4) for key, value in timings.items()},
     }
+    if lens == "style":
+        atlas["era_drift"] = compute_era_drift(records, vectors, centroid_dists) if count else None
+        atlas["top_artists"] = aggregate_top_artists(records, artist_predictions)
+        if centroid_dists is not None and count > 0:
+            atlas["style_summary"] = {
+                "median_centroid_distance": round(float(np.median(centroid_dists)), 5),
+                "p90_centroid_distance": round(float(np.percentile(centroid_dists, 90)), 5),
+                "max_centroid_distance": round(float(centroid_dists.max()), 5),
+            }
+        else:
+            atlas["style_summary"] = None
+    return atlas
 
 
 # ---- 嵌入 ----
@@ -981,10 +1354,56 @@ def _embed_missing(
     device: str,
     profile: Any,
     reporter: Reporter,
-) -> tuple[dict[str, np.ndarray], set[str]]:
+    lens: str = "content",
+    repr_id: str | None = None,
+) -> tuple[dict[str, np.ndarray], set[str], dict[str, list[dict[str, Any]]]]:
+    models = _dedup_models()
+    vectors: dict[str, np.ndarray] = {}
+    artist_predictions: dict[str, list[dict[str, Any]]] = {}
+    failed: set[str] = set()
+    total = len(records)
+
+    if lens == "style":
+        from dedup_resources import apply_thread_environment
+
+        if hasattr(profile, "torch_threads"):
+            apply_thread_environment(profile)
+        try:
+            extractor = models.KaloscopeStyleExtractor(
+                model_dir,
+                device=device,
+                batch_size=profile.deep_batch_size,
+                decode_workers=profile.model_decode_workers,
+                intra_op_threads=getattr(profile, "torch_threads", None),
+            )
+        except Exception as error:
+            raise WorkerError("model_unavailable", f"Kaloscope 风格模型不可用: {error}") from error
+        try:
+            if extractor.cache_key != repr_id:
+                raise WorkerError("model_unavailable", "画风模型已变更，请重新运行")
+            for start in range(0, total, EMBED_CHUNK):
+                chunk = records[start:start + EMBED_CHUNK]
+                infos = [{"path": record["path"], "file_hash": record["sha256"]} for record in chunk]
+                try:
+                    encoded, preds = extractor.encode_with_predictions(infos)
+                    for record, vector in zip(chunk, encoded):
+                        vectors[record["sha256"]] = vector
+                    artist_predictions.update(preds)
+                except Exception:
+                    for record, info in zip(chunk, infos):
+                        try:
+                            single_vec, single_preds = extractor.encode_with_predictions([info])
+                            vectors[record["sha256"]] = single_vec[0]
+                            artist_predictions.update(single_preds)
+                        except Exception:
+                            failed.add(record["asset_id"])
+                reporter.progress("embed", min(total, start + len(chunk)), total)
+        finally:
+            extractor.close()
+        return vectors, failed, artist_predictions
+
     from dedup_resources import configure_process_resources
 
-    models = _dedup_models()
     configure_process_resources(profile)
     try:
         extractor = models.DeepEmbeddingExtractor(
@@ -997,9 +1416,6 @@ def _embed_missing(
         )
     except Exception as error:
         raise WorkerError("model_unavailable", f"DINOv2 模型不可用: {error}") from error
-    vectors: dict[str, np.ndarray] = {}
-    failed: set[str] = set()
-    total = len(records)
     try:
         for start in range(0, total, EMBED_CHUNK):
             chunk = records[start:start + EMBED_CHUNK]
@@ -1018,7 +1434,7 @@ def _embed_missing(
             reporter.progress("embed", min(total, start + len(chunk)), total)
     finally:
         extractor.close()
-    return vectors, failed
+    return vectors, failed, artist_predictions
 
 
 def run_job(
@@ -1039,18 +1455,36 @@ def run_job(
         profile = build_resource_profile(device)
     items = job["items"]
     options = job["options"]
+    lens = options.get("lens", "content")
+    cache_key = models.DINO_CACHE_KEY
+    if lens == "style":
+        try:
+            cache_key = models.kaloscope_cache_key(Path(model_dir))
+        except (OSError, RuntimeError) as error:
+            raise WorkerError("model_unavailable", f"Kaloscope 风格模型不可用: {error}") from error
+        expected = options.get("repr_id")
+        pinned = models.KALOSCOPE_ONNX_SHA256
+        fallback = expected == models.kaloscope_repr_id(pinned) and cache_key == models.kaloscope_repr_id(pinned, fallback=True)
+        if expected and expected != cache_key and not fallback:
+            raise WorkerError("model_unavailable", "画风模型已变更，请重新运行")
+        options["repr_id"] = cache_key
     output = prepare_output_dir(job["output_dir"])
     reporter.emit({"type": "start", "items": len(items)})
 
     root = models.model_root(model_dir)
     cache = models.EmbeddingCache(root / "embeddings.sqlite3")
+    artist_predictions: dict[str, list[dict[str, Any]]] = {}
     try:
         known: dict[str, np.ndarray] = {}
         for item in items:
             if item["sha256"] and item["sha256"] not in known:
-                vector = cache.get(models.DINO_CACHE_KEY, item["sha256"])
+                vector = cache.get(cache_key, item["sha256"])
                 if vector is not None:
                     known[item["sha256"]] = vector
+                    if lens == "style":
+                        meta = cache.get_meta(cache_key, item["sha256"])
+                        if isinstance(meta, dict) and isinstance(meta.get("top_artists"), list):
+                            artist_predictions[item["sha256"]] = meta["top_artists"]
 
         stage_started = time.perf_counter()
         writer = SpriteWriter(output / "sprites", options["sprite_format"]) if options["sprites"] else None
@@ -1071,6 +1505,9 @@ def run_job(
                     "path": item["path"],
                     "sha256": outcome["sha256"],
                     "sprite": sprite,
+                    "published_ts": item.get("published_ts"),
+                    "published_confidence": item.get("published_confidence"),
+                    "site": item.get("site"),
                 })
             reporter.progress("read", done, len(items))
         if writer is not None:
@@ -1079,9 +1516,13 @@ def run_job(
 
         for record in records:
             if record["sha256"] not in known:
-                vector = cache.get(models.DINO_CACHE_KEY, record["sha256"])
+                vector = cache.get(cache_key, record["sha256"])
                 if vector is not None:
                     known[record["sha256"]] = vector
+                    if lens == "style":
+                        meta = cache.get_meta(cache_key, record["sha256"])
+                        if isinstance(meta, dict) and isinstance(meta.get("top_artists"), list):
+                            artist_predictions[record["sha256"]] = meta["top_artists"]
     finally:
         cache.close()
 
@@ -1089,10 +1530,17 @@ def run_job(
     missing = [record for record in records if record["sha256"] not in known]
     unique_missing = list({record["sha256"]: record for record in missing}.values())
     if unique_missing:
-        computed, failed = _embed_missing(
-            unique_missing, model_dir=root, device=device, profile=profile, reporter=reporter,
+        computed, failed, new_predictions = _embed_missing(
+            unique_missing,
+            model_dir=root,
+            device=device,
+            profile=profile,
+            reporter=reporter,
+            lens=lens,
+            repr_id=options.get("repr_id"),
         )
         known.update(computed)
+        artist_predictions.update(new_predictions)
         failed_hashes = {record["sha256"] for record in unique_missing if record["asset_id"] in failed}
         kept = []
         for record in records:
@@ -1122,14 +1570,21 @@ def run_job(
     skipped.sort(key=lambda entry: order[entry["asset_id"]])
     timings["total"] = time.perf_counter() - started
     atlas = build_atlas(
-        records, result, job=job, skipped=skipped,
-        sprites=writer.describe() if writer is not None else None, timings=timings,
+        records,
+        result,
+        job=job,
+        skipped=skipped,
+        sprites=writer.describe() if writer is not None else None,
+        timings=timings,
+        artist_predictions=artist_predictions if lens == "style" else None,
     )
     target = output / "atlas.json"
     payload = json.dumps(atlas, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     _atomic_write(target, lambda handle: handle.write(payload))
     reporter.emit({
         "type": "done",
+        "lens": lens,
+        "repr_id": options.get("repr_id"),
         "output": str(target),
         "items": atlas["counts"]["items"],
         "skipped": atlas["counts"]["skipped"],

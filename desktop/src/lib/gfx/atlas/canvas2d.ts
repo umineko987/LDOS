@@ -16,6 +16,7 @@ export function createCanvas2DAtlas(context: CanvasRenderingContext2D, canvas: H
   let width = 1;
   let height = 1;
   let groupsFor: AtlasModel | null = null;
+  let groupsColorsFor: Uint16Array | null = null;
   let groupsPalette = 0;
   let groups: number[][] = [];
   let paletteFor: readonly Rgb[] | null = null;
@@ -25,9 +26,11 @@ export function createCanvas2DAtlas(context: CanvasRenderingContext2D, canvas: H
 
   function drawPoints(scene: AtlasScene) {
     const { model, flags, camera, palette, colors } = scene;
-    if (groupsFor !== model || groupsPalette !== palette.length) {
-      groups = colorGroups(model, palette.length);
+    const activeColors = scene.colorIndices ?? model.clusters;
+    if (groupsFor !== model || groupsColorsFor !== activeColors || groupsPalette !== palette.length) {
+      groups = colorGroups(model, palette.length, activeColors);
       groupsFor = model;
+      groupsColorsFor = activeColors;
       groupsPalette = palette.length;
     }
     if (paletteFor !== palette) {

@@ -783,3 +783,37 @@ func TestAtomicChunkRollback(t *testing.T) {
 func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
 }
+
+func TestJ07SourcePartiallyCancelledStatus(t *testing.T) {
+	s, db, _ := fixture(t)
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "out-j07")
+	if err := os.MkdirAll(out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO crawl_batches(id,status,output_dir,concurrency,max_tasks,created_at,updated_at) VALUES('b-j07','cancelled',?,1,100,1,1)`, out); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO crawl_addresses(id,batch_id,source_order,address_order,site,url,status,proxy_mode,max_attempts,created_at,updated_at) VALUES('a1','b-j07',1,1,'danbooru','https://danbooru.donmai.us/posts/1','succeeded','direct',1,1,1),('a2','b-j07',1,2,'danbooru','https://danbooru.donmai.us/posts/2','cancelled','direct',1,1,1)`); e != nil {
+			return e
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := s.Get(ctx, "b-j07")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := batch["sources"].([]map[string]any)
+	if len(sources) != 1 || sources[0]["status"] != "partially_cancelled" {
+		t.Fatalf("expected source status partially_cancelled, got %+v", sources)
+	}
+	desk := Desktop(batch)
+	deskSources := desk["sources"].([]map[string]any)
+	if len(deskSources) != 1 || deskSources[0]["status"] != "partially_cancelled" {
+		t.Fatalf("expected desktop source status partially_cancelled, got %+v", deskSources)
+	}
+}

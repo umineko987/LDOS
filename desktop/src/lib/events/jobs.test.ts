@@ -92,6 +92,10 @@ describe("jobLink", () => {
     expect(jobLink(job({ kind: "atlas.run", ref: { dataset_id: "d1" } }))).toBe("/datasets/d1/atlas");
     expect(jobLink(job({ kind: "dataset.export", ref: { dataset_id: "d1" } }))).toBe("/datasets/d1/export");
     expect(jobLink(job({ kind: "dataset.hashing", ref: { dataset_id: "d1" } }))).toBe("/datasets/d1/collect");
+    expect(jobLink(job({ kind: "subscription.check", ref: { dataset_id: "d 1" } }))).toBe(
+      "/datasets/d%201/collect/subscriptions",
+    );
+    expect(jobLink(job({ kind: "subscription.check" }))).toBeNull();
     expect(jobLink(job({ kind: "gallery.export" }))).toBeNull();
     expect(jobLink(job({ kind: "atlas.run" }))).toBeNull();
   });

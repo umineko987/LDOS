@@ -7,11 +7,33 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"ldos/backend/internal/store"
 )
 
+// Read the worker's optional auxiliary labels. Reject the entire field on
+// malformed input, including duplicate labels that would repeat UI keys.
+func classifications(metadata Row) ([]string, bool) {
+	raw, present := metadata["classifications"]
+	if !present {
+		return nil, true
+	}
+	values, ok := raw.([]any)
+	if !ok || len(values) > 2 {
+		return nil, false
+	}
+	labels := make([]string, 0, len(values))
+	for _, value := range values {
+		label, ok := value.(string)
+		if !ok || (label != "rough" && label != "monochrome") || slices.Contains(labels, label) {
+			return nil, false
+		}
+		labels = append(labels, label)
+	}
+	return labels, true
+}
 func validateManifest(input WorkerInput, m Manifest) error {
 	if m.SchemaVersion < 1 || m.SchemaVersion > 3 {
 		return fmt.Errorf("去重审核清单版本无效")
@@ -70,9 +92,12 @@ func validateManifest(input WorkerInput, m Manifest) error {
 				return e
 			}
 		}
-		classification := text(im.Metadata["classification"])
-		if classification != "" {
-			if options == nil || (classification != "rough" && classification != "monochrome") || classification == "rough" && !options.FilterSketch || classification == "monochrome" && !options.FilterMonochrome {
+		labels, valid := classifications(im.Metadata)
+		if !valid {
+			return fmt.Errorf("清单包含无效的辅助分类")
+		}
+		for _, label := range labels {
+			if options == nil || label == "rough" && !options.FilterSketch || label == "monochrome" && !options.FilterMonochrome {
 				return fmt.Errorf("清单包含无效或未启用的辅助分类")
 			}
 		}
@@ -163,8 +188,10 @@ func validateManifest(input WorkerInput, m Manifest) error {
 	return nil
 }
 
-func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, logPath string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, logPath string) (string, int, error) {
+	var state string
+	var imageCount int
+	err := s.write(ctx, func(tx *sql.Tx) error {
 		if e := ensureModern(ctx, tx, i); e != nil {
 			return e
 		}
@@ -184,7 +211,8 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 		if _, e = tx.ExecContext(ctx, "DELETE FROM "+g+" WHERE "+c+"=?", i.id); e != nil {
 			return e
 		}
-		imageCount, duplicateCount, unreadableCount, autoRejected, maxOrdinal := 0, 0, 0, 0, 0
+		duplicateCount, unreadableCount, autoRejected, maxOrdinal := 0, 0, 0, 0
+		imageCount = 0
 		writeGroup := func(id, kind string, ordinal int, levels []any, reason string, items []ManifestImage, decided bool, extra Row) error {
 			if levels == nil {
 				levels = []any{}
@@ -255,7 +283,7 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 				return e
 			}
 		}
-		state := "ready"
+		state = "ready"
 		var ready any = now()
 		rejectedCount := 0
 		if autoRejected > 0 {
@@ -269,4 +297,8 @@ func (s *Service) replaceManifest(ctx context.Context, i identity, m Manifest, l
 		_, e = tx.ExecContext(ctx, "UPDATE "+r+" SET status=?,total_image_count=?,total_group_count=?,duplicate_group_count=?,unreadable_image_count=?,automatic_group_count=?,automatic_rejected_image_count=?,kept_image_count=0,rejected_image_count=?,failed_image_count=0,error='',analysis_log_path=?,ready_at=?,updated_at=? WHERE "+c+"=?", state, imageCount, len(m.Groups), duplicateCount, unreadableCount, len(m.AutoGroups), autoRejected, rejectedCount, logPath, ready, now(), i.id)
 		return e
 	})
+	if err != nil {
+		return "", 0, err
+	}
+	return state, imageCount, nil
 }

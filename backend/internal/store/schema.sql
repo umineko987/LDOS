@@ -171,8 +171,11 @@ CREATE TABLE IF NOT EXISTS gallery_assets (
  format TEXT NOT NULL DEFAULT '', width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
  read_state TEXT NOT NULL DEFAULT 'pending', error_code TEXT NOT NULL DEFAULT '', txt_relative_path TEXT NOT NULL DEFAULT '',
  txt_size_bytes INTEGER NOT NULL DEFAULT 0, txt_modified_ns INTEGER NOT NULL DEFAULT 0, txt_sha256 TEXT NOT NULL DEFAULT '',
- txt_version INTEGER NOT NULL DEFAULT 1, txt_state TEXT NOT NULL DEFAULT 'missing', dedup_visibility TEXT NOT NULL DEFAULT 'candidate',
- lifecycle_state TEXT NOT NULL DEFAULT 'active', created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(source_id, relative_path)
+ txt_version INTEGER NOT NULL DEFAULT 1, txt_state TEXT NOT NULL DEFAULT 'missing',
+ dedup_visibility TEXT NOT NULL DEFAULT 'candidate',
+ lifecycle_state TEXT NOT NULL DEFAULT 'active', created_at REAL NOT NULL, updated_at REAL NOT NULL,
+ prose_relative_path TEXT NOT NULL DEFAULT '', prose_size_bytes INTEGER NOT NULL DEFAULT 0, prose_modified_ns INTEGER NOT NULL DEFAULT 0,
+ prose_sha256 TEXT NOT NULL DEFAULT '', prose_version INTEGER NOT NULL DEFAULT 1, prose_state TEXT NOT NULL DEFAULT 'missing', UNIQUE(source_id, relative_path)
 );
 CREATE INDEX IF NOT EXISTS idx_gallery_assets_directory ON gallery_assets(directory_id, sort_key, name);
 CREATE INDEX IF NOT EXISTS idx_gallery_assets_lifecycle ON gallery_assets(source_id, lifecycle_state, dedup_visibility);
@@ -201,7 +204,9 @@ CREATE TABLE IF NOT EXISTS gallery_file_operation_items (
  source_id TEXT NOT NULL, item_type TEXT NOT NULL DEFAULT 'asset', directory_id TEXT NOT NULL DEFAULT '', asset_id TEXT NOT NULL,
  origin_relative_path TEXT NOT NULL, target_relative_path TEXT NOT NULL DEFAULT '', has_txt INTEGER NOT NULL DEFAULT 0,
  expected_asset_version INTEGER NOT NULL DEFAULT 1, expected_txt_version INTEGER NOT NULL DEFAULT 1,
- status TEXT NOT NULL DEFAULT 'planned', error_code TEXT NOT NULL DEFAULT '', PRIMARY KEY(operation_id, ordinal)
+ status TEXT NOT NULL DEFAULT 'planned', error_code TEXT NOT NULL DEFAULT '',
+ review_snapshot_json TEXT NOT NULL DEFAULT '{}',
+ has_prose INTEGER NOT NULL DEFAULT 0, expected_prose_version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(operation_id, ordinal)
 );
 CREATE INDEX IF NOT EXISTS idx_gallery_file_operation_items_asset ON gallery_file_operation_items(asset_id, status);
 CREATE TABLE IF NOT EXISTS dataset_export_jobs (
@@ -236,7 +241,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS gallery_search_index USING fts5(asset_id UNIN
 
 CREATE TABLE IF NOT EXISTS datasets (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, trigger_word TEXT NOT NULL DEFAULT '', config_json TEXT NOT NULL DEFAULT '{}',
- cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+ cover_asset_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, lifecycle_state TEXT NOT NULL DEFAULT 'active',
+ caption_revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_datasets_updated ON datasets(updated_at);
 CREATE TABLE IF NOT EXISTS dataset_roots (
@@ -245,6 +251,41 @@ CREATE TABLE IF NOT EXISTS dataset_roots (
  relative_path TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL, created_at REAL NOT NULL, UNIQUE(dataset_id, source_id, relative_path)
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_roots_source ON dataset_roots(source_id, dataset_id);
+CREATE TABLE IF NOT EXISTS dataset_pinned_assets (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ asset_id TEXT NOT NULL, source_id TEXT NOT NULL REFERENCES gallery_sources(id) ON DELETE CASCADE,
+ last_known_path TEXT NOT NULL DEFAULT '', last_known_name TEXT NOT NULL DEFAULT '',
+ origin TEXT NOT NULL DEFAULT 'library', created_at REAL NOT NULL, UNIQUE(dataset_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_pinned_assets_asset ON dataset_pinned_assets(asset_id);
+CREATE INDEX IF NOT EXISTS idx_dataset_pinned_assets_dataset ON dataset_pinned_assets(dataset_id, created_at);
+CREATE TABLE IF NOT EXISTS trash_batches (
+ operation_id TEXT NOT NULL REFERENCES gallery_file_operations(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL, source_name_snapshot TEXT NOT NULL DEFAULT '', root_path_snapshot TEXT NOT NULL DEFAULT '',
+ reason TEXT NOT NULL DEFAULT 'manual', status TEXT NOT NULL DEFAULT 'active',
+ item_count INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, settled_at REAL,
+ PRIMARY KEY(operation_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trash_batches_source_status ON trash_batches(source_id, status);
+CREATE TABLE IF NOT EXISTS dataset_stage_state (
+ dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, stage TEXT NOT NULL,
+ active_run_id TEXT NOT NULL DEFAULT '', latest_run_id TEXT NOT NULL DEFAULT '',
+ updated_at REAL NOT NULL, PRIMARY KEY(dataset_id, stage)
+);
+CREATE TABLE IF NOT EXISTS dataset_run_findings (
+ run_id TEXT NOT NULL REFERENCES dataset_stage_runs(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
+ finding_kind TEXT NOT NULL, group_id TEXT NOT NULL DEFAULT '', recommended INTEGER NOT NULL DEFAULT 1,
+ detail_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(run_id, asset_id, finding_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_run_findings_run ON dataset_run_findings(run_id, finding_kind);
+CREATE TABLE IF NOT EXISTS dataset_captions (
+ dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
+ track TEXT NOT NULL DEFAULT 'tags' CHECK(track IN ('tags','prose')),
+ caption_text TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1,
+ last_tagger_contrib_json TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL,
+ PRIMARY KEY(dataset_id, asset_id, track)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_captions_asset ON dataset_captions(asset_id);
 CREATE TABLE IF NOT EXISTS dataset_crawls (
  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, batch_id TEXT NOT NULL REFERENCES crawl_batches(id) ON DELETE CASCADE,
  state TEXT NOT NULL DEFAULT 'pending', root_id TEXT, error_code TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,
@@ -282,3 +323,74 @@ CREATE TABLE IF NOT EXISTS danbooru_collect_requests (
  request_key TEXT NOT NULL, tokens_json TEXT NOT NULL, plan_json TEXT NOT NULL,
  result_json TEXT NOT NULL DEFAULT '', PRIMARY KEY(dataset_id, request_key)
 );
+
+-- Indexed multi-site provenance projections from native .json sidecars (v22).
+-- Observed source facts only; strictly separate from editable .txt / dataset_captions.
+CREATE TABLE IF NOT EXISTS gallery_asset_provenance (
+ asset_id TEXT PRIMARY KEY REFERENCES gallery_assets(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL REFERENCES gallery_sources(id) ON DELETE CASCADE,
+ site TEXT NOT NULL DEFAULT '', work_id TEXT NOT NULL DEFAULT '', page INTEGER NOT NULL DEFAULT 0,
+ source_url TEXT NOT NULL DEFAULT '', upstream_source_url TEXT NOT NULL DEFAULT '',
+ author TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', quality TEXT NOT NULL DEFAULT '',
+ rating TEXT NOT NULL DEFAULT '', score INTEGER,
+ published_raw TEXT NOT NULL DEFAULT '', published_at INTEGER,
+ published_source TEXT NOT NULL DEFAULT '', published_confidence TEXT NOT NULL DEFAULT '',
+ artists_json TEXT NOT NULL DEFAULT '[]', characters_json TEXT NOT NULL DEFAULT '[]',
+ copyrights_json TEXT NOT NULL DEFAULT '[]', tags_json TEXT NOT NULL DEFAULT '[]',
+ meta_tags_json TEXT NOT NULL DEFAULT '[]',
+ sidecar_version TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_source_site ON gallery_asset_provenance(source_id, site);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_published_at ON gallery_asset_provenance(published_at);
+CREATE INDEX IF NOT EXISTS idx_gallery_asset_provenance_author ON gallery_asset_provenance(author);
+
+-- Dataset subscription sources, discovered update inbox items, and check runs (v23, check revisions and collectible pages in v24).
+CREATE TABLE IF NOT EXISTS dataset_subscription_startup (
+ dataset_id TEXT PRIMARY KEY REFERENCES datasets(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS dataset_subscriptions (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ canonical_key TEXT NOT NULL, site TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
+ badge TEXT NOT NULL DEFAULT '', source_spec_json TEXT NOT NULL, entity_tag TEXT NOT NULL DEFAULT '',
+ enabled INTEGER NOT NULL DEFAULT 1, baseline_state TEXT NOT NULL DEFAULT 'uninitialized',
+ watermark_id TEXT NOT NULL DEFAULT '', collection_updated_at TEXT NOT NULL DEFAULT '',
+ head_anchors_json TEXT NOT NULL DEFAULT '[]', member_ids_json TEXT NOT NULL DEFAULT '[]',
+ last_check_status TEXT NOT NULL DEFAULT 'never', last_checked_at REAL, last_success_at REAL,
+ last_error_code TEXT NOT NULL DEFAULT '', last_error_message TEXT NOT NULL DEFAULT '',
+ resume_cursor_json TEXT NOT NULL DEFAULT '', check_limit INTEGER NOT NULL DEFAULT 200,
+ check_revision INTEGER NOT NULL DEFAULT 0,
+ created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(dataset_id, canonical_key)
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_subscriptions_dataset ON dataset_subscriptions(dataset_id, created_at);
+
+CREATE TABLE IF NOT EXISTS dataset_subscription_items (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ subscription_id TEXT NOT NULL REFERENCES dataset_subscriptions(id) ON DELETE CASCADE,
+ site TEXT NOT NULL, work_id TEXT NOT NULL, canonical_url TEXT NOT NULL,
+ title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+ preview_url TEXT NOT NULL DEFAULT '', preview_crop_json TEXT NOT NULL DEFAULT '',
+ width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+ file_ext TEXT NOT NULL DEFAULT '', file_size INTEGER NOT NULL DEFAULT 0,
+ rating TEXT NOT NULL DEFAULT '', score INTEGER NOT NULL DEFAULT 0,
+ media_count INTEGER NOT NULL DEFAULT 1, downloadable INTEGER NOT NULL DEFAULT 1,
+ image_pages_json TEXT,
+ unavailable_reason TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
+ tags_json TEXT NOT NULL DEFAULT '{}', published_at INTEGER,
+ status TEXT NOT NULL DEFAULT 'pending', crawl_batch_id TEXT, reused_asset_id TEXT,
+ first_seen_run_id TEXT NOT NULL DEFAULT '', discovered_at REAL NOT NULL,
+ decided_at REAL, updated_at REAL NOT NULL, UNIQUE(subscription_id, site, work_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sub_items_dataset_status ON dataset_subscription_items(dataset_id, status, discovered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sub_items_sub_status ON dataset_subscription_items(subscription_id, status, discovered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sub_items_work ON dataset_subscription_items(dataset_id, site, work_id);
+
+CREATE TABLE IF NOT EXISTS dataset_subscription_runs (
+ id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ subscription_id TEXT REFERENCES dataset_subscriptions(id) ON DELETE CASCADE,
+ trigger TEXT NOT NULL DEFAULT 'manual', status TEXT NOT NULL,
+ scanned_count INTEGER NOT NULL DEFAULT 0, new_pending_count INTEGER NOT NULL DEFAULT 0,
+ already_in_dataset INTEGER NOT NULL DEFAULT 0, already_known_count INTEGER NOT NULL DEFAULT 0,
+ error_code TEXT NOT NULL DEFAULT '', error_message TEXT NOT NULL DEFAULT '',
+ started_at REAL NOT NULL, finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_runs_sub ON dataset_subscription_runs(subscription_id, started_at DESC);

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ldos/backend/internal/config"
+	"ldos/backend/internal/downloads"
 )
 
 func TestConfigurationRequired(t *testing.T) {
@@ -223,5 +227,64 @@ func TestNativeServerWithoutPythonAndParentShutdown(t *testing.T) {
 	_, err = io.ReadAll(reader)
 	if err != nil {
 		t.Fatal("SSE did not close cleanly:", err)
+	}
+}
+
+func TestSettingsDirSurvivesRuntimeReset(t *testing.T) {
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"runtime_dir":"runtime","settings_dir":"settings","proxy":{"enabled":true,"auto_start":false,"transport_core_enabled":false},"dedup":{"enabled":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := config.Load(cfgPath, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := newProxyRuntime(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.stop()
+	downloadStore := downloads.NewWithPool(settings.EffectiveSettingsDir(), downloadPool{pool: proxy.pool})
+	if _, err := downloadStore.Update(downloads.Update{HFMirror: downloads.String("https://mirror.example"), HFToken: downloads.String("hf_test_secret")}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/proxy/sources/subscriptions?view=desktop", strings.NewReader(`{"url":"https://sub.example.test/nodes"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	proxy.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add subscription failed: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, filename := range []string{"download-settings.json", "hf-token", filepath.Join("proxy", "managed-sources.json")} {
+		if _, err := os.Stat(filepath.Join(settings.SettingsDir, filename)); err != nil {
+			t.Fatalf("expected %s in settings_dir: %v", filename, err)
+		}
+		if _, err := os.Stat(filepath.Join(settings.RuntimeDir, filename)); !os.IsNotExist(err) {
+			t.Fatalf("did not expect %s in runtime_dir: %v", filename, err)
+		}
+	}
+	// Reset runtime_dir completely and verify persistent settings survive intact.
+	if err := os.RemoveAll(settings.RuntimeDir); err != nil {
+		t.Fatal(err)
+	}
+	reloadedProxy, err := newProxyRuntime(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloadedProxy.stop()
+	reloadedDownloads := downloads.NewWithPool(settings.EffectiveSettingsDir(), downloadPool{pool: reloadedProxy.pool})
+	view, err := reloadedDownloads.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.HFMirror == nil || *view.HFMirror != "https://mirror.example" || !view.TokenSet {
+		t.Fatalf("download settings lost after runtime reset: %+v", view)
+	}
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/v1/proxy/sources?view=desktop", nil)
+	statusRec := httptest.NewRecorder()
+	reloadedProxy.handler.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK || !strings.Contains(statusRec.Body.String(), "sub.example.test") {
+		t.Fatalf("managed proxy sources lost after runtime reset: %d %s", statusRec.Code, statusRec.Body.String())
 	}
 }

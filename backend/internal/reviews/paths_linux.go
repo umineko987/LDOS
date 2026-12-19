@@ -243,6 +243,53 @@ func privateFile(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+func supportedReviewImage(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	if len(name) <= len(ext) {
+		return false
+	}
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".heif":
+		return true
+	}
+	return false
+}
+
+// hasCaptionPeer checks the live directory via the parent descriptor for any other regular
+// supported image sharing the same stem (.txt sidecar). Never follow symlinks.
+func (r *safeRoot) hasCaptionPeer(imageRel string) (bool, error) {
+	parent, name, e := r.parent(imageRel, false)
+	if errors.Is(e, unix.ENOENT) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	defer parent.Close()
+	entries, e := parent.ReadDir(-1)
+	if e != nil {
+		return false, e
+	}
+	wantCaption := captionPath(name)
+	for _, entry := range entries {
+		other := entry.Name()
+		if other == name || !supportedReviewImage(other) || captionPath(other) != wantCaption {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(int(parent.Fd()), other, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				continue
+			}
+			return false, err
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFREG {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *safeRoot) move(source, target string) error {
 	from, name, e := r.parent(source, false)
 	if e != nil {

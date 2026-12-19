@@ -92,8 +92,44 @@ func readRecord(path string) (Record, error) {
 	}
 	return v, nil
 }
+func currentPointerName(lens string) string {
+	if lens == LensStyle {
+		return "current-style.json"
+	}
+	return "current.json"
+}
+func latestPointerName(lens string) string {
+	if lens == LensStyle {
+		return "latest-style.json"
+	}
+	return "latest.json"
+}
 func (s *Service) current(id string) string {
-	v, e := readRecord(filepath.Join(s.root, id, "current.json"))
+	return s.currentForLens(id, LensContent)
+}
+func (s *Service) latest(id string) string {
+	return s.latestForLens(id, LensContent)
+}
+func (s *Service) currentForLens(id, lens string) string {
+	return s.pointer(id, currentPointerName(lens))
+}
+func (s *Service) latestForLens(id, lens string) string {
+	return s.pointer(id, latestPointerName(lens))
+}
+func (s *Service) allReferencedRuns(id string) map[string]bool {
+	keep := map[string]bool{}
+	for _, lens := range []string{LensContent, LensStyle} {
+		if r := s.currentForLens(id, lens); r != "" {
+			keep[r] = true
+		}
+		if r := s.latestForLens(id, lens); r != "" {
+			keep[r] = true
+		}
+	}
+	return keep
+}
+func (s *Service) pointer(id, name string) string {
+	v, e := readRecord(filepath.Join(s.root, id, name))
 	if e != nil {
 		return ""
 	}
@@ -136,7 +172,7 @@ func (s *Service) loadRun(id, run string) (loadedRun, bool) {
 	return loaded, true
 }
 func (s *Service) discard(id, run string) {
-	if !runID.MatchString(run) || run == s.current(id) {
+	if !runID.MatchString(run) || s.allReferencedRuns(id)[run] {
 		return
 	}
 	path := s.runDir(id, run)
@@ -202,14 +238,14 @@ func (s *Service) cleanupOrphans(ctx context.Context) error {
 			_ = os.RemoveAll(path)
 			continue
 		}
-		current := s.current(id)
+		keep := s.allReferencedRuns(id)
 		runs, e := os.ReadDir(filepath.Join(path, "runs"))
 		if e != nil {
 			continue
 		}
 		completed := []string{}
 		for _, r := range runs {
-			if r.Name() != current && runID.MatchString(r.Name()) {
+			if !keep[r.Name()] && runID.MatchString(r.Name()) {
 				dir := s.runDir(id, r.Name())
 				if safePath(dir) == nil && regularFile(filepath.Join(dir, "atlas.json")) && regularFile(filepath.Join(dir, "run.json")) {
 					completed = append(completed, r.Name())
@@ -217,7 +253,6 @@ func (s *Service) cleanupOrphans(ctx context.Context) error {
 			}
 		}
 		sort.Strings(completed)
-		keep := map[string]bool{current: true}
 		if len(completed) > 0 {
 			keep[completed[len(completed)-1]] = true
 		}
@@ -279,12 +314,20 @@ type Sprite struct {
 }
 
 func (s *Service) Sprite(ctx context.Context, id string, index int, run string) (Sprite, error) {
+	return s.SpriteForLens(ctx, id, index, run, LensContent)
+}
+
+func (s *Service) SpriteForLens(ctx context.Context, id string, index int, run, lens string) (Sprite, error) {
 	if _, e := s.require(ctx, id); e != nil {
+		return Sprite{}, e
+	}
+	lens, e := normalizeLens(lens)
+	if e != nil {
 		return Sprite{}, e
 	}
 	pinned := run != ""
 	if run == "" {
-		run = s.current(id)
+		run = s.currentForLens(id, lens)
 	}
 	missing := failure(404, "atlas_sprite_not_found", "雪碧图不存在")
 	if run == "" {

@@ -17,7 +17,7 @@ import (
 type Row = map[string]any
 
 // Settings is local until config.Dedup is supplied by the composition root.
-// Paths must name independent executors, never gdl_backend business modules.
+// Paths must point to the standalone model workers.
 type Settings struct {
 	Enabled                                                                      bool
 	PythonExecutable, WorkerScript, CoreScript, ModelDir, FilterModelsScript     string
@@ -67,11 +67,26 @@ type Capability struct {
 }
 type FilterOptions struct {
 	BasicDedup        bool     `json:"basic_dedup"`
+	ExactDedup        *bool    `json:"exact_dedup,omitempty"`
+	CompressionDedup  *bool    `json:"compression_dedup,omitempty"`
 	FilterMonochrome  bool     `json:"filter_monochrome"`
 	FilterSketch      bool     `json:"filter_sketch"`
 	FilterCharacter   bool     `json:"filter_character"`
 	SimilarityGroups  bool     `json:"similarity_groups"`
 	ReferenceAssetIDs []string `json:"reference_asset_ids"`
+}
+
+func (o FilterOptions) EffectiveExactDedup() bool {
+	if o.ExactDedup != nil {
+		return *o.ExactDedup
+	}
+	return o.BasicDedup
+}
+func (o FilterOptions) EffectiveCompressionDedup() bool {
+	if o.CompressionDedup != nil {
+		return *o.CompressionDedup
+	}
+	return o.BasicDedup
 }
 type FilterConfig struct {
 	PresetName string        `json:"preset_name"`

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BookOpenIcon from "@lucide/svelte/icons/book-open";
   import DownloadIcon from "@lucide/svelte/icons/download";
   import EllipsisIcon from "@lucide/svelte/icons/ellipsis";
   import PencilIcon from "@lucide/svelte/icons/pencil";
@@ -15,13 +16,24 @@
   import { Button } from "#lib/components/ui/button/index.ts";
   import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.ts";
+  import type { BasePriorTier } from "#lib/domain/knowledge-types.ts";
+  import {
+    bindEntityToTrainingBrief,
+    effectivePriorTier,
+    primaryTargetEntity,
+    storedTrainingBrief,
+    withTrainingBrief,
+    type AnnotationTarget,
+    type BindableEntityInput,
+  } from "#lib/domain/training-brief.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import type { DatasetContext, DatasetFormValues } from "./context.ts";
   import DatasetDialog from "./dataset-dialog.svelte";
+  import TrainingBriefDialog from "./training-brief-dialog.svelte";
 
-  // 数据集标题栏：名称 · 类型 · 触发词（点击编辑），右侧菜单里是编辑和删除。阶段轨道放在 children。
+  // 数据集标题栏：名称 · 类型 · 触发词 · 训练简报胶囊（点击编辑），右侧菜单里是编辑和删除。阶段轨道放在 children。
   let { dataset, showExport, children }: { dataset: DatasetContext; showExport: boolean; children?: Snippet } = $props();
 
   const api = useApi();
@@ -30,8 +42,52 @@
   let menuOpen = $state(false);
   let editOpen = $state(false);
   let editFocus = $state<"name" | "trigger">("name");
+  let briefOpen = $state(false);
   let deleteOpen = $state(false);
   let deleting = $state(false);
+
+  const storedBrief = $derived(storedTrainingBrief(dataset.detail?.config));
+  const primaryEntity = $derived(
+    storedBrief
+      ? primaryTargetEntity(
+          storedBrief,
+          dataset.kind === "style" ? "artist" : dataset.kind === "concept" ? "concept" : "character",
+        ) ?? primaryTargetEntity(storedBrief)
+      : null,
+  );
+  const priorTier = $derived<BasePriorTier>(storedBrief ? effectivePriorTier(storedBrief) : "unlisted");
+
+  const ANNOTATION_LABEL: Record<AnnotationTarget, () => string> = {
+    tags: m.brief_annotation_tags,
+    prose: m.brief_annotation_prose,
+    both: m.brief_annotation_both,
+  };
+
+  const PRIOR_TIER_SHORT: Record<BasePriorTier, () => string> = {
+    strong: m.knowledge_prior_strong,
+    moderate: m.knowledge_prior_moderate,
+    sparse: m.knowledge_prior_sparse,
+    unlisted: m.knowledge_prior_unlisted,
+  };
+
+  const briefBadge = $derived.by(() => {
+    if (!storedBrief) return null;
+    const targetLabel = ANNOTATION_LABEL[storedBrief.annotationTarget]();
+    if (storedBrief.unlistedOc) return targetLabel;
+    if (storedBrief.targetEntities.length > 0 && priorTier !== "unlisted") {
+      return `${targetLabel} ${PRIOR_TIER_SHORT[priorTier]()}`;
+    }
+    return targetLabel;
+  });
+
+  const briefTone = $derived.by(() => {
+    if (!storedBrief) return "border-line2 bg-bg2 text-fg3";
+    if (storedBrief.unlistedOc) return "border-info/35 bg-info-12 text-info";
+    if (priorTier === "strong") return "border-ok/35 bg-ok-12 text-ok";
+    if (priorTier === "moderate") return "border-info/35 bg-info-12 text-info";
+    if (priorTier === "sparse") return "border-warn/35 bg-warn-12 text-warn";
+    return "border-line2 bg-bg2 text-fg2";
+  });
 
   const KIND_LABELS = {
     character: m.dataset_kind_character,
@@ -44,11 +100,18 @@
     editOpen = true;
   }
 
-  async function save(values: DatasetFormValues) {
+  async function save(values: DatasetFormValues & { readonly boundEntity?: BindableEntityInput | null }) {
+    const nextConfig = values.boundEntity
+      ? withTrainingBrief(
+          dataset.detail?.config,
+          bindEntityToTrainingBrief(storedBrief, values.kind, values.boundEntity),
+        )
+      : undefined;
     const updated = await updateDataset(api, dataset.id, {
       name: values.name,
       kind: values.kind,
       trigger_word: values.triggerWord,
+      ...(nextConfig ? { config: nextConfig } : {}),
     });
     client.setQueryData<DatasetDetail>(datasetKeys.detail(dataset.id), updated);
     void client.invalidateQueries({ queryKey: datasetKeys.list() });
@@ -96,6 +159,36 @@
         >
           {dataset.triggerWord || m.dataset_trigger_empty()}
         </button>
+        <button
+          type="button"
+          class="flex max-w-[300px] items-center gap-1.5 rounded-full border border-line2/80 bg-bg2/70 px-2.5 py-0.5 text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
+          title={m.brief_annotation_edit()}
+          data-testid="dataset-brief"
+          onclick={() => (briefOpen = true)}
+        >
+          <BookOpenIcon class="size-3 shrink-0 text-fg3" aria-hidden="true" />
+          {#if storedBrief}
+            <span class="truncate text-fg">
+              {#if storedBrief.unlistedOc}
+                {m.brief_capsule_oc()}
+              {:else if primaryEntity}
+                {primaryEntity.displayName}
+                {#if storedBrief.targetEntities.length > 1}
+                  <span class="text-fg3"> {m.brief_capsule_more({ count: storedBrief.targetEntities.length - 1 })}</span>
+                {/if}
+              {:else}
+                {m.brief_dialog_title()}
+              {/if}
+            </span>
+            {#if briefBadge}
+              <span class="shrink-0 rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium {briefTone}">
+                {briefBadge}
+              </span>
+            {/if}
+          {:else}
+            <span class="truncate text-fg2">{m.brief_capsule_unset()}</span>
+          {/if}
+        </button>
       </span>
       <div class="ml-auto flex items-center gap-2">
         {#if showExport}
@@ -130,6 +223,8 @@
   initial={{ name: dataset.name, kind: dataset.kind, triggerWord: dataset.triggerWord }}
   onsubmit={save}
 />
+
+<TrainingBriefDialog bind:open={briefOpen} {dataset} />
 
 <Dialog.Root bind:open={deleteOpen}>
   <Dialog.Content data-testid="dataset-delete-dialog">

@@ -37,6 +37,7 @@ interface FakeOperation {
 
 export interface FakeSourceInit {
   readonly name: string;
+  readonly rootPath?: string;
   readonly tree?: Readonly<Record<string, number>>;
   readonly availability?: Source["availability"];
   readonly kind?: Source["kind"];
@@ -124,6 +125,7 @@ export class FakeLibrary {
     this.sources.set(sourceId, {
       source_id: sourceId,
       display_name: init.name,
+      root_path: init.rootPath ?? `/library/${sourceId}`,
       kind: init.kind ?? "imported",
       availability: init.availability ?? "available",
       root_directory_id: ids[""]!,
@@ -229,7 +231,7 @@ export class FakeLibrary {
     await mockApi(page, "post", "/api/v1/gallery/imports", (request) => {
       const body = this.record(request) as Schemas["GalleryImportRequest"];
       const name = body.display_name || body.root_path.split("/").filter(Boolean).at(-1) || body.root_path;
-      const handle = this.addSource({ name, tree: { "": 2 }, lastScannedAt: null });
+      const handle = this.addSource({ name, rootPath: body.root_path, tree: { "": 2 }, lastScannedAt: null });
       return { status: 201, body: this.source(handle.sourceId) };
     });
     await mockApi(page, "post", "/api/v1/gallery/sources/{source_id}/scan", (request) => {
@@ -243,10 +245,10 @@ export class FakeLibrary {
     });
     await mockApi(page, "post", "/api/v1/gallery/sources/{source_id}/relink", (request) => {
       const id = segment(request, 5);
-      this.record(request);
+      const body = this.record(request) as Schemas["GalleryRelinkRequest"];
       const source = this.sources.get(id);
       if (!source) return notFound("source");
-      this.sources.set(id, { ...source, availability: "available" });
+      this.sources.set(id, { ...source, availability: "available", root_path: body.root_path });
       return { body: this.source(id) };
     });
     await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", (request) => {
@@ -266,15 +268,18 @@ export class FakeLibrary {
         .map((directory) => this.directory(directory.directory_id));
       const directories = this.page(children, request, "directory_cursor");
       const assets = this.page(this.active((asset) => scope.has(asset.directory_id ?? "")), request, "asset_cursor");
+      const directory = this.directory(id);
+      const source = this.sources.get(directory.source_id);
       return {
         body: {
-          directory: this.directory(id),
+          directory,
           directories: directories.items,
           assets: assets.items,
           directory_cursor: directories.next,
           asset_cursor: assets.next,
           include_descendants: scope.size > 1,
           limit: assets.limit,
+          source_roots: source?.root_path ? { [directory.source_id]: source.root_path } : {},
         },
       };
     });

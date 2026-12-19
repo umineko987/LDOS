@@ -56,6 +56,10 @@ func (s *Service) ListExports(ctx context.Context, id string, limit int) ([]Reco
 func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 	o := object(r["options_json"])
 	delete(o, "target_identity")
+	delete(o, "entity_tag")
+	proseBytes, metadataBytes := num(o["prose_bytes"]), num(o["metadata_bytes"])
+	delete(o, "prose_bytes")
+	delete(o, "metadata_bytes")
 	id := str(r["id"])
 	progress, e := s.deps.Store.QueryRow(ctx, "SELECT COUNT(*) AS staged,COALESCE(SUM(image_size_bytes+txt_size_bytes),0) AS bytes FROM dataset_export_items WHERE job_id=? AND copy_state='staged'", id)
 	if e != nil {
@@ -84,7 +88,23 @@ func (s *Service) projectExport(ctx context.Context, r Record) (Record, error) {
 	if str(r["error_class"]) != "" {
 		code = r["error_class"]
 	}
-	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": output, "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]), "copied_bytes": progress["bytes"], "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "gallery_location": galleryLocation, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
+	copied := num(progress["bytes"])
+	if staged := num(progress["staged"]); staged == num(r["sample_count"]) {
+		copied += proseBytes
+	} else if staged > 0 && proseBytes > 0 {
+		partial, err := s.deps.Store.QueryRow(ctx, `SELECT SUM(json_extract(c.value,'$.prose_bytes')) AS bytes
+			FROM dataset_export_events e, json_each(e.detail_json,'$.captions') c
+			JOIN dataset_export_items i ON i.job_id=e.job_id AND i.asset_id=c.key
+			WHERE e.job_id=? AND e.event_type='planned' AND i.copy_state='staged'`, id)
+		if err != nil {
+			return nil, err
+		}
+		copied += num(partial["bytes"])
+	}
+	if r["status"] == "succeeded" {
+		copied += metadataBytes
+	}
+	return Record{"export_id": id, "dataset_id": r["dataset_id"], "status": r["status"], "target_path": r["target_path"], "folder_name": folder, "output_path": output, "options": o, "total_items": r["sample_count"], "staged_items": progress["staged"], "image_bytes": r["image_bytes"], "txt_bytes": r["txt_bytes"], "prose_bytes": proseBytes, "metadata_bytes": metadataBytes, "total_bytes": num(r["image_bytes"]) + num(r["txt_bytes"]) + proseBytes + metadataBytes, "copied_bytes": copied, "error_code": code, "error_details": details, "gallery_warning": galleryWarning, "gallery_location": galleryLocation, "resumable": resumable(r), "job_id": "dataset-export:" + id, "created_at": r["created_at"], "updated_at": r["updated_at"], "started_at": r["started_at"], "finished_at": r["finished_at"]}, nil
 }
 
 func (s *Service) reviewExportLocation(ctx context.Context, id, output string, location Record) (any, error) {
@@ -110,7 +130,7 @@ func (s *Service) reviewExportLocation(ctx context.Context, id, output string, l
 	}
 	return location, nil
 }
-func (s *Service) reserveLocked(id, key string) (context.Context, error) {
+func (s *Service) reserveLocked(id, datasetID, key string) (context.Context, error) {
 	if s.stopping || s.ctx.Err() != nil {
 		return nil, failure(409, "service_stopping", "后端正在关闭")
 	}
@@ -123,7 +143,7 @@ func (s *Service) reserveLocked(id, key string) (context.Context, error) {
 		return nil, failure(409, "export_capacity_reached", "同时进行的导出太多了，请稍后再试")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	s.workers[id] = &exportWorker{cancel: cancel, reservation: key}
+	s.workers[id] = &exportWorker{datasetID: datasetID, cancel: cancel, reservation: key, done: make(chan struct{})}
 	s.wg.Add(1)
 	return ctx, nil
 }
@@ -132,9 +152,29 @@ func (s *Service) release(id string) {
 	if w := s.workers[id]; w != nil {
 		w.cancel()
 		delete(s.workers, id)
+		close(w.done)
 		s.wg.Done()
 	}
 	s.mu.Unlock()
+}
+func (s *Service) cancelDatasetExports(ctx context.Context, datasetID string) error {
+	s.mu.Lock()
+	var waiters []chan struct{}
+	for _, w := range s.workers {
+		if w.datasetID == datasetID {
+			w.cancel()
+			waiters = append(waiters, w.done)
+		}
+	}
+	s.mu.Unlock()
+	for _, done := range waiters {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 func checkExportInput(ctx context.Context, query func(context.Context, string, ...any) (Record, error), id string) error {
 	// Clean and dedup can apply automatic exclusions before they finish. Tag
@@ -164,7 +204,7 @@ func (s *Service) CreateExport(ctx context.Context, id string, options Record) (
 	}
 	exportID := uuid.NewString()
 	s.mu.Lock()
-	workerCtx, e := s.reserveLocked(exportID, p.key+"\x00"+portableName(str(p.options["folder_name"])))
+	workerCtx, e := s.reserveLocked(exportID, id, p.key+"\x00"+portableName(str(p.options["folder_name"])))
 	s.mu.Unlock()
 	if e != nil {
 		return nil, e
@@ -185,6 +225,9 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 		o[k] = v
 	}
 	o["target_identity"] = p.identity
+	o["entity_tag"] = p.entityTag
+	o["prose_bytes"] = p.proseBytes
+	o["metadata_bytes"] = p.metadataBytes
 	jsonOptions, e := jsonText(o)
 	if e != nil {
 		return e
@@ -214,7 +257,10 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 				return e
 			}
 		}
-		detail, _ := jsonText(Record{"items": len(p.items), "collisions": len(p.collisions)})
+		detail, e := jsonText(Record{"items": len(p.items), "collisions": len(p.collisions), "captions": p.captions})
+		if e != nil {
+			return e
+		}
 		if _, e = tx.ExecContext(ctx, "INSERT INTO dataset_export_events(job_id,ts,event_type,detail_json) VALUES(?,?,'planned',?)", id, t, detail); e != nil {
 			return e
 		}
@@ -243,7 +289,7 @@ func (s *Service) ResumeExport(ctx context.Context, id string) (Record, error) {
 		s.mu.Unlock()
 		return nil, failure(409, "target_unavailable", "导出目录不可用")
 	}
-	wctx, e := s.reserveLocked(id, key+"\x00"+portableName(str(o["folder_name"])))
+	wctx, e := s.reserveLocked(id, str(r["dataset_id"]), key+"\x00"+portableName(str(o["folder_name"])))
 	if e != nil {
 		s.mu.Unlock()
 		return nil, e
@@ -319,7 +365,7 @@ func (s *Service) RecoverExports(ctx context.Context) (int, error) {
 }
 func (s *Service) resumeCommittedExportLocked(id string, row Record, output *committedExport) error {
 	key := str(row["target_path"]) + "\x00" + portableName(str(output.stats["folder_name"]))
-	if _, err := s.reserveLocked(id, key); err != nil {
+	if _, err := s.reserveLocked(id, str(row["dataset_id"]), key); err != nil {
 		output.dir.Close()
 		return err
 	}

@@ -108,6 +108,7 @@ func (s *Settings) applyDesktopPaths(getenv func(string) string) error {
 	app := filepath.Join(resource, "app")
 	s.ProjectDir, s.WorkspaceDir = app, app
 	s.RuntimeDir = filepath.Join(data, "runtime")
+	s.SettingsDir = s.RuntimeDir
 	s.DatabasePath = filepath.Join(s.RuntimeDir, "backend.sqlite3")
 	s.DefaultOutputRoot = filepath.Join(data, "downloads")
 	s.AllowedOutputRoots = []string{s.DefaultOutputRoot}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ldos/backend/internal/activity"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/modelservice"
 	"ldos/backend/internal/redaction"
 )
@@ -22,31 +23,39 @@ type RunRequest struct {
 	Force      bool     `json:"force"`
 	Clusters   *int     `json:"clusters"`
 	Perplexity *float64 `json:"perplexity"`
+	Lens       string   `json:"lens,omitempty"`
 }
 
-func normalize(request RunRequest) (Record, error) {
+func normalize(request RunRequest) (Record, string, error) {
+	lens, err := normalizeLens(request.Lens)
+	if err != nil {
+		return nil, "", err
+	}
 	opts := Record{}
+	if lens == LensStyle {
+		opts["lens"] = LensStyle
+	}
 	if request.Clusters != nil {
 		if *request.Clusters < 1 || *request.Clusters > 256 {
-			return nil, failure(422, "validation_error", "聚类数量必须为 1..256")
+			return nil, "", failure(422, "validation_error", "聚类数量必须为 1..256")
 		}
 		opts["clusters"] = *request.Clusters
 	}
 	if request.Perplexity != nil {
 		v := *request.Perplexity
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 2 || v > 100 {
-			return nil, failure(422, "validation_error", "perplexity 必须为 2..100")
+			return nil, "", failure(422, "validation_error", "perplexity 必须为 2..100")
 		}
 		opts["perplexity"] = v
 	}
-	return opts, nil
+	return opts, lens, nil
 }
 func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Record, error) {
 	dataset, e := s.require(ctx, id)
 	if e != nil {
 		return nil, e
 	}
-	opts, e := normalize(request)
+	opts, lens, e := normalize(request)
 	if e != nil {
 		return nil, e
 	}
@@ -57,14 +66,18 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 	if availability["available"] != true {
 		return nil, failure(409, "atlas_unavailable", map[string]string{"dedup_disabled": "语义地图依赖去重环境，去重功能当前已关闭", "python_missing": "去重 Python 环境不存在", "worker_missing": "语义地图 worker 不存在"}[text(availability["reason"])])
 	}
+	if lens == LensStyle && s.deps.KaloscopeInstalled != nil && !s.deps.KaloscopeInstalled() {
+		return nil, failureWithDetails(409, "model_unavailable", "画风特征模型（Kaloscope 2.0）未安装，请先在模型管理中准备该模型", Record{"model_key": modelservice.KaloscopeStyleKey})
+	}
+	key := lensKey(id, lens)
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
 		return nil, failure(503, "atlas_unavailable", "后端正在关闭")
 	}
-	if s.active[id] != nil {
+	if s.active[key] != nil {
 		s.mu.Unlock()
-		return s.Status(ctx, id)
+		return s.StatusForLens(ctx, id, lens)
 	}
 	s.mu.Unlock()
 	members, e := s.members(ctx, id)
@@ -72,7 +85,16 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 		return nil, e
 	}
 	if len(members) == 0 {
-		return nil, failure(422, "atlas_empty", "打标阶段没有可用图片，无法生成语义地图")
+		return nil, failure(422, "atlas_empty", "当前有效工作集没有可用图片，无法生成语义地图")
+	}
+	var provByAsset map[string]gallerycatalog.AssetProvenance
+	if lens == LensStyle {
+		repr, err := s.styleReprID()
+		if err != nil {
+			return nil, failureWithDetails(409, "model_unavailable", "无法读取画风特征模型，请在模型管理中检查该模型", Record{"model_key": modelservice.KaloscopeStyleKey})
+		}
+		opts["repr_id"] = repr
+		provByAsset, _ = gallerycatalog.QueryAssetProvenance(ctx, s.deps.Store, memberAssetIDs(members))
 	}
 	complete := true
 	for _, m := range members {
@@ -81,11 +103,15 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 		}
 	}
 	if !request.Force && complete {
-		if cached, ok := s.loadRun(id, s.current(id)); ok && text(cached.meta["input_digest"]) == Digest(inputs(members), opts) {
+		cachedRun := s.currentForLens(id, lens)
+		if cachedRun == "" {
+			cachedRun = s.latestForLens(id, lens)
+		}
+		if cached, ok := s.loadRun(id, cachedRun); ok && cached.matchesInputs(inputsForLens(members, provByAsset, lens), opts) {
 			s.mu.Lock()
-			delete(s.failures, id)
+			delete(s.failures, key)
 			s.mu.Unlock()
-			v, e := s.Status(ctx, id)
+			v, e := s.StatusForLens(ctx, id, lens)
 			if e == nil {
 				v["cached"] = true
 			}
@@ -98,52 +124,75 @@ func (s *Service) Run(ctx context.Context, id string, request RunRequest) (Recor
 	}
 	run := fmt.Sprintf("%013d-%s", time.Now().UnixMilli(), hex.EncodeToString(random))
 	runCtx, cancel := context.WithCancel(s.ctx)
-	active := &activeRun{dataset: id, id: run, job: "atlas:" + id, phase: "queued", options: opts, force: request.Force, started: now(), cancel: cancel, finished: make(chan struct{})}
+	active := &activeRun{dataset: id, lens: lens, id: run, job: lensJobID(id, lens), phase: "queued", options: opts, force: request.Force, started: now(), cancel: cancel, finished: make(chan struct{})}
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
 		cancel()
 		return nil, failure(503, "atlas_unavailable", "后端正在关闭")
 	}
-	if s.active[id] != nil {
+	if s.active[key] != nil {
 		s.mu.Unlock()
 		cancel()
-		return s.Status(ctx, id)
+		return s.StatusForLens(ctx, id, lens)
 	}
-	s.active[id] = active
-	delete(s.failures, id)
+	s.active[key] = active
+	delete(s.failures, key)
 	if s.deps.Jobs != nil {
-		_, _ = s.deps.Jobs.Start("atlas.run", "语义地图 · "+text(dataset["name"]), activity.StartOptions{ID: active.job, Status: activity.StatusQueued, Message: label("queued"), Ref: map[string]string{"dataset_id": id, "run_id": run}})
+		titlePrefix := "语义地图 · "
+		if lens == LensStyle {
+			titlePrefix = "画风地图 · "
+		}
+		_, _ = s.deps.Jobs.Start("atlas.run", titlePrefix+text(dataset["name"]), activity.StartOptions{ID: active.job, Status: activity.StatusQueued, Message: label("queued"), Ref: map[string]string{"dataset_id": id, "run_id": run, "lens": lens}})
 	}
 	s.wg.Add(1)
 	s.mu.Unlock()
-	s.publish(id, "running", run)
+	s.publish(id, lens, "running", run)
 	go s.execute(runCtx, active)
-	return s.Status(ctx, id)
+	return s.StatusForLens(ctx, id, lens)
 }
 func (s *Service) Cancel(ctx context.Context, id string) (Record, error) {
+	return s.CancelForLens(ctx, id, "")
+}
+func (s *Service) CancelForLens(ctx context.Context, id, rawLens string) (Record, error) {
 	if _, e := s.require(ctx, id); e != nil {
 		return nil, e
 	}
+	var keys []string
+	returnLens := LensContent
+	if rawLens == "" {
+		keys = []string{lensKey(id, LensContent), lensKey(id, LensStyle)}
+	} else {
+		lens, e := normalizeLens(rawLens)
+		if e != nil {
+			return nil, e
+		}
+		keys = []string{lensKey(id, lens)}
+		returnLens = lens
+	}
+	var actives []*activeRun
 	s.mu.Lock()
-	active := s.active[id]
-	if active != nil {
-		active.cancel()
+	for _, key := range keys {
+		if active := s.active[key]; active != nil {
+			active.cancel()
+			actives = append(actives, active)
+		}
 	}
 	s.mu.Unlock()
-	if active != nil {
+	for _, active := range actives {
 		select {
 		case <-active.finished:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	return s.Status(ctx, id)
+	return s.StatusForLens(ctx, id, returnLens)
 }
 func (s *Service) execute(ctx context.Context, active *activeRun) {
 	defer s.wg.Done()
 	defer close(active.finished)
 	defer active.cancel()
+	key := lensKey(active.dataset, active.lens)
 	var e error
 	select {
 	case s.gate <- struct{}{}:
@@ -165,7 +214,7 @@ func (s *Service) execute(ctx context.Context, active *activeRun) {
 			status, message = "cancelled", "已取消"
 		} else {
 			s.mu.Lock()
-			s.failures[active.dataset] = Record{"code": code, "message": message, "at": now()}
+			s.failures[key] = Record{"code": code, "message": message, "at": now()}
 			s.mu.Unlock()
 		}
 		s.discard(active.dataset, active.id)
@@ -174,10 +223,10 @@ func (s *Service) execute(ctx context.Context, active *activeRun) {
 	if s.deps.Jobs != nil {
 		_, _ = s.deps.Jobs.Finish(active.job, activity.FinishOptions{Status: activity.JobStatus(status), Message: &message})
 	}
-	if s.active[active.dataset] == active {
-		delete(s.active, active.dataset)
+	if s.active[key] == active {
+		delete(s.active, key)
 	}
-	s.publish(active.dataset, status, active.id)
+	s.publish(active.dataset, active.lens, status, active.id)
 	s.mu.Unlock()
 }
 
@@ -216,14 +265,18 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	in := inputs(members)
-	digest := Digest(in, active.options)
+	provByAsset, _ := gallerycatalog.QueryAssetProvenance(ctx, s.deps.Store, memberAssetIDs(members))
+	in := inputsForLens(members, provByAsset, active.lens)
 	if !active.force {
-		if old, ok := s.loadRun(active.dataset, s.current(active.dataset)); ok && text(old.meta["input_digest"]) == digest {
+		cachedRun := s.currentForLens(active.dataset, active.lens)
+		if cachedRun == "" {
+			cachedRun = s.latestForLens(active.dataset, active.lens)
+		}
+		if old, ok := s.loadRun(active.dataset, cachedRun); ok && old.matchesInputs(in, active.options) {
 			return nil, nil
 		}
 	}
-	p := &prepared{dir: s.runDir(active.dataset, active.id), digest: digest, inputs: in, skipped: []Record{}}
+	p := &prepared{dir: s.runDir(active.dataset, active.id), digest: Digest(in, active.options), inputs: in, skipped: []Record{}}
 	p.job = filepath.Join(p.dir, "job.json")
 	items := []Record{}
 	for _, m := range members {
@@ -260,8 +313,23 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 			return nil, e
 		}
 		item := Record{"asset_id": id, "path": path, "sha256": hash}
+		// Pass the indexed snapshot paired with the hash, never a fresh stat of a possibly changed file.
+		size, sizeOK := m["size_bytes"].(int64)
+		mtime, timeOK := m["modified_ns"].(int64)
+		if sizeOK && timeOK {
+			item["size_bytes"], item["mtime_ns"] = size, mtime
+		}
+		if prov, ok := provByAsset[id]; ok {
+			if prov.PublishedAt != nil && *prov.PublishedAt > 0 {
+				item["published_ts"] = float64(*prov.PublishedAt)
+				item["published_confidence"] = prov.PublishedConfidence
+			}
+			if prov.Site != "" {
+				item["site"] = prov.Site
+			}
+		}
 		if s.deps.Gallery.Thumbnail != nil {
-			thumb, e := s.deps.Gallery.Thumbnail(id, int64(number(m["modified_ns"])), 256)
+			thumb, e := s.deps.Gallery.Thumbnail(id, mtime, 256)
 			if e == nil && thumb != "" && safePath(thumb) == nil && regularFile(thumb) {
 				item["thumbnail_path"] = thumb
 			}
@@ -269,7 +337,7 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 		items = append(items, item)
 	}
 	if len(items) == 0 {
-		return nil, failure(422, "atlas_empty", "打标阶段的图片都无法读取，无法生成语义地图")
+		return nil, failure(422, "atlas_empty", "当前有效工作集的图片都无法读取，无法生成语义地图")
 	}
 	p.count = len(items)
 	if e = writeJSON(p.job, Record{"schema_version": 1, "output_dir": p.dir, "items": items, "options": active.options}); e != nil {
@@ -347,7 +415,8 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 	if e != nil || number(payload["schema_version"]) != 1 {
 		return failure(500, "atlas_output_invalid", "atlas.json 格式无效")
 	}
-	if _, ok := payload["items"].([]any); !ok {
+	items, ok := payload["items"].([]any)
+	if !ok {
 		return failure(500, "atlas_output_invalid", "atlas.json 点位无效")
 	}
 	if v := payload["sprites"]; v != nil {
@@ -365,8 +434,22 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 			}
 		}
 	}
-	previous := s.current(active.dataset)
-	meta := Record{"schema_version": 1, "run_id": active.id, "dataset_id": active.dataset, "started_at": active.started, "finished_at": now(), "input_digest": p.digest, "options": active.options, "inputs": p.inputs, "skipped": p.skipped}
+	if active.lens == LensStyle {
+		actual := text(payload["repr_id"])
+		if actual == "" {
+			actual = text(object(payload["params"])["repr_id"])
+		}
+		if actual != "" && actual != text(active.options["repr_id"]) {
+			if !validStyleRepr(text(active.options["repr_id"]), actual) {
+				return failure(500, "atlas_output_invalid", "画风特征与当前模型不匹配")
+			}
+			active.options["repr_id"] = actual
+			p.digest = Digest(p.inputs, active.options)
+		}
+	}
+	previousCurrent := s.currentForLens(active.dataset, active.lens)
+	previousLatest := s.latestForLens(active.dataset, active.lens)
+	meta := Record{"schema_version": 1, "run_id": active.id, "dataset_id": active.dataset, "lens": active.lens, "started_at": active.started, "finished_at": now(), "input_digest": p.digest, "options": active.options, "inputs": p.inputs, "skipped": p.skipped}
 	if e = writeJSON(filepath.Join(p.dir, "run.json"), meta); e != nil {
 		return e
 	}
@@ -376,9 +459,22 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 	if e = ctx.Err(); e != nil {
 		return e
 	}
-	if e = writeJSON(filepath.Join(s.root, active.dataset, "current.json"), Record{"run_id": active.id}); e != nil {
+	if e = writeJSON(filepath.Join(s.root, active.dataset, latestPointerName(active.lens)), Record{"run_id": active.id}); e != nil {
 		return e
 	}
-	s.prune(active.dataset, map[string]bool{previous: true, active.id: true})
+	if len(items) > 0 {
+		if e = writeJSON(filepath.Join(s.root, active.dataset, currentPointerName(active.lens)), Record{"run_id": active.id}); e != nil {
+			return e
+		}
+	}
+	keep := s.allReferencedRuns(active.dataset)
+	keep[active.id] = true
+	if previousCurrent != "" {
+		keep[previousCurrent] = true
+	}
+	if previousLatest != "" {
+		keep[previousLatest] = true
+	}
+	s.prune(active.dataset, keep)
 	return nil
 }

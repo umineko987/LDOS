@@ -67,21 +67,16 @@
   data-collapsed={collapsed || undefined}
 >
   <div class="flex items-center {collapsed ? 'flex-col gap-2 px-1.5 pb-3' : 'gap-1.5 px-2.5 pb-3.5'}">
-    <div class="flex min-w-0 items-center gap-1.5">
-      <span
-        aria-hidden="true"
-        class="flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-line2 bg-bg2 shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]"
-      >
-        <svg viewBox="0 0 16 16" class="size-3.5" fill="none">
-          <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="1.5" stroke="currentColor" class="text-fg2" stroke-width="1.25" />
-          <path d="M5 11V5.25H7.25" stroke="currentColor" class="text-fg" stroke-width="1.35" stroke-linecap="square" />
-          <circle cx="10.75" cy="10.75" r="1.5" class="fill-gold" />
-        </svg>
-      </span>
+    <div class="flex min-w-0 items-center gap-2">
+      <svg viewBox="0 0 64 64" class="size-7 shrink-0" role="img" aria-label={m.app_name()}>
+        <use href="/ldos.svg#mark" />
+      </svg>
       {#if !collapsed}
-        <div class="flex min-w-0 items-baseline gap-1.5">
-          <b class="shrink-0 text-[13px] font-semibold tracking-[0.08em] text-fg">{m.app_name()}</b>
-          <span class="truncate text-2xs text-fg3">{m.app_tagline()}</span>
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <svg viewBox="84 13 148 38" class="h-3.5 w-[55px]" aria-hidden="true">
+            <use href="/ldos.svg#wordmark" />
+          </svg>
+          <span class="truncate text-2xs leading-3.5 text-fg3">{m.app_tagline()}</span>
         </div>
       {/if}
     </div>

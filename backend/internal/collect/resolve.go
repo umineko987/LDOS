@@ -42,6 +42,11 @@ var xReservedHandles = map[string]bool{
 
 var defaultSiteOrder = []string{"danbooru", "pixiv", "twitter", "exhentai", "pawchive"}
 
+// IsXReservedHandle reports whether an X handle is a reserved path segment.
+func IsXReservedHandle(handle string) bool {
+	return isXReserved(handle)
+}
+
 func isXReserved(handle string) bool {
 	return xReservedHandles[strings.ToLower(handle)]
 }
@@ -89,13 +94,43 @@ func looksLikeURLOrHandle(token string) bool {
 	return knownHostTokenRe.MatchString(strings.TrimSpace(token))
 }
 
+func normalizeEntityKind(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto", nil
+	case "artist", "character", "tag":
+		return strings.ToLower(strings.TrimSpace(raw)), nil
+	default:
+		return "", problem(422, "validation_error", "entity_kind 必须为 auto、artist、character 或 tag")
+	}
+}
+
+func normalizeDatasetKind(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "character", "style", "concept":
+		return strings.ToLower(strings.TrimSpace(raw)), nil
+	default:
+		return "", problem(422, "validation_error", "dataset_kind 必须为 character、style 或 concept")
+	}
+}
+
 func (s *Service) Resolve(ctx context.Context, datasetID string, req ResolveRequest) (ResolveResponse, error) {
 	if err := s.deps.RequireDataset(ctx, datasetID); err != nil {
 		return ResolveResponse{}, err
 	}
+	entityKind, err := normalizeEntityKind(req.EntityKind)
+	if err != nil {
+		return ResolveResponse{}, err
+	}
+	datasetKind, err := normalizeDatasetKind(req.DatasetKind)
+	if err != nil {
+		return ResolveResponse{}, err
+	}
 	trimmed := strings.TrimSpace(req.Input)
 	if trimmed == "" || len(trimmed) > 32768 {
-		return ResolveResponse{}, problem(422, "invalid_collect_input", "请输入画师名、别名或图站链接")
+		return ResolveResponse{}, problem(422, "invalid_collect_input", "请输入画师名、角色名、别名或图站链接")
 	}
 
 	tokens := strings.Fields(trimmed)
@@ -119,7 +154,7 @@ func (s *Service) Resolve(ctx context.Context, datasetID string, req ResolveRequ
 	if err != nil {
 		return ResolveResponse{}, err
 	}
-	return s.resolveKeyword(ctx, trimmed, sites, req.ArtistID)
+	return s.resolveKeyword(ctx, trimmed, sites, req.ArtistID, entityKind, datasetKind)
 }
 
 func parseInputURL(token string) (*url.URL, error) {
@@ -224,19 +259,21 @@ func (s *Service) resolveURLTokens(ctx context.Context, tokens []string) (Resolv
 			if pathTrimmed == "/favorites" {
 				uid := strings.TrimSpace(u.Query().Get("user_id"))
 				ref := ""
+				target := "https://danbooru.donmai.us/favorites"
 				label := "Danbooru 我的收藏"
 				id := "danbooru:favorites:self"
 				if uid != "" {
 					if _, err := strconv.Atoi(uid); err != nil {
 						return ResolveResponse{}, problem(422, "invalid_collect_url", "Danbooru 用户收藏链接无效: "+tok)
 					}
-					ref = "https://danbooru.donmai.us/favorites?user_id=" + uid
+					target += "?user_id=" + uid
+					ref = target
 					label = "Danbooru 用户 #" + uid + " 收藏"
 					id = "danbooru:favorites:uid:" + uid
 				}
 				addSource(SourceSpec{
 					ID: id, Site: "danbooru", Kind: "favorites", Label: label, Badge: "favorites",
-					Reference: ref, URL: "https://danbooru.donmai.us/favorites",
+					Reference: ref, URL: target,
 					UnitKind: "post", DefaultMode: "top_n", DefaultTopN: 50, AutoEnable: true,
 				})
 				continue
@@ -407,6 +444,11 @@ func browsableSource(site string, u *url.URL) (SourceSpec, bool) {
 		return SourceSpec{}, false
 	}
 	return spec, true
+}
+
+// ValidDanbooruFavoriteName reports whether a Danbooru username is valid for ordfav:.
+func ValidDanbooruFavoriteName(name string) bool {
+	return validFavoriteName(name)
 }
 
 func validFavoriteName(name string) bool {

@@ -75,7 +75,7 @@ export async function mockApi<P extends keyof paths, M extends MethodsOf<P>>(
   );
 }
 
-/** 后端错误信封，和 gdl_backend 的 `{"error": {...}}` 一致。 */
+/** 与 Go 后端一致的错误信封 `{"error": {...}}`。 */
 export function errorEnvelope(code: string, message: string, details?: unknown): ErrorEnvelope {
   return { error: { code, message, details } };
 }

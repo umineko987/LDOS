@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -66,15 +67,30 @@ func (o *FilterOptions) UnmarshalJSON(b []byte) error {
 	if e := json.Unmarshal(b, &fields); e != nil {
 		return e
 	}
-	keys := []string{"basic_dedup", "filter_monochrome", "filter_sketch", "filter_character", "similarity_groups", "reference_asset_ids"}
-	if len(fields) != len(keys) {
-		return fmt.Errorf("filter options require all six fields")
+	required := []string{"filter_monochrome", "filter_sketch", "filter_character", "similarity_groups", "reference_asset_ids"}
+	allowed := map[string]bool{
+		"basic_dedup": true, "exact_dedup": true, "compression_dedup": true,
+		"filter_monochrome": true, "filter_sketch": true, "filter_character": true,
+		"similarity_groups": true, "reference_asset_ids": true,
 	}
-	for _, key := range keys {
-		raw, ok := fields[key]
-		if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	for key, raw := range fields {
+		if !allowed[key] {
+			return fmt.Errorf("unknown filter option %s", key)
+		}
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return fmt.Errorf("filter option %s cannot be null", key)
+		}
+	}
+	for _, key := range required {
+		if _, ok := fields[key]; !ok {
 			return fmt.Errorf("filter option %s is required", key)
 		}
+	}
+	_, hasBasic := fields["basic_dedup"]
+	_, hasExact := fields["exact_dedup"]
+	_, hasComp := fields["compression_dedup"]
+	if !hasBasic && !(hasExact && hasComp) {
+		return fmt.Errorf("filter option basic_dedup (or both exact_dedup and compression_dedup) is required")
 	}
 	type plain FilterOptions
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -86,7 +102,11 @@ func (o *FilterOptions) UnmarshalJSON(b []byte) error {
 	if e := validateIDs(v.ReferenceAssetIDs, 200, false); e != nil {
 		return e
 	}
-	*o = FilterOptions(v)
+	out := FilterOptions(v)
+	if !hasBasic {
+		out.BasicDedup = out.EffectiveExactDedup() || out.EffectiveCompressionDedup()
+	}
+	*o = out
 	return nil
 }
 func (c *FilterConfig) UnmarshalJSON(b []byte) error {
@@ -223,6 +243,18 @@ func (s *Service) prepareReferences(ctx context.Context, cfg *FilterConfig) ([]S
 		return refs, nil
 	}
 	o := cfg.Options
+	if o.CompressionDedup != nil && *o.CompressionDedup {
+		missingSSCD := s.deps.Dedup.NoSSCD
+		if !missingSSCD && s.deps.Runner == nil && s.deps.Dedup.ModelDir != "" {
+			st, err := os.Stat(filepath.Join(s.deps.Dedup.ModelDir, "sscd_disc_mixup.torchscript.pt"))
+			if err != nil || !st.Mode().IsRegular() {
+				missingSSCD = true
+			}
+		}
+		if missingSSCD {
+			return nil, &Error{Status: 409, Code: "review_model_unavailable", Message: "启用压缩同源自动去重需要 SSCD 模型，当前未安装或已禁用", Details: Row{"models": []string{"sscd"}}}
+		}
+	}
 	if o.FilterCharacter && len(o.ReferenceAssetIDs) == 0 {
 		return nil, failure(422, "filter_reference_required", "角色过滤必须指定有效参考图")
 	}

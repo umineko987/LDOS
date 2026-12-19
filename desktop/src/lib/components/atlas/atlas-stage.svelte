@@ -42,7 +42,7 @@
   import { createWebGL2Atlas } from "#lib/gfx/atlas/webgl2.ts";
   import { createGfxHost, type GfxHost } from "#lib/gfx/host.ts";
   import { readPreference, type RendererChoice, type RendererReason } from "#lib/gfx/renderer.ts";
-  import type { AtlasScene } from "#lib/gfx/atlas/scene.ts";
+  import type { AtlasColorOverlay, AtlasScene } from "#lib/gfx/atlas/scene.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 地图画布：渲染器、平移缩放、悬停、点选和套索。选择状态由页面持有，这里只报告“选了哪些点”。
@@ -51,16 +51,18 @@
   interface Props {
     model: AtlasModel;
     flags: Uint8Array;
+    colorOverlay?: AtlasColorOverlay | null;
     tool: AtlasTool;
     ontool: (tool: AtlasTool) => void;
     onselect: (indices: number[], mode: SelectMode) => void;
+    oninspect?: (index: number) => void;
     /** 把雪碧图的 API 路径变成完整 URL。 */
     resolveUrl: (path: string) => string;
     thumbnailUrl: (index: number) => string;
     clusterLabel: (cluster: number) => string;
   }
 
-  let { model, flags, tool, ontool, onselect, resolveUrl, thumbnailUrl, clusterLabel }: Props = $props();
+  let { model, flags, colorOverlay = null, tool, ontool, onselect, oninspect, resolveUrl, thumbnailUrl, clusterLabel }: Props = $props();
 
   const EMPTY = new Int32Array(0);
   const HOVER_SLOP = 3;
@@ -157,11 +159,12 @@
       flags,
       camera,
       mode: next,
+      colorIndices: colorOverlay?.colorIndices,
       sprites,
       spriteSize: size,
       sheet: (index) => cache?.get(index) ?? null,
       sheetsVersion: cache?.version ?? 0,
-      palette: CLUSTER_PALETTE,
+      palette: colorOverlay?.palette ?? CLUSTER_PALETTE,
       colors,
     };
     host.draw(scene);
@@ -174,8 +177,15 @@
     void viewport;
     void model;
     void flags;
+    void colorOverlay;
     schedule();
   });
+
+  function pointSwatch(index: number): string {
+    const palette = colorOverlay?.palette ?? CLUSTER_PALETTE;
+    const rawIndex = colorOverlay?.colorIndices ? (colorOverlay.colorIndices[index] ?? 0) : model.clusters[index]!;
+    return rgbCss(palette[clusterColorIndex(rawIndex, palette.length)]!);
+  }
 
   function local(event: { clientX: number; clientY: number }): [number, number] {
     const bounds = stage.getBoundingClientRect();
@@ -246,6 +256,13 @@
       else if (done.mode === "replace") onselect([], "replace");
     }
     hover = hit(x, y);
+  }
+
+  function ondblclick(event: MouseEvent) {
+    if (!oninspect) return;
+    const [x, y] = local(event);
+    const index = hit(x, y);
+    if (index >= 0) oninspect(index);
   }
 
   function onpointercancel() {
@@ -368,6 +385,7 @@
   {onpointermove}
   {onpointerup}
   {onpointercancel}
+  {ondblclick}
   onpointerleave={() => {
     if (!drag) hover = -1;
   }}
@@ -401,7 +419,7 @@
       <div class="flex items-center gap-1.5 px-0.5 text-2xs">
         <span
           class="inline-block size-2 shrink-0 rounded-full"
-          style:background={rgbCss(CLUSTER_PALETTE[clusterColorIndex(model.clusters[hoverAt.index]!, CLUSTER_PALETTE.length)]!)}
+          style:background={pointSwatch(hoverAt.index)}
         ></span>
         <span class="truncate text-fg2">{clusterLabel(model.clusters[hoverAt.index]!)}</span>
         <span class="grow"></span>
@@ -438,6 +456,23 @@
       <Kbd>0</Kbd>
     </Button>
   </div>
+
+  {#if colorOverlay && colorOverlay.legend.length > 0}
+    <div
+      class="pointer-events-none absolute top-3 right-3.5 flex flex-wrap items-center gap-2 rounded-md border border-line bg-bg1/90 px-2.5 py-1 text-2xs text-fg2"
+      data-testid="atlas-color-legend"
+    >
+      {#each colorOverlay.legend as entry (entry.key)}
+        <span class="inline-flex items-center gap-1">
+          <span class="inline-block size-2 rounded-full" style:background={rgbCss(entry.color)}></span>
+          <span>{entry.label}</span>
+          {#if entry.count !== undefined}
+            <span class="font-mono text-fg3 tabular-nums">({entry.count})</span>
+          {/if}
+        </span>
+      {/each}
+    </div>
+  {/if}
 
   <div class="pointer-events-none absolute bottom-3 left-3.5 text-2xs text-fg3 tabular-nums" data-testid="atlas-zoom">
     {mode === "sprites"

@@ -24,7 +24,7 @@ func (s *Service) AttachAssets(ctx context.Context, datasetID string, assetIDs [
 		if e := requireTx(ctx, tx, datasetID); e != nil {
 			return e
 		}
-		assets, e := store.QueryRowsTx(ctx, tx, `SELECT a.source_id,a.relative_path,a.lifecycle_state,a.dedup_visibility,s.availability AS source_availability FROM gallery_assets a JOIN gallery_sources s ON s.id=a.source_id WHERE a.id IN (`+strings.TrimRight(strings.Repeat("?,", len(ids)), ",")+`)`, args...)
+		assets, e := store.QueryRowsTx(ctx, tx, `SELECT a.id,a.source_id,a.relative_path,a.name,a.lifecycle_state,a.dedup_visibility,s.availability AS source_availability FROM gallery_assets a JOIN gallery_sources s ON s.id=a.source_id WHERE a.id IN (`+strings.TrimRight(strings.Repeat("?,", len(ids)), ",")+`)`, args...)
 		if e != nil {
 			return e
 		}
@@ -48,8 +48,12 @@ func (s *Service) AttachAssets(ctx context.Context, datasetID string, assetIDs [
 		}
 		t := now()
 		for _, a := range assets {
-			source, relative := str(a["source_id"]), str(a["relative_path"])
-			r, e := tx.ExecContext(ctx, `INSERT INTO dataset_roots(id,dataset_id,source_id,directory_id,relative_path,origin,created_at) SELECT ?,?,?,?,?,'library',? WHERE NOT EXISTS(SELECT 1 FROM dataset_roots r WHERE r.dataset_id=? AND r.source_id=? AND (r.relative_path='' OR r.relative_path=? OR substr(?,1,length(r.relative_path)+1)=r.relative_path||'/'))`, uuid.NewString(), datasetID, source, DirectoryID(source, relative), relative, t, datasetID, source, relative, relative)
+			aid, source, relative, name := str(a["id"]), str(a["source_id"]), str(a["relative_path"]), str(a["name"])
+			r, e := tx.ExecContext(ctx, `INSERT INTO dataset_pinned_assets(id,dataset_id,asset_id,source_id,last_known_path,last_known_name,origin,created_at)
+				SELECT ?,?,?,?,?,?,'library',?
+				WHERE NOT EXISTS(SELECT 1 FROM dataset_roots r WHERE r.dataset_id=? AND r.source_id=? AND (r.relative_path='' OR r.relative_path=? OR substr(?,1,length(r.relative_path)+1)=r.relative_path||'/'))
+				ON CONFLICT(dataset_id, asset_id) DO NOTHING`,
+				uuid.NewString(), datasetID, aid, source, relative, name, t, datasetID, source, relative, relative)
 			if e != nil {
 				return e
 			}

@@ -75,15 +75,15 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
 
   await dialog.getByTestId("tag-write-apply").click();
   await expect(dialog).toBeHidden();
-  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "已写入 6 张 caption" });
+  const toast = page.locator("[data-sonner-toast]").filter({ hasText: "已写入 6 张标注" });
   await expect(toast).toBeVisible();
   expect(captions.tags(assetId(11))).toEqual(["sks", "1girl", "solo", "hat"]);
   expect(captions.tags(assetId(5))).toEqual(["sks", "1girl", "solo"]);
   // 写完重新拉 caption：按同样的阈值已经没有要改的了。
   await expect(changed(page)).toHaveAttribute("data-count", "0");
   await expect(page.getByTestId("tag-no-changes")).toBeVisible();
-  const next = page.getByRole("link", { name: "进入导出" });
-  await expect(next).toHaveAttribute("href", /#\/datasets\/ds1\/export$/);
+  const next = page.getByRole("link", { name: "进入图谱" });
+  await expect(next).toHaveAttribute("href", /#\/datasets\/ds1\/atlas$/);
 
   await toast.getByRole("button", { name: "撤销" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已撤销，恢复了 6 张" })).toBeVisible();
@@ -96,11 +96,12 @@ test("确认框说明预览不冻结，反馈以实际写入数为准", async ({
   await page.goto("/#/datasets/ds1/tag");
   await page.getByTestId("tag-write").click();
   const dialog = page.getByTestId("tag-write-dialog");
-  await expect(dialog).toContainText("可能覆盖预览后保存的标注");
+  await expect(dialog).toContainText("仅写入本数据集的私有标注层");
+  await expect(dialog).toContainText("冲突项将自动跳过且不覆盖");
   await expect(dialog.getByTestId("tag-write-stats")).toHaveText("预览时，12 张中预计改动 9 张");
   captions.set(assetId(11), "sks, 1girl, solo, hat");
   await dialog.getByRole("button", { name: "确认写入" }).click();
-  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张 caption");
+  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张标注");
   expect(captions.requests.filter((request) => request.path === "from-tagger").map((request) => request.body)).toMatchObject([
     { dry_run: true },
     { dry_run: false },
@@ -163,6 +164,11 @@ test("待打标的图先开始打标；写入方式和类别影响预览", async
 });
 
 test("展示创作者友好模型说明并支持类型感知提纯一键加入黑名单", async ({ page }) => {
+  // 1girl/solo 受构图偏差保护不建议剔除；添加固有特征 blue_eyes 触发角色提纯建议。
+  for (let index = 0; index < TOTAL; index += 1) {
+    tagger.score(assetId(index), { "1girl": 0.97, solo: 0.9, blue_eyes: 0.96, hat: HAT[index]!, long_hair: 0.2 });
+    captions.set(assetId(index), "sks, 1girl, solo, blue eyes");
+  }
   await page.goto("/#/datasets/ds1/tag");
   await expect(page.getByTestId("tag-models")).toContainText("WD ViT v3");
   const tech = page.getByTestId("tag-models-tech");
@@ -172,8 +178,8 @@ test("展示创作者友好模型说明并支持类型感知提纯一键加入�
 
   const distill = page.getByTestId("tag-distill-summary");
   await expect(distill).toBeVisible();
-  await expect(distill).toContainText("角色特征提纯建议");
-  await expect(distill).toContainText("1girl");
+  await expect(distill).toContainText("角色标签整理建议");
+  await expect(distill).toContainText("blue eyes");
 
   await page.getByTestId("tag-distill-blacklist").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已将" })).toBeVisible();

@@ -122,6 +122,18 @@ describe("parseDomainEvent", () => {
     expect(parseDomainEvent("dataset.updated", '{"dataset_id":"d1"}')).toEqual({ dataset_id: "d1" });
     expect(parseDomainEvent("dataset.updated", '{"dataset_id":"../x"}')).toBeNull();
     expect(
+      parseDomainEvent(
+        "dataset.subscriptions.updated",
+        '{"dataset_id":"d1","subscription_id":"sub1","reason":"checked"}',
+      ),
+    ).toEqual({
+      dataset_id: "d1",
+      subscription_id: "sub1",
+      reason: "checked",
+    });
+    expect(parseDomainEvent("dataset.subscriptions.updated", '{"dataset_id":"d1"}')).toEqual({ dataset_id: "d1" });
+    expect(parseDomainEvent("dataset.subscriptions.updated", "{}")).toBeNull();
+    expect(
       parseDomainEvent("dataset.stage.updated", '{"dataset_id":"d1","stage":"clean","status":"running","run_id":"r1","review_id":""}'),
     ).toEqual({ dataset_id: "d1", stage: "clean", status: "running", run_id: "r1" });
     expect(parseDomainEvent("dataset.stage.updated", '{"dataset_id":"d1","stage":"clean"}')).toBeNull();
@@ -167,6 +179,7 @@ describe("parseDomainEvent", () => {
     const kinds: DomainEventKind[] = [
       "job.updated",
       "dataset.updated",
+      "dataset.subscriptions.updated",
       "dataset.stage.updated",
       "dataset.export.updated",
       "captions.updated",

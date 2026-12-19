@@ -21,6 +21,8 @@
   import { invalidateLibrary, librarySourceQuery, trashItems, undoOperation } from "#lib/api/queries/library.ts";
   import { useCaptionFeedback } from "#lib/components/captions/batch-feedback.svelte.ts";
   import PageHeader from "#lib/components/shell/page-header.svelte";
+  import Segmented from "#lib/components/segmented.svelte";
+  import ProseStudio from "./prose-studio.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
@@ -54,6 +56,10 @@
   const approvals = createQuery(() => galleryKeptQuery(api, sourceId));
   const back = $derived(libraryPath(sourceId, directoryId, source.data?.root_directory_id));
 
+  let track = $state<"tags" | "prose">("tags");
+  let proseLocked = $state(false);
+  let focusAsset = $state<string | null>(null);
+  const prose = createQuery(() => ({ ...galleryCaptionsQuery(api, sourceId, directoryId, "prose"), enabled: track === "prose" }));
   let status = $state<ReviewFilter>("all");
   let saving = $state(false);
   let canUndo = $state(false);
@@ -131,10 +137,20 @@
     {:else}
       <span>{m.studio_gallery_entire_source()}</span>
     {/if}
-    <span>{m.studio_gallery_shared_txt()}</span>
+    <fieldset class="min-w-0 disabled:opacity-60" disabled={proseLocked || saving}>
+    <Segmented size="sm" label={m.prose_track_label()} value={track} data-testid="studio-track"
+      options={[{ value: "tags" as const, label: m.prose_tags() }, { value: "prose" as const, label: m.prose_track() }]}
+      onchange={(value) => (track = value)} />
+    </fieldset>
+    {#if track === "tags"}<span>{m.studio_gallery_shared_txt()}</span>{/if}
   </div>
 </PageHeader>
 
+{#if track === "prose"}
+  <ProseStudio gallery ownerId={sourceId} items={prose.data?.items} tags={items} terms={preferences.blacklist}
+    initialAsset={focusAsset} bind:locked={proseLocked} error={prose.error ?? captions.error}
+    retry={() => Promise.all([prose.refetch(), captions.refetch()])} />
+{:else}
 <CaptionStudio
   {items}
   {ready}
@@ -162,6 +178,7 @@
   undoLabel={m.studio_gallery_undo()}
   noTagsTestId="studio-gallery-no-tags"
   dataSource={sourceId}
+  onfocusAsset={(id) => (focusAsset = id)}
   dataDirectory={directoryId}
   {actions}
   {saving}
@@ -215,3 +232,4 @@
     {#if settingsError}<p class="px-4 pb-2 text-2xs text-danger" role="alert">{m.studio_gallery_settings_failed()}</p>{/if}
   {/snippet}
 </CaptionStudio>
+{/if}

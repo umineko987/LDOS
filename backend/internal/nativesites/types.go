@@ -3,6 +3,7 @@ package nativesites
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -35,4 +36,19 @@ type Media struct {
 	URL, Extension, Quality string
 	Page                    int
 	Headers                 http.Header
+}
+
+// ImagePages returns the original positions of collectible images. A video or
+// other unsupported attachment leaves a gap in the sequence.
+func (item Item) ImagePages() []int {
+	pages := []int{}
+	for _, media := range item.Media {
+		switch strings.ToLower(strings.TrimPrefix(media.Extension, ".")) {
+		case "jpg", "jpeg", "png", "webp":
+			if media.URL != "" {
+				pages = append(pages, media.Page)
+			}
+		}
+	}
+	return pages
 }

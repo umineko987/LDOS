@@ -481,7 +481,7 @@ func TestGalleryPreflightPreventsPartialAutomaticDeletion(t *testing.T) {
 	if e = validateManifest(input, m); e != nil {
 		t.Fatal(e)
 	}
-	if e = f.s.replaceManifest(f.ctx, identity{id, true}, m, ""); e != nil {
+	if _, _, e = f.s.replaceManifest(f.ctx, identity{id, true}, m, ""); e != nil {
 		t.Fatal(e)
 	}
 	if e = os.WriteFile(filepath.Join(f.root, "c.jpg"), []byte("changed"), 0600); e != nil {
@@ -631,6 +631,28 @@ func TestCrawlMoveResumeCollisionAndTaskArtifacts(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+func TestManifestValidatesEachClassification(t *testing.T) {
+	config := &FilterConfig{Options: FilterOptions{FilterMonochrome: true, FilterSketch: true}}
+	input := WorkerInput{ReviewID: "review", FilterConfig: config, Images: []Snapshot{{AssetID: "image", SourceID: "src", RelativePath: "a.png"}}}
+	metadata := Row{"classifications": []any{"monochrome", "rough"}}
+	image := ManifestImage{ID: "image", RelativePath: "src/a.png", Metadata: metadata}
+	m := Manifest{SchemaVersion: 3, ReviewID: input.ReviewID, FilterConfig: config, Counts: map[string]int{"images": 1},
+		Groups: []ManifestGroup{{ID: "g", Kind: "single", Items: []ManifestImage{image}}}}
+	if err := validateManifest(input, m); err != nil {
+		t.Fatal(err)
+	}
+	config.Options.FilterSketch = false
+	if err := validateManifest(input, m); err == nil {
+		t.Fatal("disabled second classification accepted")
+	}
+	config.Options.FilterSketch = true
+	for _, invalid := range []any{"rough", nil, []any{"rough", "rough"}, []any{"rough", "unknown"}, []any{1}} {
+		metadata["classifications"] = invalid
+		if err := validateManifest(input, m); err == nil {
+			t.Fatalf("invalid classifications accepted: %v", invalid)
+		}
+	}
+}
 func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 	f := newFixture(t, true)
 	f.crawl("crawl")
@@ -647,7 +669,7 @@ func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 	if e != nil || number(v["selected_image_count"]) != 2 || number(v["decided_group_count"]) != 0 {
 		t.Fatal(v, e)
 	}
-	f.exec("UPDATE crawl_review_images SET metadata_json=? WHERE id='image-1'", `{"w":800,"h":600,"classification":"rough","secret":"hidden"}`)
+	f.exec("UPDATE crawl_review_images SET metadata_json=? WHERE id='image-1'", `{"w":800,"h":600,"classifications":["monochrome","rough"],"secret":"hidden"}`)
 	for _, test := range []struct {
 		query  string
 		status int
@@ -657,13 +679,15 @@ func TestDecisionTransactionPaginationClassificationAndHTTP(t *testing.T) {
 			t.Fatalf("%s: %d %s", test.query, w.Code, w.Body.String())
 		}
 	}
-	w := f.request("GET", "/api/v1/crawls/crawl/review?view=desktop&classification=rough", "")
-	if strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "relative_path") || !strings.Contains(w.Body.String(), `"classification":"rough"`) {
-		t.Fatal(w.Body.String())
+	for _, reason := range []string{"rough", "monochrome"} {
+		w := f.request("GET", "/api/v1/crawls/crawl/review?view=desktop&classification="+reason, "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "hidden") || strings.Contains(w.Body.String(), "relative_path") || !strings.Contains(w.Body.String(), `"classifications":["monochrome","rough"]`) {
+			t.Fatal(w.Body.String())
+		}
 	}
 	for _, body := range []string{`{"groups":[]}`, `{"groups":[{"group_id":"group","selected_image_ids":["image-1","image-1"]}]}`, `{"groups":[{"group_id":"group","selected_image_ids":[],"extra":true}]}`} {
-		w = f.request("PUT", "/api/v1/crawls/crawl/review/decisions", body)
-		if w.Code != 422 {
+		w := f.request("PUT", "/api/v1/crawls/crawl/review/decisions", body)
+		if w.Code != 410 || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
@@ -755,6 +779,30 @@ func TestCleanFilterCapabilitiesAreIndependent(t *testing.T) {
 	}
 }
 
+func TestT04ExactAndCompressionDedupValidation(t *testing.T) {
+	var parsed FilterOptions
+	raw := `{"exact_dedup":true,"compression_dedup":false,"filter_monochrome":false,"filter_sketch":false,"filter_character":false,"similarity_groups":false,"reference_asset_ids":[]}`
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("expected split exact/compression options to unmarshal: %v", err)
+	}
+	if !parsed.EffectiveExactDedup() || parsed.EffectiveCompressionDedup() || !parsed.BasicDedup {
+		t.Fatalf("unexpected effective flags: %+v", parsed)
+	}
+	// Explicit compression_dedup=true with NoSSCD must fail with 409 review_model_unavailable.
+	tr, fl := true, false
+	s := &Service{deps: Dependencies{Dedup: Settings{NoSSCD: true, NoDINO: true}}}
+	_, err := s.prepareReferences(context.Background(), &FilterConfig{Options: FilterOptions{
+		BasicDedup: true, ExactDedup: &tr, CompressionDedup: &tr, ReferenceAssetIDs: []string{},
+	}})
+	expectCode(t, err, "review_model_unavailable")
+	// L0-only exact_dedup=true with compression_dedup=false must succeed even when NoSSCD && NoDINO!
+	if _, err := s.prepareReferences(context.Background(), &FilterConfig{Options: FilterOptions{
+		BasicDedup: true, ExactDedup: &tr, CompressionDedup: &fl, ReferenceAssetIDs: []string{},
+	}}); err != nil {
+		t.Fatalf("expected L0-only exact dedup to succeed with zero models: %v", err)
+	}
+}
+
 func waitFile(t *testing.T, path string) string {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -795,10 +843,17 @@ func TestStopKillsProcessGroupAndPreventsLateWrites(t *testing.T) {
 	if e = syscall.Kill(pid, 0); !errors.Is(e, syscall.ESRCH) {
 		t.Fatal("leader remains", pid, e)
 	}
-	// A killed orphan may briefly be a zombie until PID 1 reaps it.
-	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
-	if len(data) > 0 && !strings.Contains(string(data), ") Z ") {
-		t.Fatal("child remains running", string(data))
+	// A killed orphan may briefly finish exiting or remain a zombie until PID 1 reaps it.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
+		if len(data) == 0 || strings.Contains(string(data), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child remains running", string(data))
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	_, e = f.s.RetryCrawl(f.ctx, "crawl")
 	if !errors.Is(e, context.Canceled) {
@@ -1059,5 +1114,63 @@ func TestDatasetNonDestructiveReviewAndStandaloneGalleryIsolation(t *testing.T) 
 	}
 	if _, e = os.Stat(filepath.Join(f.root, "d.jpg")); e != nil {
 		t.Fatalf("expected d.jpg restored to disk, got %v", e)
+	}
+}
+
+func TestT01CrawlReviewRetiredAndAmbiguousSidecarProtected(t *testing.T) {
+	f := newFixture(t, true)
+	f.crawl("crawl")
+	f.file("same.png")
+	f.file("same.jpg")
+	if e := os.WriteFile(filepath.Join(f.root, "same.txt"), []byte("shared caption"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	f.file("solo.png")
+	if e := os.WriteFile(filepath.Join(f.root, "solo.txt"), []byte("solo caption"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	// All crawl review HTTP mutation routes return 410 crawl_review_retired; GET stays read-only.
+	for _, req := range [][2]string{
+		{"POST", "/api/v1/crawls/crawl/review/start"},
+		{"POST", "/api/v1/crawls/crawl/review/retry"},
+		{"POST", "/api/v1/crawls/crawl/review/apply"},
+		{"PUT", "/api/v1/crawls/crawl/review/decisions"},
+	} {
+		w := f.request(req[0], req[1], `{}`)
+		if w.Code != 410 || !strings.Contains(w.Body.String(), `"crawl_review_retired"`) {
+			t.Fatalf("%s %s: got %d %s", req[0], req[1], w.Code, w.Body.String())
+		}
+	}
+	if w := f.request("GET", "/api/v1/crawls/crawl/review", ""); w.Code != 200 {
+		t.Fatalf("GET historical crawl review should stay readable: %d %s", w.Code, w.Body.String())
+	}
+	// Defense-in-depth T01: even if internal rejectCrawl runs on historical recovery, an ambiguous
+	// shared .txt sidecar is NEVER stolen away from a surviving peer image (same.jpg).
+	f.exec("INSERT INTO crawl_reviews(batch_id,status,created_at,updated_at) VALUES('crawl','applying',1,1)")
+	f.exec("INSERT INTO crawl_review_groups(batch_id,id,ordinal,kind,decided,created_at,updated_at) VALUES('crawl','g',1,'duplicate',1,1,1)")
+	f.exec("INSERT INTO crawl_review_images(batch_id,id,group_id,ordinal,relative_path,selected,disposition,final_relative_path,created_at,updated_at) VALUES('crawl','im1','g',1,'same.png',0,'pending','',1,1),('crawl','im2','g',2,'solo.png',0,'pending','',1,1)")
+	r, e := openRoot(f.root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.close()
+	finalSame, e := f.s.rejectCrawl(f.ctx, identity{"crawl", false}, Row{"id": "im1", "relative_path": "same.png", "final_relative_path": ""}, r)
+	if e != nil || finalSame != "duplicates/same.png" {
+		t.Fatalf("rejectCrawl same.png: final=%q err=%v", finalSame, e)
+	}
+	// Ambiguous same.txt MUST stay next to surviving same.jpg and NOT appear in duplicates/.
+	if data, e := os.ReadFile(filepath.Join(f.root, "same.txt")); e != nil || string(data) != "shared caption" {
+		t.Fatalf("ambiguous same.txt was moved or corrupted: data=%q err=%v", string(data), e)
+	}
+	if _, e := os.Stat(filepath.Join(f.root, "duplicates/same.txt")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("ambiguous same.txt should not be in duplicates/: %v", e)
+	}
+	// Unambiguous solo.txt still moves with solo.png.
+	finalSolo, e := f.s.rejectCrawl(f.ctx, identity{"crawl", false}, Row{"id": "im2", "relative_path": "solo.png", "final_relative_path": ""}, r)
+	if e != nil || finalSolo != "duplicates/solo.png" {
+		t.Fatalf("rejectCrawl solo.png: final=%q err=%v", finalSolo, e)
+	}
+	if data, e := os.ReadFile(filepath.Join(f.root, "duplicates/solo.txt")); e != nil || string(data) != "solo caption" {
+		t.Fatalf("unambiguous solo.txt did not move: data=%q err=%v", string(data), e)
 	}
 }

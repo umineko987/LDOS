@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -443,22 +442,22 @@ func TestQueueFilteringAndCompletion(t *testing.T) {
 	}
 }
 
-func schemaLayout(t *testing.T, s *Store) map[string]any {
+func schemaLayout(t *testing.T, db *sql.DB) map[string]any {
 	t.Helper()
-	tables, err := queryMaps(testContext, s.reader, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+	tables, err := queryMaps(testContext, db, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
 	check(t, err)
 	layout := map[string]any{}
 	for _, table := range tables {
 		name := table["name"].(string)
-		cols, err := queryMaps(testContext, s.reader, "PRAGMA table_info("+name+")")
+		cols, err := queryMaps(testContext, db, "PRAGMA table_info("+name+")")
 		check(t, err)
-		fks, err := queryMaps(testContext, s.reader, "PRAGMA foreign_key_list("+name+")")
+		fks, err := queryMaps(testContext, db, "PRAGMA foreign_key_list("+name+")")
 		check(t, err)
-		indexes, err := queryMaps(testContext, s.reader, "PRAGMA index_list("+name+")")
+		indexes, err := queryMaps(testContext, db, "PRAGMA index_list("+name+")")
 		check(t, err)
 		for _, index := range indexes {
 			delete(index, "seq")
-			index["columns"], err = queryMaps(testContext, s.reader, "PRAGMA index_xinfo("+index["name"].(string)+")")
+			index["columns"], err = queryMaps(testContext, db, "PRAGMA index_xinfo("+index["name"].(string)+")")
 			check(t, err)
 		}
 		sort.Slice(indexes, func(i, j int) bool { return indexes[i]["name"].(string) < indexes[j]["name"].(string) })
@@ -468,43 +467,65 @@ func schemaLayout(t *testing.T, s *Store) map[string]any {
 }
 
 func TestLegacySchemaAndTaskOracle(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("test-only legacy oracle requires python3")
-	}
+	// Capture the v18 layout before Open migrates the same database below.
 	path := filepath.Join(t.TempDir(), "legacy.sqlite")
-	output, err := exec.Command(python, "-B", "testdata/legacy_fixture.py", path).CombinedOutput()
-	if err != nil {
-		t.Fatalf("legacy fixture: %v\n%s", err, output)
+	snapshot, err := os.ReadFile("testdata/legacy_v18.sql")
+	check(t, err)
+	db, err := sql.Open("sqlite", databaseDSN(path, false))
+	check(t, err)
+	_, err = db.ExecContext(testContext, string(snapshot))
+	check(t, err)
+	wantLayout := schemaLayout(t, db)
+	check(t, db.Close())
+
+	output, err := os.ReadFile("testdata/legacy_task.json")
+	check(t, err)
+	var expected struct {
+		Trace []any          `json:"trace"`
+		Task  map[string]any `json:"task"`
 	}
-	var expected map[string]any
 	check(t, json.Unmarshal(output, &expected))
 	s := openTestStore(t)
-	layout := schemaLayout(t, s)
-	wantLayout := expected["layout"].(map[string]any)
+	layout := schemaLayout(t, s.reader)
 	// Native tables are additive. Caption batch ownership intentionally changes
 	// in v19 and is checked separately by the caption migration test.
-	for _, name := range []string{"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches"} {
+	for _, name := range []string{
+		"danbooru_import_items", "danbooru_collect_requests", "gallery_asset_keeps", "dataset_triage_undo_batches",
+		"dataset_pinned_assets", "trash_batches", "dataset_stage_state", "dataset_run_findings", "dataset_captions",
+		"gallery_asset_provenance",
+		"dataset_subscriptions", "dataset_subscription_items", "dataset_subscription_runs",
+		"dataset_subscription_startup",
+	} {
 		if _, ok := layout[name]; !ok {
 			t.Fatalf("missing native table %s", name)
 		}
 		delete(layout, name)
 	}
-	if gr, ok := layout["gallery_reviews"].(map[string]any); ok {
-		cols, _ := gr["columns"].([]map[string]any)
-		filtered := make([]map[string]any, 0, len(cols))
-		found := false
-		for _, c := range cols {
-			if c["name"] == "non_destructive" {
-				found = true
-				continue
+	for _, add := range []struct{ table, column string }{
+		{"gallery_reviews", "non_destructive"},
+		{"datasets", "lifecycle_state"},
+		{"datasets", "caption_revision"},
+		{"gallery_assets", "prose_relative_path"}, {"gallery_assets", "prose_size_bytes"},
+		{"gallery_assets", "prose_modified_ns"}, {"gallery_assets", "prose_sha256"},
+		{"gallery_assets", "prose_version"}, {"gallery_assets", "prose_state"},
+		{"gallery_file_operation_items", "has_prose"}, {"gallery_file_operation_items", "expected_prose_version"},
+	} {
+		if tbl, ok := layout[add.table].(map[string]any); ok {
+			cols, _ := tbl["columns"].([]map[string]any)
+			filtered := make([]map[string]any, 0, len(cols))
+			found := false
+			for _, c := range cols {
+				if c["name"] == add.column {
+					found = true
+					continue
+				}
+				filtered = append(filtered, c)
 			}
-			filtered = append(filtered, c)
+			if !found {
+				t.Fatalf("missing additive column %s.%s", add.table, add.column)
+			}
+			tbl["columns"] = filtered
 		}
-		if !found {
-			t.Fatal("missing additive column gallery_reviews.non_destructive")
-		}
-		gr["columns"] = filtered
 	}
 	delete(layout, "caption_batches")
 	delete(wantLayout, "caption_batches")
@@ -573,17 +594,16 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	rows, err := s.ListTasks(testContext, "cancelled", "example", 0, -1)
 	check(t, err)
 	trace = append(trace, rows)
-	wantTrace := expected["trace"].([]any)
-	if len(trace) != len(wantTrace) {
+	if len(trace) != len(expected.Trace) {
 		t.Fatal("trace length differs")
 	}
-	for i, want := range wantTrace {
+	for i, want := range expected.Trace {
 		t.Run(fmt.Sprintf("operation_%d", i), func(t *testing.T) { equalJSON(t, trace[i], want) })
 	}
 	legacy, err := Open(path)
 	check(t, err)
 	defer legacy.Close()
-	equalJSON(t, get(t, legacy, "legacy-task"), expected["task"])
+	equalJSON(t, get(t, legacy, "legacy-task"), expected.Task)
 	for _, table := range []string{"datasets", "gallery_review_presets"} {
 		rows, err := queryMaps(testContext, legacy.reader, "SELECT * FROM "+table)
 		check(t, err)

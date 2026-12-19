@@ -121,7 +121,7 @@ func TestSubmitDeferredSourcesCountAddressesNotEstimatedDownloads(t *testing.T) 
 		{Source: SourceSpec{Site: "danbooru", Kind: "search", Query: "tag"}, Range: SubmitRange{Mode: "all"}},
 		{Source: SourceSpec{Site: "pixiv", Kind: "timeline", URL: "https://www.pixiv.net/users/42/artworks"}, Range: SubmitRange{Mode: "top_n", TopN: 50}},
 		{Source: SourceSpec{Site: "exhentai", Kind: "eh_gallery", URL: "https://exhentai.org/g/42/0123456789/", Total: intPtr(5)}, Range: SubmitRange{Mode: "all"}},
-	}})
+	}}, false)
 	if err != nil || plan.QueuedSources != 3 || plan.QueuedCount != 0 || len(plan.CrawlBody) == 0 {
 		t.Fatalf("source-level submit: %+v err=%v", plan, err)
 	}

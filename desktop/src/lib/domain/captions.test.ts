@@ -21,7 +21,7 @@ import {
   tagCategory,
 } from "./captions.ts";
 
-// 和 gallery-dl-backend/tests/test_caption_tags.py 同一组样例：两边的规则必须一致。
+// 预览和后端写入应遵循相同的标签分隔与去重规则。
 describe("parseCaption / formatCaption", () => {
   it("去首尾空白、丢空标签、重复只留第一次", () => {
     expect(parseCaption("  1girl,solo ,, long hair\nsolo,\r\n smile , 1girl ")).toEqual(["1girl", "solo", "long hair", "smile"]);

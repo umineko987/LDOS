@@ -4,7 +4,7 @@ umask 077
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(CDPATH= cd -- "$script_dir/.." && pwd)"
-backend_pyproject="$root_dir/gallery-dl-backend/pyproject.toml"
+pyproject="$root_dir/pyproject.toml"
 uv_version="0.12.1"
 mode="check"
 
@@ -28,8 +28,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -f "$backend_pyproject" ]] || {
-    printf '错误：依赖事实来源不存在：%s\n' "$backend_pyproject" >&2
+[[ -f "$pyproject" ]] || {
+    printf '错误：依赖事实来源不存在：%s\n' "$pyproject" >&2
     exit 1
 }
 
@@ -136,35 +136,30 @@ compile_lock() {
 }
 
 compile_lock \
-    backend \
-    "$root_dir/gallery-dl-backend/requirements.txt" \
-    "" \
-    "$backend_pyproject"
-compile_lock \
     test \
-    "$root_dir/gallery-dl-backend/requirements-test.txt" \
+    "$root_dir/requirements-test.txt" \
     "" \
-    --group "$backend_pyproject:test"
+    --group "$pyproject:test"
 compile_lock \
     dedup-common \
     "$root_dir/requirements-dedup-common.txt" \
     "" \
-    --group "$backend_pyproject:dedup-common"
+    --group "$pyproject:dedup-common"
 compile_lock \
     dedup-cpu \
     "$root_dir/requirements-dedup-cpu.txt" \
     cpu \
-    --group "$backend_pyproject:dedup-cpu"
+    --group "$pyproject:dedup-cpu"
 compile_lock \
     tagger-cpu \
     "$root_dir/requirements-tagger-cpu.txt" \
     cpu \
-    --group "$backend_pyproject:tagger-torch"
+    --group "$pyproject:tagger-torch"
 compile_lock \
     dedup-cuda \
     "$root_dir/requirements-dedup-cuda.txt" \
     cu128 \
-    --group "$backend_pyproject:dedup-cuda"
+    --group "$pyproject:dedup-cuda"
 
 if grep -Eiq '^[[:space:]]*(nvidia-|triton([=[:space:]]|$)|pytorch-triton|cuda[-_])' \
     "$root_dir/requirements-dedup-cpu.txt"; then

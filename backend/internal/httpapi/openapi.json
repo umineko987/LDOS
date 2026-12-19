@@ -2952,8 +2952,12 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/crawls/{batch_id}/review/decisions": {
@@ -3023,8 +3027,12 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/crawls/{batch_id}/review/apply": {
@@ -3084,8 +3092,12 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/crawls/{batch_id}/review/retry": {
@@ -3145,8 +3157,12 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "旧版独立爬取物理审核已退役（crawl_review_retired），请使用数据集清洗/去重阶段或图库安全回收。"
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/crawls/{batch_id}/review/images/{image_id}": {
@@ -4192,6 +4208,27 @@
             }
           },
           {
+            "name": "trash_action",
+            "in": "query",
+            "required": false,
+            "description": "当该来源存在未处理回收批时的处置方式：restore 先全部恢复后注销，purge 永久清除后注销。",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "restore",
+                    "purge"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trash Action"
+            }
+          },
+          {
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
@@ -4228,6 +4265,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "来源仍有未处理的回收站批次（source_has_trashed_items），需指定 trash_action=restore 或 trash_action=purge。"
           }
         }
       }
@@ -6534,6 +6574,26 @@
               ],
               "title": "If-None-Match"
             }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "content",
+                    "style"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Atlas projection lens: content (DINOv2 default) or style (Kaloscope)."
           }
         ],
         "responses": {
@@ -6576,6 +6636,26 @@
               "type": "string",
               "title": "Dataset Id"
             }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "content",
+                    "style"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Atlas projection lens: content (DINOv2 default) or style (Kaloscope)."
           }
         ],
         "requestBody": {
@@ -6632,6 +6712,26 @@
               "type": "string",
               "title": "Dataset Id"
             }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "content",
+                    "style"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Atlas projection lens: content (DINOv2 default) or style (Kaloscope)."
           }
         ],
         "responses": {
@@ -6813,6 +6913,26 @@
               ],
               "title": "If-None-Match"
             }
+          },
+          {
+            "name": "lens",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "content",
+                    "style"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Atlas projection lens: content (DINOv2 default) or style (Kaloscope)."
           }
         ],
         "responses": {
@@ -6986,6 +7106,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7036,6 +7168,18 @@
             "schema": {
               "type": "string",
               "title": "Asset Id"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7122,6 +7266,55 @@
         }
       }
     },
+    "/api/v1/gallery/sources/{source_id}/captions/prose-ops": {
+      "post": {
+        "summary": "Replace text or clean prose annotations",
+        "operationId": "run_source_prose_ops",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseOpsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionBatchResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/gallery/sources/{source_id}/caption-batches": {
       "get": {
         "summary": "List Gallery Source Caption Batches",
@@ -7146,6 +7339,18 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7327,6 +7532,18 @@
               ],
               "title": "If-None-Match"
             }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
           }
         ],
         "responses": {
@@ -7377,6 +7594,18 @@
             "schema": {
               "type": "string",
               "title": "Asset Id"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -7463,6 +7692,104 @@
         }
       }
     },
+    "/api/v1/datasets/{dataset_id}/captions/prose-ops": {
+      "post": {
+        "summary": "Replace text or clean prose annotations",
+        "operationId": "run_dataset_prose_ops",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseOpsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionBatchResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/captions/import-prose": {
+      "post": {
+        "summary": "Preview or import prose annotations",
+        "operationId": "import_dataset_prose",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProseImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProseImportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{dataset_id}/caption-batches": {
       "get": {
         "summary": "List Dataset Caption Batches",
@@ -7487,6 +7814,18 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
             }
           }
         ],
@@ -9787,6 +10126,1776 @@
           }
         }
       }
+    },
+    "/api/v1/datasets/{dataset_id}/stages/{stage}/decisions": {
+      "delete": {
+        "summary": "Clear Dataset Stage Decisions",
+        "description": "清除指定阶段的人工覆盖决定，使该阶段重新遵循当前有效机器分析结果。",
+        "operationId": "clear_dataset_stage_decisions_api_v1_datasets__dataset_id__stages__stage__decisions_delete",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "stage",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "collect",
+                "clean",
+                "dedup",
+                "tag",
+                "export"
+              ],
+              "title": "Stage"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetDecisionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/captions/sync-to-gallery": {
+      "post": {
+        "summary": "Sync Dataset Captions To Gallery",
+        "description": "显式将数据集私有标注覆盖层（dataset_captions）写回到图库原盘同名 .txt 文件。",
+        "operationId": "sync_dataset_captions_to_gallery_api_v1_datasets__dataset_id__captions_sync_to_gallery_post",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Id"
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tags",
+                "prose"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CaptionSyncToGalleryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionSyncToGalleryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/status": {
+      "get": {
+        "summary": "Get Three-Tier Knowledge Status",
+        "operationId": "get_knowledge_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/pack/check": {
+      "post": {
+        "summary": "Check the official offline knowledge pack version",
+        "operationId": "check_knowledge_pack",
+        "responses": {
+          "200": {
+            "description": "Knowledge status with the latest compatible pack version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/pack/install": {
+      "post": {
+        "summary": "Install or Update Offline Knowledge Pack",
+        "operationId": "install_knowledge_pack",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeInstallPackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/pack": {
+      "delete": {
+        "summary": "Remove Offline Knowledge Pack",
+        "operationId": "remove_knowledge_pack",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/entities/search": {
+      "get": {
+        "summary": "Search Characters, Artists, and Personal Cards",
+        "operationId": "search_knowledge_entities",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "",
+                "character",
+                "artist",
+                "style"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeEntitySearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/entities/{kind}/{tag}": {
+      "get": {
+        "summary": "Get Merged Three-Tier Entity Profile",
+        "operationId": "get_knowledge_entity",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "character",
+                "artist"
+              ]
+            }
+          },
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeEntityProfile"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/entities/{kind}/{tag}/refresh": {
+      "post": {
+        "summary": "Refresh Entity Live from Danbooru into Tier 2 Cache",
+        "operationId": "refresh_knowledge_entity",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "character",
+                "artist"
+              ]
+            }
+          },
+          {
+            "name": "tag",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeEntityProfile"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/tags/resolve": {
+      "post": {
+        "summary": "Batch Resolve Tags Across All Three Knowledge Tiers",
+        "operationId": "resolve_knowledge_tags",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeResolveTagsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeResolveTagsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/personal/overrides": {
+      "get": {
+        "summary": "List Personal Tag Slot Overrides",
+        "operationId": "list_knowledge_personal_overrides",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalOverrideList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Upsert Personal Tag Slot Override",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgePersonalOverrideUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalOverride"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "put_knowledge_personal_override"
+      },
+      "post": {
+        "summary": "Upsert Personal Tag Slot Override",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgePersonalOverrideUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalOverride"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "post_knowledge_personal_override"
+      },
+      "delete": {
+        "summary": "Delete Personal Tag Slot Override",
+        "operationId": "delete_knowledge_personal_override",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDeleteOverrideResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/personal/cards": {
+      "get": {
+        "summary": "List Personal Entity Cards",
+        "operationId": "list_knowledge_personal_cards",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "",
+                "character",
+                "style",
+                "concept"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalCardList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Personal Entity Card",
+        "operationId": "create_knowledge_personal_card",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgePersonalCard"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalCard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/personal/cards/{id}": {
+      "get": {
+        "summary": "Get Personal Entity Card",
+        "operationId": "get_knowledge_personal_card",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalCard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Personal Entity Card",
+        "operationId": "update_knowledge_personal_card",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgePersonalCard"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePersonalCard"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Personal Entity Card",
+        "operationId": "delete_knowledge_personal_card",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDeleteCardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/provenance": {
+      "get": {
+        "summary": "Get Active Dataset Members Provenance Projections and Summary",
+        "operationId": "get_dataset_provenance",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetProvenanceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/audit/same-face": {
+      "get": {
+        "summary": "Get Cached Reverse-CCIP Same-Face Audit Result",
+        "operationId": "get_dataset_same_face_audit",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameFaceAuditResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Run Reverse-CCIP Same-Face Audit",
+        "operationId": "run_dataset_same_face_audit",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SameFaceAuditRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameFaceAuditResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/clean/recommend-anchors": {
+      "post": {
+        "summary": "Recommend CCIP Reference Anchors for Character Clean Stage",
+        "operationId": "recommend_dataset_ccip_anchors",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RecommendAnchorsRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendAnchorsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions": {
+      "get": {
+        "summary": "List dataset subscription sources and summary",
+        "operationId": "list_dataset_subscriptions",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionListResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Set startup checks for overdue subscriptions in this dataset",
+        "operationId": "patch_dataset_subscription_settings",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "auto_check": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "auto_check"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Subscription settings updated"
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create one or more dataset subscription sources",
+        "operationId": "create_dataset_subscriptions",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionBatchCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionBatchCreateResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}": {
+      "patch": {
+        "summary": "Update a dataset subscription source",
+        "operationId": "patch_dataset_subscription",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subscription_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a dataset subscription source",
+        "operationId": "delete_dataset_subscription",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subscription_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/check": {
+      "post": {
+        "summary": "Start asynchronous incremental check for dataset subscriptions",
+        "operationId": "start_dataset_subscription_check",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCheckStartResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/check/cancel": {
+      "post": {
+        "summary": "Cancel an active dataset subscription check job",
+        "operationId": "cancel_dataset_subscription_check",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCheckCancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCheckCancelResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox": {
+      "get": {
+        "summary": "List paginated subscription inbox items for a dataset",
+        "operationId": "list_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "queued",
+                "collected",
+                "ignored"
+              ]
+            }
+          },
+          {
+            "name": "subscription_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/collect": {
+      "post": {
+        "summary": "Collect selected subscription inbox items into the dataset",
+        "operationId": "collect_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInboxCollectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxCollectResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/inbox/decision": {
+      "post": {
+        "summary": "Ignore or restore selected subscription inbox items",
+        "operationId": "decide_dataset_subscription_inbox",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInboxDecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionInboxDecisionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/subscriptions/{subscription_id}/runs": {
+      "get": {
+        "summary": "List recent check runs for a dataset subscription",
+        "operationId": "list_dataset_subscription_runs",
+        "parameters": [
+          {
+            "name": "dataset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subscription_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionRunListResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10279,6 +12388,10 @@
               "worker_missing"
             ],
             "title": "Reason"
+          },
+          "kaloscope_installed": {
+            "type": "boolean",
+            "title": "Kaloscope Installed"
           }
         },
         "type": "object",
@@ -10513,6 +12626,66 @@
           "caption_writable": {
             "type": "boolean",
             "description": "Whether the asset is eligible as input to the export stage; this does not guarantee that a caption can be written."
+          },
+          "style_centroid_distance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -10715,6 +12888,62 @@
                 "type": "null"
               }
             ]
+          },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtlasLatestRunInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "showing_previous": {
+            "type": "boolean",
+            "title": "Showing Previous",
+            "default": false
+          },
+          "lens": {
+            "type": "string",
+            "enum": [
+              "content",
+              "style"
+            ],
+            "title": "Lens"
+          },
+          "style_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtlasStyleSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "top_artists": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasTopArtist"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "era_drift": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AtlasEraDrift"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -10794,6 +13023,14 @@
             },
             "type": "object",
             "title": "Counts"
+          },
+          "lens": {
+            "type": "string",
+            "enum": [
+              "content",
+              "style"
+            ],
+            "title": "Lens"
           }
         },
         "type": "object",
@@ -10837,6 +13074,22 @@
               }
             ],
             "title": "Perplexity"
+          },
+          "lens": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "content",
+                  "style"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lens",
+            "description": "Atlas embedding lens: content (default DINOv2) or style (Kaloscope)."
           }
         },
         "additionalProperties": false,
@@ -10987,6 +13240,14 @@
           },
           "delta": {
             "$ref": "#/components/schemas/AtlasDelta"
+          },
+          "lens": {
+            "type": "string",
+            "enum": [
+              "content",
+              "style"
+            ],
+            "title": "Lens"
           }
         },
         "type": "object",
@@ -11269,6 +13530,13 @@
           "can_undo": {
             "type": "boolean",
             "title": "Can Undo"
+          },
+          "track": {
+            "type": "string",
+            "enum": [
+              "tags",
+              "prose"
+            ]
           }
         },
         "type": "object",
@@ -11285,6 +13553,117 @@
           "can_undo"
         ],
         "title": "CaptionBatchSummary"
+      },
+      "ProseOpsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "cleanup"
+            ]
+          },
+          "find": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50000
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "expected_versions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "action",
+          "dry_run"
+        ]
+      },
+      "ProseImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "caption",
+              "txt",
+              "jsonl"
+            ]
+          },
+          "include_layout": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "preview_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "format",
+          "dry_run"
+        ]
+      },
+      "ProseImportResult": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CaptionBatchResult"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "preview_token": {
+                "type": "string"
+              },
+              "unmatched_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ambiguous_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "layout_skipped": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tags_skipped": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "preview_token",
+              "unmatched_count",
+              "ambiguous_count",
+              "layout_skipped",
+              "tags_skipped"
+            ]
+          }
+        ]
       },
       "CaptionDiffSample": {
         "properties": {
@@ -11419,6 +13798,11 @@
           "version": {
             "type": "string",
             "title": "Version"
+          },
+          "overlay": {
+            "type": "boolean",
+            "title": "Overlay",
+            "default": false
           }
         },
         "type": "object",
@@ -11468,6 +13852,11 @@
           "version": {
             "type": "string",
             "title": "Version"
+          },
+          "overlay": {
+            "type": "boolean",
+            "title": "Overlay",
+            "default": false
           }
         },
         "type": "object",
@@ -11973,6 +14362,22 @@
             "minimum": 0.0,
             "title": "Sample Limit",
             "default": 20
+          },
+          "expected_versions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "minLength": 1
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Versions"
           }
         },
         "additionalProperties": false,
@@ -12097,20 +14502,18 @@
             "type": "boolean",
             "title": "Trashed"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           },
           "quality": {
             "$ref": "#/components/schemas/TriageQualityResponse"
@@ -12173,6 +14576,7 @@
               ]
             },
             "type": "array",
+            "uniqueItems": true,
             "title": "Reasons"
           }
         },
@@ -12193,7 +14597,7 @@
           "selected",
           "disposition",
           "trashed",
-          "classification",
+          "classifications",
           "quality",
           "review_metrics",
           "decision",
@@ -13466,7 +15870,8 @@
                 "type": "null"
               }
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "来源汇总状态：pending、running、succeeded、completed_with_errors、cancelled、partially_cancelled。"
           },
           "pre_dedup_skipped_count": {
             "anyOf": [
@@ -14185,13 +16590,15 @@
             "type": "string",
             "enum": [
               "source_offline",
-              "caption_unreadable"
+              "caption_unreadable",
+              "prose_unreadable",
+              "missing_prose"
             ],
             "title": "Code"
           },
           "count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Count"
           },
           "ids": {
@@ -14297,32 +16704,32 @@
           },
           "total_items": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Items"
           },
           "staged_items": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Staged Items"
           },
           "image_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Bytes"
           },
           "txt_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Txt Bytes"
           },
           "total_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Bytes"
           },
           "copied_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Copied Bytes"
           },
           "error_code": {
@@ -14385,6 +16792,14 @@
               }
             ],
             "title": "Finished At"
+          },
+          "prose_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "metadata_bytes": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "type": "object",
@@ -14481,6 +16896,55 @@
           "underscore_to_space": {
             "type": "boolean",
             "title": "Underscore To Space"
+          },
+          "caption_mode": {
+            "type": "string",
+            "enum": [
+              "separate_files",
+              "tags_txt",
+              "nl_txt",
+              "hybrid_txt"
+            ]
+          },
+          "include_metadata_jsonl": {
+            "type": "boolean"
+          },
+          "hybrid_separator": {
+            "type": "string",
+            "enum": [
+              "newline",
+              "period"
+            ]
+          },
+          "hybrid_order": {
+            "type": "string",
+            "enum": [
+              "tags_first",
+              "nl_first"
+            ]
+          },
+          "hybrid_tags": {
+            "type": "string",
+            "enum": [
+              "full_cleaned",
+              "anchors_only"
+            ]
+          },
+          "missing_prose": {
+            "type": "string",
+            "enum": [
+              "block",
+              "empty",
+              "fallback_tags"
+            ]
+          },
+          "nl_trigger_placement": {
+            "type": "string",
+            "enum": [
+              "none",
+              "prefix",
+              "suffix"
+            ]
           }
         },
         "type": "object",
@@ -14533,8 +16997,17 @@
           },
           "size_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Size Bytes"
+          },
+          "prose_output_relative_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prose_preview": {
+            "type": "string"
           }
         },
         "type": "object",
@@ -14584,32 +17057,32 @@
           },
           "image_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Count"
           },
           "caption_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Caption Count"
           },
           "image_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Image Bytes"
           },
           "txt_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Txt Bytes"
           },
           "total_bytes": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Total Bytes"
           },
           "collision_count": {
             "type": "integer",
-            "minimum": 0.0,
+            "minimum": 0,
             "title": "Collision Count"
           },
           "collisions": {
@@ -14632,6 +17105,18 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "prose_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prose_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "metadata_bytes": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "type": "object",
@@ -14674,8 +17159,8 @@
           },
           "repeats": {
             "type": "integer",
-            "maximum": 10000.0,
-            "minimum": 1.0,
+            "maximum": 10000,
+            "minimum": 1,
             "title": "Repeats",
             "default": 10
           },
@@ -14741,6 +17226,55 @@
             "type": "boolean",
             "title": "Dry Run",
             "default": false
+          },
+          "caption_mode": {
+            "type": "string",
+            "enum": [
+              "separate_files",
+              "tags_txt",
+              "nl_txt",
+              "hybrid_txt"
+            ]
+          },
+          "include_metadata_jsonl": {
+            "type": "boolean"
+          },
+          "hybrid_separator": {
+            "type": "string",
+            "enum": [
+              "newline",
+              "period"
+            ]
+          },
+          "hybrid_order": {
+            "type": "string",
+            "enum": [
+              "tags_first",
+              "nl_first"
+            ]
+          },
+          "hybrid_tags": {
+            "type": "string",
+            "enum": [
+              "full_cleaned",
+              "anchors_only"
+            ]
+          },
+          "missing_prose": {
+            "type": "string",
+            "enum": [
+              "block",
+              "empty",
+              "fallback_tags"
+            ]
+          },
+          "nl_trigger_placement": {
+            "type": "string",
+            "enum": [
+              "none",
+              "prefix",
+              "suffix"
+            ]
           }
         },
         "additionalProperties": false,
@@ -15315,6 +17849,25 @@
           "created_at": {
             "type": "number",
             "title": "Created At"
+          },
+          "root_kind": {
+            "type": "string",
+            "enum": [
+              "directory",
+              "asset"
+            ],
+            "title": "Root Kind"
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
           }
         },
         "type": "object",
@@ -17076,20 +19629,18 @@
             "type": "integer",
             "title": "H"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           }
         },
         "additionalProperties": true,
@@ -18343,17 +20894,47 @@
             "type": "object",
             "description": "Per-image source information when available; independent of the editable caption.",
             "properties": {
-              "site": {"type": "string"},
-              "work_id": {"type": "string"},
-              "page": {"type": "integer", "minimum": 1},
-              "quality": {"type": "string", "enum": ["original", "display"]},
-              "source_url": {"type": "string"},
-              "title": {"type": "string"},
-              "author": {"type": "string"},
-              "tags": {"type": "array", "items": {"type": "string"}},
-              "date": {"type": "string"}
+              "site": {
+                "type": "string"
+              },
+              "work_id": {
+                "type": "string"
+              },
+              "page": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "quality": {
+                "type": "string",
+                "enum": [
+                  "original",
+                  "display"
+                ]
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "date": {
+                "type": "string"
+              }
             },
-            "required": ["site", "work_id", "page"]
+            "required": [
+              "site",
+              "work_id",
+              "page"
+            ]
           },
           "asset_id": {
             "type": "string",
@@ -19562,6 +22143,11 @@
             "maxLength": 256,
             "title": "Display Name"
           },
+          "root_path": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "Root Path"
+          },
           "availability": {
             "type": "string",
             "enum": [
@@ -19956,7 +22542,7 @@
             "maxLength": 64,
             "minLength": 1,
             "title": "Kind",
-            "description": "tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | …"
+            "description": "tagger.prepare | tagger.tag | gallery.scan | crawl.batch | dedup.review | gallery.export | models.install | subscription.check | …"
           },
           "title": {
             "type": "string",
@@ -21839,11 +24425,12 @@
                 "dedup",
                 "completeness",
                 "monochrome",
-                "ccip"
+                "ccip",
+                "kaloscope-style"
               ]
             },
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 5,
             "minItems": 1,
             "title": "Models"
           }
@@ -23233,6 +25820,14 @@
             },
             "type": "array",
             "title": "Reference Asset Ids"
+          },
+          "exact_dedup": {
+            "type": "boolean",
+            "title": "Exact Dedup"
+          },
+          "compression_dedup": {
+            "type": "boolean",
+            "title": "Compression Dedup"
           }
         },
         "additionalProperties": true,
@@ -23909,6 +26504,28 @@
               }
             ],
             "title": "Reference Asset Ids"
+          },
+          "exact_dedup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Dedup"
+          },
+          "compression_dedup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compression Dedup"
           }
         },
         "additionalProperties": false,
@@ -25272,20 +27889,18 @@
             "type": "boolean",
             "title": "Trashed"
           },
-          "classification": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "rough",
-                  "monochrome"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Classification"
+          "classifications": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "monochrome",
+                "rough"
+              ]
+            },
+            "title": "Classifications"
           },
           "quality": {
             "$ref": "#/components/schemas/TriageQualityResponse"
@@ -25339,7 +27954,7 @@
           "selected",
           "disposition",
           "trashed",
-          "classification",
+          "classifications",
           "quality",
           "review_metrics",
           "decision",
@@ -26079,7 +28694,8 @@
             "type": "string"
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "search | timeline | pool | favorite_group | favorites | eh_search | eh_gallery | single_work"
           },
           "label": {
             "type": "string"
@@ -26188,7 +28804,10 @@
             }
           }
         },
-        "required": ["id", "name"],
+        "required": [
+          "id",
+          "name"
+        ],
         "title": "CollectArtistIdentity"
       },
       "CollectResolveRequest": {
@@ -26208,6 +28827,23 @@
             "items": {
               "type": "string"
             }
+          },
+          "entity_kind": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "artist",
+              "character",
+              "tag"
+            ]
+          },
+          "dataset_kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "style",
+              "concept"
+            ]
           }
         },
         "required": [
@@ -26248,6 +28884,15 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "resolved_entity": {
+            "$ref": "#/components/schemas/CollectResolvedEntity"
+          },
+          "entity_candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeEntitySearchResult"
             }
           }
         },
@@ -26291,7 +28936,9 @@
             "$ref": "#/components/schemas/CollectSourceSpec"
           }
         },
-        "required": ["source"],
+        "required": [
+          "source"
+        ],
         "title": "CollectCountRequest"
       },
       "CollectCountResponse": {
@@ -26299,12 +28946,17 @@
         "additionalProperties": false,
         "properties": {
           "total": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0,
             "description": "Number of matching posts, or null if the upstream count is unavailable."
           }
         },
-        "required": ["total"],
+        "required": [
+          "total"
+        ],
         "title": "CollectCountResponse"
       },
       "CollectBrowseItem": {
@@ -26614,6 +29266,2792 @@
           "skipped_count"
         ],
         "title": "CollectSubmitResponse"
+      },
+      "AtlasLatestRunInfo": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "empty": {
+            "type": "boolean",
+            "title": "Empty"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/AtlasSkipped"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "lens": {
+            "type": "string",
+            "enum": [
+              "content",
+              "style"
+            ],
+            "title": "Lens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "options",
+          "counts",
+          "empty",
+          "skipped"
+        ],
+        "title": "AtlasLatestRunInfo"
+      },
+      "CaptionSyncStats": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Total"
+          },
+          "overlay": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Overlay"
+          },
+          "changed": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Changed"
+          },
+          "new": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "New"
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Unchanged"
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Skipped"
+          },
+          "conflicts": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Conflicts"
+          },
+          "written": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Written"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "overlay",
+          "changed",
+          "new",
+          "unchanged",
+          "skipped",
+          "conflicts",
+          "written",
+          "failed"
+        ],
+        "title": "CaptionSyncStats"
+      },
+      "CaptionSyncToGalleryRequest": {
+        "properties": {
+          "asset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 50000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Ids"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "sample_limit": {
+            "type": "integer",
+            "maximum": 200,
+            "minimum": 0,
+            "title": "Sample Limit",
+            "default": 20
+          },
+          "preview_token": {
+            "type": "string",
+            "description": "Required when applying. Use the token from the latest dry run for this track."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CaptionSyncToGalleryRequest",
+        "required": [
+          "dry_run"
+        ]
+      },
+      "CaptionSyncToGalleryResponse": {
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/CaptionSyncStats"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionDiffSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionReportItem"
+            },
+            "type": "array",
+            "title": "Failed"
+          },
+          "preview_token": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset_id",
+          "dry_run",
+          "stats",
+          "samples",
+          "skipped",
+          "conflicts",
+          "failed",
+          "preview_token"
+        ],
+        "title": "CaptionSyncToGalleryResponse"
+      },
+      "AtlasStyleSummary": {
+        "type": "object",
+        "title": "AtlasStyleSummary",
+        "properties": {
+          "median_centroid_distance": {
+            "type": "number"
+          },
+          "p90_centroid_distance": {
+            "type": "number"
+          },
+          "max_centroid_distance": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "median_centroid_distance",
+          "p90_centroid_distance",
+          "max_centroid_distance"
+        ]
+      },
+      "AtlasTopArtist": {
+        "type": "object",
+        "title": "AtlasTopArtist",
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "mean_score": {
+            "type": "number"
+          },
+          "top1_share": {
+            "type": "number"
+          },
+          "max_score": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "artist",
+          "mean_score",
+          "top1_share",
+          "max_score"
+        ]
+      },
+      "AtlasEraDriftBucket": {
+        "type": "object",
+        "title": "AtlasEraDriftBucket",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "start_ts": {
+            "type": "number"
+          },
+          "end_ts": {
+            "type": "number"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "drift_vs_prev": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drift_from_first": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mean_internal_dispersion": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mean_centroid_distance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_inflection": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "start_ts",
+          "end_ts",
+          "count",
+          "asset_ids",
+          "is_inflection"
+        ]
+      },
+      "AtlasEraInflectionDetail": {
+        "type": "object",
+        "title": "AtlasEraInflectionDetail",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "previous_bucket": {
+            "type": "string"
+          },
+          "boundary_ts": {
+            "type": "number"
+          },
+          "drift": {
+            "type": "number"
+          },
+          "z_score": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AtlasEraDrift": {
+        "type": "object",
+        "title": "AtlasEraDrift",
+        "properties": {
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "quarter",
+              "half_year",
+              "year"
+            ]
+          },
+          "dated_items": {
+            "type": "integer"
+          },
+          "total_items": {
+            "type": "integer"
+          },
+          "coverage": {
+            "type": "number"
+          },
+          "earliest_ts": {
+            "type": "number"
+          },
+          "latest_ts": {
+            "type": "number"
+          },
+          "max_step_drift": {
+            "type": "number"
+          },
+          "cumulative_drift": {
+            "type": "number"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasEraDriftBucket"
+            }
+          },
+          "inflection_points": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inflection_details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasEraInflectionDetail"
+            }
+          }
+        },
+        "required": [
+          "granularity",
+          "buckets",
+          "inflection_points"
+        ]
+      },
+      "KnowledgePackMeta": {
+        "type": "object",
+        "title": "KnowledgePackMeta",
+        "properties": {
+          "schema_version": {
+            "type": "integer"
+          },
+          "pack_version": {
+            "type": "string"
+          },
+          "built_at": {
+            "type": "string"
+          },
+          "sources": {},
+          "sha256_manifest": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "schema_version",
+          "pack_version",
+          "built_at",
+          "sources",
+          "sha256_manifest"
+        ]
+      },
+      "KnowledgePackCounts": {
+        "type": "object",
+        "title": "KnowledgePackCounts",
+        "properties": {
+          "tags": {
+            "type": "integer"
+          },
+          "tag_aliases": {
+            "type": "integer"
+          },
+          "tag_implications": {
+            "type": "integer"
+          },
+          "tag_near_synonyms": {
+            "type": "integer"
+          },
+          "characters": {
+            "type": "integer"
+          },
+          "artists": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tags",
+          "tag_aliases",
+          "tag_implications",
+          "tag_near_synonyms",
+          "characters",
+          "artists"
+        ]
+      },
+      "KnowledgeStatus": {
+        "type": "object",
+        "title": "KnowledgeStatus",
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "pack_path": {
+            "type": "string"
+          },
+          "pack_size_bytes": {
+            "type": "integer"
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgePackMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counts": {
+            "$ref": "#/components/schemas/KnowledgePackCounts"
+          },
+          "installing": {
+            "type": "boolean"
+          },
+          "install_message": {
+            "type": "string"
+          },
+          "official_pack_configured": {
+            "type": "boolean"
+          },
+          "official_pack_version": {
+            "type": "string"
+          },
+          "cache_path": {
+            "type": "string"
+          },
+          "cache_entries": {
+            "type": "integer"
+          },
+          "personal_path": {
+            "type": "string"
+          },
+          "personal_overrides": {
+            "type": "integer"
+          },
+          "personal_cards": {
+            "type": "integer"
+          },
+          "last_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "installed",
+          "pack_path",
+          "pack_size_bytes",
+          "meta",
+          "counts",
+          "installing",
+          "official_pack_configured",
+          "cache_path",
+          "cache_entries",
+          "personal_path",
+          "personal_overrides",
+          "personal_cards"
+        ]
+      },
+      "KnowledgeInstallPackRequest": {
+        "type": "object",
+        "title": "KnowledgeInstallPackRequest",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "official",
+              "remote",
+              "local_file",
+              "seed_minimal",
+              "build",
+              "fetch_hf"
+            ]
+          },
+          "url": {
+            "type": "string"
+          },
+          "hf_repo": {
+            "type": "string"
+          },
+          "hf_revision": {
+            "type": "string"
+          },
+          "hf_filename": {
+            "type": "string"
+          },
+          "local_path": {
+            "type": "string"
+          },
+          "expected_sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "KnowledgeEntitySearchResult": {
+        "type": "object",
+        "title": "KnowledgeEntitySearchResult",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "artist",
+              "concept"
+            ]
+          },
+          "canonical_tag": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "base_character": {
+            "type": "string"
+          },
+          "copyright": {
+            "type": "string"
+          },
+          "other_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "danbooru_count": {
+            "type": "integer"
+          },
+          "solo_count": {
+            "type": "integer"
+          },
+          "e621_count": {
+            "type": "integer"
+          },
+          "base_prior_tier": {
+            "type": "string",
+            "enum": [
+              "unlisted",
+              "sparse",
+              "moderate",
+              "strong"
+            ]
+          },
+          "is_banned": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "canonical_tag",
+          "other_names",
+          "danbooru_count",
+          "solo_count",
+          "e621_count",
+          "base_prior_tier",
+          "is_banned",
+          "source"
+        ]
+      },
+      "KnowledgeEntitySearchResponse": {
+        "type": "object",
+        "title": "KnowledgeEntitySearchResponse",
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "query": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeEntitySearchResult"
+            }
+          }
+        },
+        "required": [
+          "installed",
+          "query",
+          "items"
+        ]
+      },
+      "KnowledgeEntityVariant": {
+        "type": "object",
+        "title": "KnowledgeEntityVariant",
+        "properties": {
+          "canonical_tag": {
+            "type": "string"
+          },
+          "other_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "danbooru_count": {
+            "type": "integer"
+          },
+          "solo_count": {
+            "type": "integer"
+          },
+          "base_prior_tier": {
+            "type": "string",
+            "enum": [
+              "unlisted",
+              "sparse",
+              "moderate",
+              "strong"
+            ]
+          }
+        },
+        "required": [
+          "canonical_tag",
+          "other_names",
+          "danbooru_count",
+          "solo_count",
+          "base_prior_tier"
+        ]
+      },
+      "KnowledgePersonalCard": {
+        "type": "object",
+        "title": "KnowledgePersonalCard",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "style",
+              "concept"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "canonical_tag": {
+            "type": "string"
+          },
+          "is_oc": {
+            "type": "boolean"
+          },
+          "looks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "style_medium_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "string"
+          },
+          "source_dataset_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ]
+      },
+      "KnowledgeEntityProfile": {
+        "type": "object",
+        "title": "KnowledgeEntityProfile",
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "artist"
+            ]
+          },
+          "canonical_tag": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "base_character": {
+            "type": "string"
+          },
+          "copyright": {
+            "type": "string"
+          },
+          "looks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "outfit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "core_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "composition_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "style_medium_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "other_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "danbooru_count": {
+            "type": "integer"
+          },
+          "solo_count": {
+            "type": "integer"
+          },
+          "e621_count": {
+            "type": "integer"
+          },
+          "base_prior_tier": {
+            "type": "string",
+            "enum": [
+              "unlisted",
+              "sparse",
+              "moderate",
+              "strong"
+            ]
+          },
+          "is_banned": {
+            "type": "boolean"
+          },
+          "pixiv_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "wiki_url": {
+            "type": "string"
+          },
+          "wiki_excerpt": {
+            "type": "string"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeEntityVariant"
+            }
+          },
+          "refreshed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cache_stale": {
+            "type": "boolean"
+          },
+          "personal_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgePersonalCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "installed",
+          "found",
+          "kind",
+          "canonical_tag",
+          "source",
+          "looks",
+          "outfit",
+          "core_tags",
+          "composition_tags",
+          "style_medium_tags",
+          "other_names",
+          "danbooru_count",
+          "solo_count",
+          "e621_count",
+          "base_prior_tier",
+          "is_banned",
+          "pixiv_tags",
+          "urls",
+          "variants",
+          "cache_stale"
+        ]
+      },
+      "KnowledgeResolveTagsRequest": {
+        "type": "object",
+        "title": "KnowledgeResolveTagsRequest",
+        "additionalProperties": false,
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2000
+          },
+          "entity_tag": {
+            "type": "string"
+          },
+          "dataset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tags"
+        ]
+      },
+      "KnowledgeResolvedTag": {
+        "type": "object",
+        "title": "KnowledgeResolvedTag",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "canonical_tag": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "danbooru_category": {
+            "type": "string"
+          },
+          "lora_slot": {
+            "type": "string"
+          },
+          "base_lora_slot": {
+            "type": "string"
+          },
+          "category_l1": {
+            "type": "string"
+          },
+          "category_l2": {
+            "type": "string"
+          },
+          "parent_tag": {
+            "type": "string"
+          },
+          "post_count": {
+            "type": "integer"
+          },
+          "other_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "alias_of": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "implies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "implied_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "near_synonyms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "image_action_hint": {
+            "type": "string",
+            "enum": [
+              "",
+              "exclude_image"
+            ]
+          },
+          "base_image_action_hint": {
+            "type": "string"
+          },
+          "deprecated": {
+            "type": "boolean"
+          },
+          "override_applied": {
+            "type": "boolean"
+          },
+          "override_scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "canonical_tag",
+          "found",
+          "source",
+          "danbooru_category",
+          "lora_slot",
+          "post_count",
+          "other_names",
+          "aliases",
+          "implies",
+          "implied_by",
+          "near_synonyms",
+          "image_action_hint",
+          "deprecated",
+          "override_applied"
+        ]
+      },
+      "KnowledgeResolveTagsResponse": {
+        "type": "object",
+        "title": "KnowledgeResolveTagsResponse",
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeResolvedTag"
+            }
+          },
+          "by_tag": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/KnowledgeResolvedTag"
+            }
+          }
+        },
+        "required": [
+          "installed",
+          "items",
+          "by_tag"
+        ]
+      },
+      "KnowledgePersonalOverride": {
+        "type": "object",
+        "title": "KnowledgePersonalOverride",
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "lora_slot": {
+            "type": "string",
+            "enum": [
+              "",
+              "identity_permanent",
+              "identity_mutable",
+              "ambiguous_accessory",
+              "scene_composition",
+              "expression_pose",
+              "environment_lighting",
+              "style_medium",
+              "quality_noise_meta"
+            ]
+          },
+          "image_action_hint": {
+            "type": "string",
+            "enum": [
+              "",
+              "exclude_image"
+            ]
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "scope",
+          "tag",
+          "lora_slot",
+          "image_action_hint",
+          "updated_at"
+        ]
+      },
+      "KnowledgePersonalOverrideUpsertRequest": {
+        "type": "object",
+        "title": "KnowledgePersonalOverrideUpsertRequest",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "lora_slot": {
+            "type": "string",
+            "enum": [
+              "",
+              "identity_permanent",
+              "identity_mutable",
+              "ambiguous_accessory",
+              "scene_composition",
+              "expression_pose",
+              "environment_lighting",
+              "style_medium",
+              "quality_noise_meta"
+            ]
+          },
+          "image_action_hint": {
+            "type": "string",
+            "enum": [
+              "",
+              "exclude_image"
+            ]
+          }
+        },
+        "required": [
+          "scope",
+          "tag"
+        ]
+      },
+      "KnowledgePersonalOverrideList": {
+        "type": "object",
+        "title": "KnowledgePersonalOverrideList",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgePersonalOverride"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "KnowledgeDeleteOverrideResponse": {
+        "type": "object",
+        "title": "KnowledgeDeleteOverrideResponse",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "deleted_count": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "scope",
+          "tag"
+        ]
+      },
+      "KnowledgePersonalCardList": {
+        "type": "object",
+        "title": "KnowledgePersonalCardList",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgePersonalCard"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "KnowledgeDeleteCardResponse": {
+        "type": "object",
+        "title": "KnowledgeDeleteCardResponse",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
+        ]
+      },
+      "CollectResolvedEntity": {
+        "type": "object",
+        "title": "CollectResolvedEntity",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "artist",
+              "tag"
+            ]
+          },
+          "canonical_tag": {
+            "type": "string"
+          },
+          "base_character": {
+            "type": "string"
+          },
+          "copyright": {
+            "type": "string"
+          },
+          "other_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "base_prior_tier": {
+            "type": "string",
+            "enum": [
+              "",
+              "unlisted",
+              "sparse",
+              "moderate",
+              "strong"
+            ]
+          },
+          "danbooru_count": {
+            "type": "integer"
+          },
+          "solo_count": {
+            "type": "integer"
+          },
+          "is_banned": {
+            "type": "boolean"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeEntityVariant"
+            }
+          },
+          "pixiv_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "looks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "outfit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "canonical_tag",
+          "other_names",
+          "danbooru_count"
+        ]
+      },
+      "AssetProvenance": {
+        "type": "object",
+        "title": "AssetProvenance",
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "upstream_source_url": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "quality": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_raw": {
+            "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_source": {
+            "type": "string"
+          },
+          "published_confidence": {
+            "type": "string"
+          },
+          "artists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "characters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "copyrights": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "meta_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sidecar_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "source_id",
+          "site",
+          "author",
+          "quality",
+          "rating",
+          "published_source",
+          "published_confidence",
+          "artists",
+          "characters",
+          "copyrights",
+          "tags",
+          "meta_tags"
+        ]
+      },
+      "ProvenanceAuthorCount": {
+        "type": "object",
+        "title": "ProvenanceAuthorCount",
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "share": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "author",
+          "count",
+          "share"
+        ]
+      },
+      "DatasetProvenanceSummary": {
+        "type": "object",
+        "title": "DatasetProvenanceSummary",
+        "properties": {
+          "total_members": {
+            "type": "integer"
+          },
+          "with_provenance": {
+            "type": "integer"
+          },
+          "coverage_ratio": {
+            "type": "number"
+          },
+          "dated_members": {
+            "type": "integer"
+          },
+          "date_coverage_ratio": {
+            "type": "number"
+          },
+          "calibrated_count": {
+            "type": "integer"
+          },
+          "sites": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "authors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "top_authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceAuthorCount"
+            }
+          },
+          "rating_counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "quality_counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "earliest_published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "total_members",
+          "with_provenance",
+          "coverage_ratio",
+          "dated_members",
+          "date_coverage_ratio",
+          "calibrated_count",
+          "sites",
+          "authors",
+          "top_authors",
+          "rating_counts",
+          "quality_counts"
+        ]
+      },
+      "DatasetProvenanceResponse": {
+        "type": "object",
+        "title": "DatasetProvenanceResponse",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetProvenance"
+            }
+          },
+          "by_asset": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AssetProvenance"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DatasetProvenanceSummary"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "items",
+          "by_asset",
+          "summary"
+        ]
+      },
+      "SameFaceAuditRequest": {
+        "type": "object",
+        "title": "SameFaceAuditRequest",
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_sample": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 5000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "match_threshold": {
+            "default": 0.165,
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "min_cluster_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SameFaceCluster": {
+        "type": "object",
+        "title": "SameFaceCluster",
+        "properties": {
+          "cluster_id": {
+            "type": "integer"
+          },
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "size": {
+            "type": "integer"
+          },
+          "share": {
+            "type": "number"
+          },
+          "mean_internal_distance": {
+            "type": "number"
+          },
+          "representative_asset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster_id",
+          "asset_ids",
+          "size",
+          "share",
+          "mean_internal_distance",
+          "representative_asset_id"
+        ]
+      },
+      "SameFaceAuditResponse": {
+        "type": "object",
+        "title": "SameFaceAuditResponse",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "ready",
+              "stale"
+            ]
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_digest": {
+            "type": "string"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SameFaceCluster"
+            }
+          },
+          "max_cluster_share": {
+            "type": "number"
+          },
+          "concentration_risk": {
+            "type": "string",
+            "enum": [
+              "low",
+              "moderate",
+              "high"
+            ]
+          },
+          "sampled_count": {
+            "type": "integer"
+          },
+          "total_count": {
+            "type": "integer"
+          },
+          "analyzed_items": {
+            "type": "integer"
+          },
+          "sampled_items": {
+            "type": "integer"
+          },
+          "sampled": {
+            "type": "boolean"
+          },
+          "recurring_cluster_count": {
+            "type": "integer"
+          },
+          "singleton_count": {
+            "type": "integer"
+          },
+          "match_threshold": {
+            "type": "number"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasSkipped"
+            }
+          },
+          "seconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "status",
+          "cached",
+          "stale",
+          "current_digest",
+          "clusters",
+          "max_cluster_share",
+          "concentration_risk",
+          "sampled_count",
+          "total_count"
+        ]
+      },
+      "RecommendAnchorsRequest": {
+        "type": "object",
+        "title": "RecommendAnchorsRequest",
+        "additionalProperties": false,
+        "properties": {
+          "top_k": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_sample": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 5000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asset_ids": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "solo_scores": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "front_scores": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cluster_by_asset": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AnchorRecommendation": {
+        "type": "object",
+        "title": "AnchorRecommendation",
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "score": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "cluster_id": {},
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "global_median_distance": {
+            "type": "number"
+          },
+          "local_median_distance": {
+            "type": "number"
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "asset_id",
+          "rank",
+          "score",
+          "reason"
+        ]
+      },
+      "RecommendAnchorsResponse": {
+        "type": "object",
+        "title": "RecommendAnchorsResponse",
+        "properties": {
+          "dataset_id": {
+            "type": "string"
+          },
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recommended_asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnchorRecommendation"
+            }
+          },
+          "clusters_covered": {
+            "type": "array",
+            "items": {}
+          },
+          "total_clusters": {
+            "type": "integer"
+          },
+          "analyzed_count": {
+            "type": "integer"
+          },
+          "total_count": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasSkipped"
+            }
+          },
+          "seconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "asset_ids",
+          "recommended_asset_ids",
+          "recommendations",
+          "clusters_covered",
+          "total_clusters",
+          "analyzed_count",
+          "total_count"
+        ]
+      },
+      "SubscriptionView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "canonical_key": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "badge": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          },
+          "entity_tag": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "baseline_state": {
+            "type": "string",
+            "enum": [
+              "uninitialized",
+              "ready",
+              "needs_rebaseline"
+            ]
+          },
+          "last_check_status": {
+            "type": "string",
+            "enum": [
+              "never",
+              "ok",
+              "partial",
+              "auth_required",
+              "rate_limited",
+              "error"
+            ]
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_error_code": {
+            "type": "string"
+          },
+          "last_error_message": {
+            "type": "string"
+          },
+          "has_resume_cursor": {
+            "type": "boolean"
+          },
+          "check_limit": {
+            "type": "integer"
+          },
+          "pending_count": {
+            "type": "integer"
+          },
+          "queued_count": {
+            "type": "integer"
+          },
+          "collected_count": {
+            "type": "integer"
+          },
+          "ignored_count": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "canonical_key",
+          "site",
+          "kind",
+          "label",
+          "badge",
+          "source",
+          "entity_tag",
+          "enabled",
+          "baseline_state",
+          "last_check_status",
+          "last_checked_at",
+          "last_success_at",
+          "last_error_code",
+          "last_error_message",
+          "has_resume_cursor",
+          "check_limit",
+          "pending_count",
+          "queued_count",
+          "collected_count",
+          "ignored_count",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SubscriptionView"
+      },
+      "SubscriptionSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "integer"
+          },
+          "pending_items": {
+            "type": "integer"
+          },
+          "queued_items": {
+            "type": "integer"
+          },
+          "auto_check": {
+            "type": "boolean",
+            "description": "Check enabled, initialized subscriptions last checked at least seven days ago on backend startup. Off by default."
+          },
+          "active_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "total",
+          "enabled",
+          "pending_items",
+          "queued_items",
+          "auto_check",
+          "active_job_id"
+        ],
+        "title": "SubscriptionSummary"
+      },
+      "SubscriptionListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionView"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/SubscriptionSummary"
+          }
+        },
+        "required": [
+          "items",
+          "summary"
+        ],
+        "title": "SubscriptionListResponse"
+      },
+      "SubscriptionCreateItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          },
+          "label": {
+            "type": "string"
+          },
+          "entity_tag": {
+            "type": "string"
+          },
+          "check_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "init_baseline": {
+            "description": "fetch_now schedules a background baseline. The created source initially has status never. Follow dataset.subscriptions.updated for completion or errors.",
+            "type": "string",
+            "enum": [
+              "from_head",
+              "fetch_now",
+              "defer"
+            ]
+          },
+          "seed_head_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "seed_updated_at": {
+            "type": "string"
+          },
+          "seed_member_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "SubscriptionCreateItem"
+      },
+      "SubscriptionBatchCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionCreateItem"
+            },
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "skip_existing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "title": "SubscriptionBatchCreateRequest"
+      },
+      "SubscriptionBatchCreateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionView"
+            }
+          },
+          "skipped_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "created",
+          "skipped_keys"
+        ],
+        "title": "SubscriptionBatchCreateResponse"
+      },
+      "SubscriptionPatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "check_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "source": {
+            "$ref": "#/components/schemas/CollectSourceSpec"
+          }
+        },
+        "title": "SubscriptionPatchRequest"
+      },
+      "SubscriptionCheckRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "subscription_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "incremental",
+              "resume",
+              "rebaseline"
+            ]
+          }
+        },
+        "title": "SubscriptionCheckRequest"
+      },
+      "SubscriptionCheckStartResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "subscription_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "job_id",
+          "subscription_ids"
+        ],
+        "title": "SubscriptionCheckStartResponse"
+      },
+      "SubscriptionCheckCancelRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "SubscriptionCheckCancelRequest"
+      },
+      "SubscriptionCheckCancelResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cancelled",
+          "job_id"
+        ],
+        "title": "SubscriptionCheckCancelResponse"
+      },
+      "SubscriptionInboxCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pending": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "collected": {
+            "type": "integer"
+          },
+          "ignored": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "queued",
+          "collected",
+          "ignored"
+        ],
+        "title": "SubscriptionInboxCounts"
+      },
+      "SubscriptionInboxItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "subscription_label": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "work_id": {
+            "type": "string"
+          },
+          "canonical_url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "preview_url": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "file_ext": {
+            "type": "string"
+          },
+          "file_size": {
+            "type": "integer"
+          },
+          "rating": {
+            "type": "string"
+          },
+          "score": {
+            "type": "integer"
+          },
+          "media_count": {
+            "type": "integer"
+          },
+          "downloadable": {
+            "type": "boolean"
+          },
+          "unavailable_reason": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "queued",
+              "collected",
+              "ignored"
+            ]
+          },
+          "local_state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "in_library",
+              "in_dataset"
+            ]
+          },
+          "local_asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crawl_batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reused_asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discovered_at": {
+            "type": "number"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "subscription_id",
+          "subscription_label",
+          "site",
+          "kind",
+          "work_id",
+          "canonical_url",
+          "title",
+          "author",
+          "preview_url",
+          "width",
+          "height",
+          "file_ext",
+          "file_size",
+          "rating",
+          "score",
+          "media_count",
+          "downloadable",
+          "unavailable_reason",
+          "source_url",
+          "tags",
+          "published_at",
+          "status",
+          "local_state",
+          "local_asset_id",
+          "crawl_batch_id",
+          "reused_asset_id",
+          "discovered_at",
+          "decided_at",
+          "updated_at"
+        ],
+        "title": "SubscriptionInboxItem"
+      },
+      "SubscriptionInboxResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionInboxItem"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SubscriptionInboxCounts"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "total",
+          "counts"
+        ],
+        "title": "SubscriptionInboxResponse"
+      },
+      "SubscriptionInboxCollectRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": [
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxCollectRequest"
+      },
+      "SubscriptionInboxCollectResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queued_count": {
+            "type": "integer"
+          },
+          "reused_count": {
+            "type": "integer"
+          },
+          "skipped_count": {
+            "type": "integer"
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "batch_id",
+          "queued_count",
+          "reused_count",
+          "skipped_count",
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxCollectResponse"
+      },
+      "SubscriptionInboxDecisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "ignore",
+              "restore"
+            ]
+          }
+        },
+        "required": [
+          "item_ids",
+          "action"
+        ],
+        "title": "SubscriptionInboxDecisionRequest"
+      },
+      "SubscriptionInboxDecisionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "changed_count": {
+            "type": "integer"
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "changed_count",
+          "item_ids"
+        ],
+        "title": "SubscriptionInboxDecisionResponse"
+      },
+      "SubscriptionRunView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "ok",
+              "partial",
+              "auth_required",
+              "rate_limited",
+              "cancelled",
+              "error"
+            ]
+          },
+          "scanned_count": {
+            "type": "integer"
+          },
+          "new_pending_count": {
+            "type": "integer"
+          },
+          "already_in_dataset": {
+            "type": "integer"
+          },
+          "already_known_count": {
+            "type": "integer"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "number"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "subscription_id",
+          "trigger",
+          "status",
+          "scanned_count",
+          "new_pending_count",
+          "already_in_dataset",
+          "already_known_count",
+          "error_code",
+          "error_message",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "SubscriptionRunView"
+      },
+      "SubscriptionRunListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionRunView"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SubscriptionRunListResponse"
       }
     }
   }

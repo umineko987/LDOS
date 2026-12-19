@@ -85,6 +85,7 @@ export function jobLink(job: Job): string | null {
   const { ref } = job;
   const dataset = ref.dataset_id;
   if (job.kind === "crawl.batch") return ref.batch_id ? `/jobs/crawls/${segment(ref.batch_id)}` : "/jobs";
+  if (job.kind === "subscription.check") return dataset ? `/datasets/${segment(dataset)}/collect/subscriptions` : null;
   if (job.kind === "dedup.review") {
     if (dataset && ref.stage && REVIEW_STAGES.has(ref.stage)) return `/datasets/${segment(dataset)}/${ref.stage}`;
     return null;

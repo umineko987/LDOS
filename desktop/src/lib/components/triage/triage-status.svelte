@@ -72,7 +72,7 @@
           {#if busy}<LoaderCircleIcon class="animate-spin" />{/if}
           {phase === "idle" ? runLabel : m.triage_rerun()}
         </Button>
-        {#if oncancel}<Button variant="ghost" onclick={oncancel}>{m.common_cancel()}</Button>{/if}
+        {#if oncancel}<Button variant="ghost" onclick={oncancel} disabled={busy} data-testid="triage-cancel">{m.common_cancel()}</Button>{/if}
       </div>
     {/if}
   </div>

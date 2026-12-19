@@ -1,0 +1,20 @@
+[
+  {"source":{"site":"danbooru","kind":"search","query":"order:score Solo blue_hair solo"},"key":"danbooru:search:blue_hair solo"},
+  {"source":{"site":"danbooru","kind":"search","url":"https://danbooru.donmai.us/posts?tags=Art+order%3Ascore"},"key":"danbooru:search:art"},
+  {"source":{"site":"danbooru","kind":"search","query":"artist MD5:deadbeef"},"key":""},
+  {"source":{"site":"danbooru","kind":"search","query":"order:score Order:random"},"key":""},
+  {"source":{"site":"danbooru","kind":"search","query":"id:10..20 solo"},"key":""},
+  {"source":{"site":"danbooru","kind":"search","query":"id:>10"},"key":"danbooru:search:id:>10"},
+  {"source":{"site":"danbooru","kind":"pool","reference":"https://danbooru.donmai.us/pools/77"},"key":"danbooru:pool:77"},
+  {"source":{"site":"danbooru","kind":"favorites","url":"https://danbooru.donmai.us/favorites?user_id=43"},"key":"danbooru:favorites:uid:43"},
+  {"source":{"site":"danbooru","kind":"favorites","url":"https://danbooru.donmai.us/favorites"},"key":"danbooru:favorites:self"},
+  {"source":{"site":"twitter","kind":"timeline","url":"https://twitter.com/Some_One/media"},"key":"twitter:timeline:some_one"},
+  {"source":{"site":"pixiv","kind":"timeline","url":"https://www.pixiv.net/en/users/42/artworks"},"key":"pixiv:timeline:42"},
+  {"source":{"site":"pixiv","kind":"search","url":"https://www.pixiv.net/search.php?word=Alice+Blue&s_mode=s_tag&order=date_d"},"key":"pixiv:search:alice blue"},
+  {"source":{"site":"pawchive","kind":"timeline","url":"https://pawchive.st/Patreon/user/Alice/"},"key":"pawchive:timeline:patreon:Alice"},
+  {"source":{"site":"pawchive","kind":"search","url":"https://pawchive.pw/posts?tag=Sun%2A~&q=Foo+Bar&o=50"},"key":"pawchive:search:q=foo+bar&tag=sun%2a~"},
+  {"source":{"site":"pawchive","kind":"search","url":"https://pawchive.pw/posts?tag=Foo","query":"Foo"},"key":"pawchive:search:tag=foo"},
+  {"source":{"site":"exhentai","kind":"eh_search","query":"artist:Foo"},"key":"exhentai:eh_search:e-hentai.org:f_search=artist%3afoo"},
+  {"source":{"site":"exhentai","kind":"eh_search","url":"https://g.e-hentai.org/?f_search=artist%3AFoo&next=5&token=private"},"key":"exhentai:eh_search:e-hentai.org:f_search=artist%3afoo"},
+  {"source":{"site":"exhentai","kind":"eh_search","url":"https://exhentai.org/?f_search=Alice+%26+Bob&f_cats=42&advsearch=1&f_sh=on&page=2"},"key":"exhentai:eh_search:exhentai.org:advsearch=1&f_cats=42&f_search=alice+%26+bob&f_sh=on"}
+]

@@ -114,6 +114,8 @@
     onrefresh,
     onescapeUp,
     review,
+    search = $bindable(""),
+    onfocusAsset,
   }: {
     items: readonly StudioItem[];
     ready: boolean;
@@ -152,15 +154,16 @@
     onrefresh: () => void;
     onescapeUp?: () => void;
     review?: StudioReviewAdapter;
+    search?: string;
+    onfocusAsset?: (assetId: string) => void;
   } = $props();
 
   const api = useApi();
 
-  const LEFT = { min: 220, max: 420 };
+  const LEFT = { min: 220, max: 460 };
   const RIGHT = { min: 260, max: 480 };
-  let leftWidth = $state(236);
+  let leftWidth = $state(260);
   let rightWidth = $state(284);
-  let search = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let addInput = $state<HTMLInputElement | null>(null);
   let triageInput = $state<HTMLInputElement | null>(null);
@@ -197,6 +200,10 @@
   const selectedIds = $derived(order.filter((assetId) => selection.has(assetId)));
   const triageIndex = $derived(triageCursor(order, triageId, triageHint));
   const triageItem = $derived(results[triageIndex]);
+  $effect(() => {
+    const assetId = triage ? triageItem?.asset_id : order[focus] ?? selectedIds[0];
+    if (assetId) onfocusAsset?.(assetId);
+  });
   const scopeIds = $derived(
     !ready || categoryUnavailable ? [] : triage ? (triageItem ? [triageItem.asset_id] : []) : selectedIds.length ? selectedIds : order,
   );

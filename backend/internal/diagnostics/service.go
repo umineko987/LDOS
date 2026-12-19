@@ -112,7 +112,7 @@ func ProjectProxy(settings config.Settings, live, health map[string]any) Compone
 	if value, ok := live["source_count"]; ok {
 		sources = int(count(value, 1000000))
 	} else if p.Enabled {
-		store, err := proxysources.New(p.SourceSettings(), settings.RuntimeDir, settings.ProjectDir)
+		store, err := proxysources.New(p.SourceSettings(), settings.EffectiveSettingsDir(), settings.ProjectDir)
 		if err != nil {
 			result["status"], result["summary"], result["source_count"] = "error", "项目抓取代理源不可用", 0
 			return result

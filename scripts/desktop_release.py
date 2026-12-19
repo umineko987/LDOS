@@ -352,11 +352,6 @@ def controlled_env() -> dict[str, str]:
     env["PIP_NO_INPUT"] = "1"
     return env
 
-def tauri_bundle_env(target: str) -> dict[str, str]:
-    env = controlled_env()
-    if target.startswith("linux"):
-        env["NO_STRIP"] = "1"
-    return env
 
 def install_requirements(
     python: Path, lock: dict[str, Any], staging: Path
@@ -630,8 +625,8 @@ def scan_for_local_paths(root: Path, forbidden: Iterable[Path]) -> None:
         # 上游 wheel 内嵌的构建机路径不受本仓库控制：SBOM（*.dist-info/sboms/）
         # 与构建配置残留（如 numpy 的 __config__.py）都记录了上游 GitHub Actions
         # runner 的家目录，与我们的 CI 用户名（runner / runneradmin）恰好同名。
-        # 这类路径针误伤只豁免第三方 site-packages 与 SBOM；本仓库自己的
-        # gdl_backend 包及其余所有产物仍全量扫描，凭据/私钥模式对一切文件生效。
+        # 只对第三方 site-packages 与 SBOM 豁免构建路径检查。旧后端残留不豁免，
+        # 凭据与私钥检查始终覆盖全部文件。
         parts = path.parts
         in_site_packages = "site-packages" in parts
         upstream_package = in_site_packages and not any(
@@ -1148,7 +1143,7 @@ def assemble(target: str, output: Path, cache_dir: Path) -> dict[str, Any]:
         install_mihomo(mihomo_archive, staging, lock, target)
         licenses = staging / "licenses"
         licenses.mkdir()
-        shutil.copy2(ROOT / "LICENSE", licenses / "LDOS-MIT.txt")
+        shutil.copy2(ROOT / "LICENSE", licenses / "LDOS-Apache-2.0.txt")
         mihomo = lock["mihomo"]
         mihomo_license = download_locked_file(
             mihomo["license_source"],

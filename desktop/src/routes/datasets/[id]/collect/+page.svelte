@@ -30,9 +30,17 @@
     type DatasetRootCreate,
     type MemberFilter,
   } from "#lib/api/queries/datasets.ts";
+  import {
+    cancelSubscriptionCheck,
+    invalidateSubscriptions,
+    startSubscriptionCheck,
+    subscriptionsQuery,
+  } from "#lib/api/queries/subscriptions.ts";
+  import { useSubscriptionEvents } from "#lib/api/queries/subscriptions-live.svelte.ts";
   import LibraryPicker from "#lib/components/collect/library-picker.svelte";
   import PathDialog from "#lib/components/collect/path-dialog.svelte";
   import RootsBar from "#lib/components/collect/roots-bar.svelte";
+  import SubscriptionStrip from "#lib/components/subscriptions/subscription-strip.svelte";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import { GridSelection, ThumbCell, VirtualGrid } from "#lib/components/grid/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
@@ -69,6 +77,8 @@
   let removing = $state<DatasetRoot | null>(null);
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
+  let checkingSubs = $state(false);
+  let cancellingSubs = $state(false);
 
   // 搜索框停顿 250ms 再查。
   $effect(() => {
@@ -85,6 +95,11 @@
 
   const roots = createQuery(() => datasetRootsQuery(api, id));
   const crawls = createQuery(() => datasetCrawlsQuery(api, id));
+  const subscriptions = createQuery(() => ({
+    ...subscriptionsQuery(api, id),
+    retry: false,
+  }));
+  useSubscriptionEvents(() => id);
   // 哈希进度靠 dataset.updated（reason=hashing）刷新，见 datasetInvalidation。
   const hashing = createQuery(() => datasetHashingQuery(api, id));
   const members = createInfiniteQuery(() => datasetMembersQuery(api, id, memberFilter));
@@ -94,6 +109,8 @@
   const order = $derived(items.map((member) => member.asset_id));
   const collect = $derived(dataset.stage("collect"));
   const rootList = $derived(roots.data ?? []);
+  const subList = $derived(subscriptions.data?.items ?? []);
+  const subSummary = $derived(subscriptions.data?.summary ?? null);
   const hasSources = $derived(rootList.length > 0 || (crawls.data ?? []).some((crawl) => crawl.state !== "attached"));
 
   const isExcluded = (member: DatasetMember) =>
@@ -171,6 +188,34 @@
 
   function openWorkbench() {
     void goto(resolve("/datasets/[id]/collect/online", { id }));
+  }
+
+  async function checkSubscriptions() {
+    if (checkingSubs) return;
+    checkingSubs = true;
+    try {
+      const res = await startSubscriptionCheck(api, id, { mode: "incremental" });
+      invalidateSubscriptions(client, id);
+      toast.success(m.subs_check_started({ count: res.subscription_ids.length }));
+    } catch (error) {
+      toast.error(apiErrorMessage(error));
+    } finally {
+      checkingSubs = false;
+    }
+  }
+
+  async function cancelSubscriptions(jobId: string) {
+    if (cancellingSubs) return;
+    cancellingSubs = true;
+    try {
+      await cancelSubscriptionCheck(api, id, { job_id: jobId });
+      invalidateSubscriptions(client, id);
+      toast.success(m.subs_check_cancelled());
+    } catch (error) {
+      toast.error(apiErrorMessage(error));
+    } finally {
+      cancellingSubs = false;
+    }
   }
 
   async function hash() {
@@ -317,9 +362,23 @@
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="collect">
   {#if roots.isSuccess && !hasSources}
+    {#if subList.length > 0 && subSummary}
+      <SubscriptionStrip
+        datasetId={id}
+        items={subList}
+        summary={subSummary}
+        checking={checkingSubs}
+        cancelling={cancellingSubs}
+        oncheck={() => void checkSubscriptions()}
+        oncancel={(jobId) => void cancelSubscriptions(jobId)}
+      />
+    {/if}
     <div class="flex flex-1 flex-col items-start justify-center gap-3 px-7" data-testid="collect-empty">
       <h2 class="text-base font-medium">{m.collect_empty_title()}</h2>
       <p class="max-w-[520px] text-sm text-fg2">{m.collect_empty_hint()}</p>
+      {#if subList.length === 0}
+        <p class="max-w-[520px] text-xs text-fg3" data-testid="collect-empty-subs-hint">{m.collect_empty_subs_hint()}</p>
+      {/if}
       <div class="flex gap-2">{@render addButtons("default")}</div>
     </div>
   {:else}
@@ -333,6 +392,18 @@
       </div>
       <div class="flex flex-none gap-1.5">{@render addButtons("sm")}</div>
     </div>
+
+    {#if subList.length > 0 && subSummary}
+      <SubscriptionStrip
+        datasetId={id}
+        items={subList}
+        summary={subSummary}
+        checking={checkingSubs}
+        cancelling={cancellingSubs}
+        oncheck={() => void checkSubscriptions()}
+        oncancel={(jobId) => void cancelSubscriptions(jobId)}
+      />
+    {/if}
 
     <div class="flex h-10 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
       <Segmented

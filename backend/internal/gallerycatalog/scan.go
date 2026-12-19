@@ -3,6 +3,7 @@ package gallerycatalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path"
@@ -39,6 +40,29 @@ func captionState(data []byte, exists, readOK, conflict bool) string {
 	return "normal"
 }
 
+type scannedAnnotation struct {
+	relative, state, hash, content string
+	stat                           fileIdentity
+}
+
+func scanAnnotation(root *SafeRoot, image string, track annotationTrack, conflict bool) (scannedAnnotation, error) {
+	relative := track.relativePath(image)
+	data, _, st, err := root.ReadVersion(relative, 8<<20)
+	a := scannedAnnotation{relative: relative, stat: st, state: captionState(data, data != nil, err == nil, conflict)}
+	if data != nil {
+		a.hash = digest(data)
+	}
+	if track == tagsTrack && a.state == "normal" {
+		a.content, _ = decodeCaption(data)
+	}
+	return a, err
+}
+
+func (a scannedAnnotation) changed(prior Row, track annotationTrack) bool {
+	prefix := track.prefix + "_"
+	return a.stat.Size != num(prior, prefix+"size_bytes") || a.stat.Modified != num(prior, prefix+"modified_ns") ||
+		a.hash != str(prior, prefix+"sha256") || a.state != str(prior, prefix+"state")
+}
 func (s *Service) Scan(ctx context.Context, sourceID string) (Row, error) {
 	return s.scan(ctx, sourceID, nil)
 }
@@ -54,7 +78,7 @@ func (s *Service) scan(ctx context.Context, sourceID string, validate func(conte
 			return nil, e
 		}
 	}
-	stats, e := s.scanTreeLocked(ctx, sourceID, validate)
+	stats, e := s.scanTreeLocked(ctx, sourceID, validate, "")
 	release()
 	if e == nil && !truth(stats, "offline") {
 		s.mu.Lock()
@@ -67,11 +91,9 @@ func (s *Service) scan(ctx context.Context, sourceID string, validate func(conte
 	}
 	return stats, e
 }
-func (s *Service) scanLocked(ctx context.Context, sourceID string) (Row, error) {
-	return s.scanTreeLocked(ctx, sourceID, nil)
-}
 
-func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate func(context.Context) error) (Row, error) {
+// For a transfer, commit the resulting index and operation journal together.
+func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate func(context.Context) error, transferID string) (Row, error) {
 	// A crawl finishing during the walk may have added files we did not see.
 	snapshotAt := now()
 	source, e := s.Source(ctx, sourceID)
@@ -82,6 +104,9 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 	stats := Row{"asset_count": 0, "candidate_count": 0, "kept_count": 0, "removed_count": 0, "directory_count": 0, "content_changed": false, "annotation_changed": false, "indexed_version": num(source, "indexed_version"), "offline": false, "skipped_temporary": 0, "skipped_unsupported": 0}
 	if e != nil {
 		if errors.Is(e, os.ErrNotExist) {
+			if transferID != "" {
+				return nil, failure("source_offline", 409)
+			}
 			if e = s.exec(ctx, "UPDATE gallery_sources SET availability='offline',updated_at=? WHERE id=?", now(), sourceID); e != nil {
 				return nil, e
 			}
@@ -114,10 +139,11 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 		if e != nil {
 			return e
 		}
-		pairs := map[string]int{}
+		pairs := imageStemCounts(entries)
+		jsonFiles := map[string]bool{}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink == 0 && !entry.IsDir() && SupportedImage(entry.Name()) {
-				pairs[CaptionRelativePath(entry.Name())]++
+			if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
+				jsonFiles[entry.Name()] = true
 			}
 		}
 		for _, entry := range entries {
@@ -152,15 +178,10 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 			if st.Mode&unix.S_IFMT != unix.S_IFREG {
 				continue
 			}
-			txt := CaptionRelativePath(rel)
-			bytes, _, ts, te := root.ReadVersion(txt, 8<<20)
-			exists := te == nil && bytes != nil
-			state := captionState(bytes, exists, te == nil, pairs[CaptionRelativePath(entry.Name())] > 1)
-			content := ""
-			if state == "normal" {
-				content, _ = decodeCaption(bytes)
-			}
-			txtRel := txt
+			conflict := pairs[imageStem(entry.Name())] > 1
+			// Errors are indexed per track as io_error, without masking the other sidecar.
+			tags, _ := scanAnnotation(root, rel, tagsTrack, conflict)
+			prose, _ := scanAnnotation(root, rel, proseTrack, conflict)
 			format, width, height, readState, code := "", 0, 0, "ok", ""
 			prior := old[rel]
 			if prior != nil && num(prior, "size_bytes") == st.Size && num(prior, "modified_ns") == st.Modified && str(prior, "lifecycle_state") == "active" {
@@ -183,9 +204,12 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 					}
 				}
 			}
-			a := Row{"relative_path": rel, "name": entry.Name(), "extension": strings.ToLower(path.Ext(rel)), "size_bytes": st.Size, "modified_ns": st.Modified, "format": format, "width": width, "height": height, "read_state": readState, "error_code": code, "txt_relative_path": txtRel, "txt_size_bytes": ts.Size, "txt_modified_ns": ts.Modified, "txt_sha256": "", "txt_state": state, "txt_content": content}
-			if exists {
-				a["txt_sha256"] = digest(bytes)
+			a := Row{"relative_path": rel, "name": entry.Name(), "extension": strings.ToLower(path.Ext(rel)), "size_bytes": st.Size, "modified_ns": st.Modified, "format": format, "width": width, "height": height, "read_state": readState, "error_code": code, "tags": tags, "prose": prose, "txt_state": tags.state}
+			if jsonFiles[entry.Name()+".json"] {
+				if prov, _, provVersion := root.readNativeProvenanceSnapshot(rel); prov != nil {
+					a["provenance"] = prov
+					a["provenance_version"] = provVersion
+				}
 			}
 			assets = append(assets, a)
 			for d := parentRelative(rel); ; d = parentRelative(d) {
@@ -221,8 +245,8 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 			return nil, e
 		}
 	}
-	e = s.commitScan(ctx, source, sorted, assets, stats, snapshotAt)
-	if e != nil {
+	e = s.commitScan(ctx, source, sorted, assets, stats, snapshotAt, transferID)
+	if e != nil || transferID != "" {
 		return nil, e
 	}
 	fresh, e := s.Source(ctx, sourceID)
@@ -235,7 +259,7 @@ func (s *Service) scanTreeLocked(ctx context.Context, sourceID string, validate 
 	stats["directory_count"] = len(sorted)
 	return stats, nil
 }
-func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, assets []Row, stats Row, snapshotAt float64) error {
+func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, assets []Row, stats Row, snapshotAt float64, transferID string) error {
 	sid := str(source, "source_id")
 	at := now()
 	return s.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
@@ -291,9 +315,6 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 				if str(prior, "lifecycle_state") == "missing" || num(prior, "size_bytes") != num(a, "size_bytes") || num(prior, "modified_ns") != num(a, "modified_ns") {
 					contentChanged = true
 				}
-				if num(prior, "txt_size_bytes") != num(a, "txt_size_bytes") || num(prior, "txt_modified_ns") != num(a, "txt_modified_ns") || str(prior, "txt_state") != str(a, "txt_state") {
-					annotationChanged = true
-				}
 			}
 		}
 		for rel, prior := range previous {
@@ -321,28 +342,40 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			if prior != nil && str(prior, "lifecycle_state") == "trashed" {
 				continue
 			}
-			aid := AssetID(sid, rel)
+			var aid string
 			visibility := "candidate"
 			hash := ""
-			cv, fv, tv := int64(1), int64(1), int64(1)
+			tags, prose := a["tags"].(scannedAnnotation), a["prose"].(scannedAnnotation)
+			cv, fv, tv, pv := int64(1), int64(1), int64(1), int64(1)
 			if prior != nil {
 				aid = str(prior, "id")
 				visibility = str(prior, "dedup_visibility")
 				cv = num(prior, "content_version")
 				fv = num(prior, "file_version")
 				tv = num(prior, "txt_version")
+				pv = num(prior, "prose_version")
 				hash = str(prior, "content_sha256")
 				if num(prior, "size_bytes") != num(a, "size_bytes") || num(prior, "modified_ns") != num(a, "modified_ns") || str(prior, "lifecycle_state") != "active" {
 					hash = ""
 					cv++
 					fv++
 				}
-				if num(prior, "txt_size_bytes") != num(a, "txt_size_bytes") || num(prior, "txt_modified_ns") != num(a, "txt_modified_ns") || str(prior, "txt_state") != str(a, "txt_state") {
+				if tags.changed(prior, tagsTrack) {
 					tv++
+					annotationChanged = true
 				}
-			} else if occupiedIDs[aid] {
-				// The path-derived ID still belongs to an asset moved away from rel.
+				if prose.changed(prior, proseTrack) {
+					pv++
+					annotationChanged = true
+				}
+			} else {
+				// Entity IDs are random and never derived from path so purged or moved
+				// paths can never collide with or inherit decisions from a prior asset.
 				aid = id()
+				for occupiedIDs[aid] {
+					aid = id()
+				}
+				occupiedIDs[aid] = true
 			}
 			if original[rel] && !rejected[rel] && (prior == nil || str(prior, "lifecycle_state") == "missing") {
 				visibility = "candidate"
@@ -353,7 +386,21 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			if rejected[rel] {
 				visibility = "excluded"
 			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO gallery_assets(id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,file_version,content_sha256,content_version,format,width,height,read_state,error_code,txt_relative_path,txt_size_bytes,txt_modified_ns,txt_sha256,txt_version,txt_state,dedup_visibility,lifecycle_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET directory_id=excluded.directory_id,name=excluded.name,extension=excluded.extension,sort_key=excluded.sort_key,size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,file_version=excluded.file_version,content_sha256=excluded.content_sha256,content_version=excluded.content_version,format=excluded.format,width=excluded.width,height=excluded.height,read_state=excluded.read_state,error_code=excluded.error_code,txt_relative_path=excluded.txt_relative_path,txt_size_bytes=excluded.txt_size_bytes,txt_modified_ns=excluded.txt_modified_ns,txt_sha256=excluded.txt_sha256,txt_version=excluded.txt_version,txt_state=excluded.txt_state,dedup_visibility=excluded.dedup_visibility,lifecycle_state='active',updated_at=excluded.updated_at`, aid, sid, DirectoryID(sid, parentRelative(rel)), rel, a["name"], a["extension"], NaturalSortKey(str(a, "name")), a["size_bytes"], a["modified_ns"], fv, hash, cv, a["format"], a["width"], a["height"], a["read_state"], a["error_code"], a["txt_relative_path"], a["txt_size_bytes"], a["txt_modified_ns"], a["txt_sha256"], tv, a["txt_state"], visibility, at, at)
+			_, e = tx.ExecContext(ctx, `INSERT INTO gallery_assets(
+				id,source_id,directory_id,relative_path,name,extension,sort_key,size_bytes,modified_ns,file_version,content_sha256,content_version,format,width,height,read_state,error_code,
+				txt_relative_path,txt_size_bytes,txt_modified_ns,txt_sha256,txt_version,txt_state,
+				prose_relative_path,prose_size_bytes,prose_modified_ns,prose_sha256,prose_version,prose_state,
+				dedup_visibility,lifecycle_state,created_at,updated_at)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?,?, ?,'active',?,?)
+				ON CONFLICT(source_id,relative_path) DO UPDATE SET directory_id=excluded.directory_id,name=excluded.name,extension=excluded.extension,sort_key=excluded.sort_key,
+				size_bytes=excluded.size_bytes,modified_ns=excluded.modified_ns,file_version=excluded.file_version,content_sha256=excluded.content_sha256,content_version=excluded.content_version,
+				format=excluded.format,width=excluded.width,height=excluded.height,read_state=excluded.read_state,error_code=excluded.error_code,
+				txt_relative_path=excluded.txt_relative_path,txt_size_bytes=excluded.txt_size_bytes,txt_modified_ns=excluded.txt_modified_ns,txt_sha256=excluded.txt_sha256,txt_version=excluded.txt_version,txt_state=excluded.txt_state,
+				prose_relative_path=excluded.prose_relative_path,prose_size_bytes=excluded.prose_size_bytes,prose_modified_ns=excluded.prose_modified_ns,prose_sha256=excluded.prose_sha256,prose_version=excluded.prose_version,prose_state=excluded.prose_state,
+				dedup_visibility=excluded.dedup_visibility,lifecycle_state='active',updated_at=excluded.updated_at`,
+				aid, sid, DirectoryID(sid, parentRelative(rel)), rel, a["name"], a["extension"], NaturalSortKey(str(a, "name")), a["size_bytes"], a["modified_ns"], fv, hash, cv, a["format"], a["width"], a["height"], a["read_state"], a["error_code"],
+				tags.relative, tags.stat.Size, tags.stat.Modified, tags.hash, tv, tags.state,
+				prose.relative, prose.stat.Size, prose.stat.Modified, prose.hash, pv, prose.state, visibility, at, at)
 			if e != nil {
 				return e
 			}
@@ -361,9 +408,29 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 			a["source_id"] = sid
 			a["lifecycle_state"] = "active"
 			a["dedup_visibility"] = visibility
-			if e = refreshFTSTx(ctx, tx, a, str(a, "txt_content")); e != nil {
+			if e = refreshFTSTx(ctx, tx, a, tags.content); e != nil {
 				return e
 			}
+			if prov, ok := a["provenance"].(*NativeProvenance); ok && prov != nil {
+				if e = upsertAssetProvenanceTx(ctx, tx, aid, sid, prov, str(a, "provenance_version"), at); e != nil {
+					return e
+				}
+			} else {
+				if _, e = tx.ExecContext(ctx, "DELETE FROM gallery_asset_provenance WHERE asset_id=?", aid); e != nil {
+					return e
+				}
+			}
+		}
+		if _, e = tx.ExecContext(ctx, `
+			DELETE FROM gallery_asset_provenance
+			WHERE source_id=?
+			  AND NOT EXISTS (
+				SELECT 1 FROM gallery_assets a
+				WHERE a.id=gallery_asset_provenance.asset_id
+				  AND a.source_id=?
+				  AND a.lifecycle_state='active'
+			  )`, sid, sid); e != nil {
+			return e
 		}
 		state := str(current, "dedup_state")
 		if truth(current, "dedup_required") && contentChanged && num(current, "dedup_applied_version") > 0 {
@@ -375,7 +442,13 @@ func (s *Service) commitScan(ctx context.Context, source Row, dirs []string, ass
 		}
 		stats["content_changed"] = contentChanged
 		stats["annotation_changed"] = annotationChanged
-		return refreshCountsTx(ctx, tx, sid)
+		if err := refreshCountsTx(ctx, tx, sid); err != nil {
+			return err
+		}
+		if transferID != "" {
+			return finishOperationTx(ctx, tx, transferID)
+		}
+		return nil
 	})
 }
 
@@ -388,6 +461,68 @@ func upsertDirectoryTx(ctx context.Context, tx *sql.Tx, sid, rel, rootName strin
 	}
 	_, e := tx.ExecContext(ctx, `INSERT INTO gallery_directories(id,source_id,parent_id,relative_path,name,sort_key,indexed_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,sort_key=excluded.sort_key,indexed_version=excluded.indexed_version,lifecycle_state='active',updated_at=excluded.updated_at`, DirectoryID(sid, rel), sid, parent, rel, name, NaturalSortKey(name), indexed, at, at)
 	return e
+}
+
+func jsonStringSlice(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func upsertAssetProvenanceTx(ctx context.Context, tx *sql.Tx, assetID, sourceID string, p *NativeProvenance, sidecarVersion string, at float64) error {
+	pubUnix, pubSource, pubConfidence := CalibratePublishedAt(p)
+	var publishedAt any
+	if pubUnix > 0 {
+		publishedAt = pubUnix
+	}
+	var score any
+	if p.Score != nil {
+		score = *p.Score
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO gallery_asset_provenance(
+			asset_id,source_id,site,work_id,page,
+			source_url,upstream_source_url,author,title,quality,
+			rating,score,published_raw,published_at,published_source,published_confidence,
+			artists_json,characters_json,copyrights_json,tags_json,meta_tags_json,
+			sidecar_version,updated_at
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(asset_id) DO UPDATE SET
+			source_id=excluded.source_id,
+			site=excluded.site,
+			work_id=excluded.work_id,
+			page=excluded.page,
+			source_url=excluded.source_url,
+			upstream_source_url=excluded.upstream_source_url,
+			author=excluded.author,
+			title=excluded.title,
+			quality=excluded.quality,
+			rating=excluded.rating,
+			score=excluded.score,
+			published_raw=excluded.published_raw,
+			published_at=excluded.published_at,
+			published_source=excluded.published_source,
+			published_confidence=excluded.published_confidence,
+			artists_json=excluded.artists_json,
+			characters_json=excluded.characters_json,
+			copyrights_json=excluded.copyrights_json,
+			tags_json=excluded.tags_json,
+			meta_tags_json=excluded.meta_tags_json,
+			sidecar_version=excluded.sidecar_version,
+			updated_at=excluded.updated_at`,
+		assetID, sourceID, p.Site, p.WorkID, p.Page,
+		p.SourceURL, p.UpstreamSourceURL, p.Author, p.Title, p.Quality,
+		p.Rating, score, p.Date, publishedAt, pubSource, pubConfidence,
+		jsonStringSlice(p.Artists), jsonStringSlice(p.Characters), jsonStringSlice(p.Copyrights),
+		jsonStringSlice(p.Tags), jsonStringSlice(p.MetaTags),
+		sidecarVersion, at,
+	)
+	return err
 }
 
 type scanOperation struct {

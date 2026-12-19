@@ -320,7 +320,7 @@ func TestResolveKeywordDisambiguation(t *testing.T) {
 		},
 	})
 	resolve := func(input string, id *int) (ResolveResponse, error) {
-		return svc.Resolve(context.Background(), "ds", ResolveRequest{Input: input, ArtistID: id, Sites: []string{"pixiv"}})
+		return svc.Resolve(context.Background(), "ds", ResolveRequest{Input: input, EntityKind: "artist", ArtistID: id, Sites: []string{"pixiv"}})
 	}
 	for _, input := range []string{"unknown", "alias"} {
 		res, err := resolve(input, nil)

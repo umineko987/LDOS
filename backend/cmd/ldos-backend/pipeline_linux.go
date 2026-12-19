@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -14,8 +15,10 @@ import (
 	"ldos/backend/internal/config"
 	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/datasetstages"
+	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/downloads"
 	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/modelservice"
 	"ldos/backend/internal/reviews"
 )
@@ -29,6 +32,63 @@ type pipelineRuntime struct {
 }
 
 func (b *businessRuntime) modelSettings() config.Settings { return b.pipeline.models.Settings() }
+func (b *businessRuntime) cancelDatasetActive(ctx context.Context, datasetID string) error {
+	if b.pipeline == nil {
+		return nil
+	}
+	var err error
+	if b.pipeline.atlas != nil {
+		err = errors.Join(err, b.pipeline.atlas.CancelForDeletion(ctx, datasetID))
+	}
+	if b.pipeline.stages != nil {
+		err = errors.Join(err, b.pipeline.stages.CancelForDeletion(ctx, datasetID))
+	}
+	return err
+}
+func (b *businessRuntime) newKnowledge(jobs *activity.Registry, downloadSettings *downloads.Store) (*knowledge.Service, error) {
+	settings := b.settings.snapshot()
+	packDir := ""
+	if settings.Dedup.ModelDir != "" {
+		packDir = filepath.Join(settings.Dedup.ModelDir, "knowledge")
+	}
+	opts := knowledge.Options{
+		CheckOnStartup: true,
+		PackDir:        packDir,
+		PythonExecutable: func() string {
+			if b.pipeline != nil && b.pipeline.models != nil {
+				return b.modelSettings().Dedup.PythonExecutable
+			}
+			return b.settings.snapshot().Dedup.PythonExecutable
+		},
+	}
+	if b.discovery != nil && b.discovery.Transport != nil {
+		opts.DanbooruRatePath = b.discovery.Transport.DanbooruRatePath
+		opts.DanbooruGETJSON = func(ctx context.Context, endpoint string, params url.Values) (any, error) {
+			pol, err := runtimePolicy(ctx, b.settings.snapshot(), b.db, "danbooru")
+			if err != nil {
+				return nil, err
+			}
+			outcome, err := b.discovery.Danbooru.APIJSON(ctx, endpoint, params, pol, pol.ProxyMode, false)
+			if err != nil {
+				var dErr *discovery.Error
+				if errors.As(err, &dErr) {
+					if details, ok := dErr.Details.(map[string]any); ok && details["status_code"] == 404 {
+						return []any{}, nil
+					}
+				}
+				return nil, err
+			}
+			return outcome.Value, nil
+		}
+	}
+	return knowledge.New(b.ctx, knowledge.Dependencies{
+		Settings:  settings,
+		Downloads: downloadSettings,
+		Jobs:      jobs,
+		Options:   opts,
+	})
+}
+
 func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.Bus, downloadSettings *downloads.Store) error {
 	p := &pipelineRuntime{}
 	b.pipeline = p
@@ -64,7 +124,16 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 		return err
 	}
 	p.stages, err = datasetstages.New(b.ctx, datasetstages.Dependencies{Store: b.db, Settings: settings, Jobs: jobs, StageInput: stageInput,
-		DedupEnabled: func() bool { return b.modelSettings().Dedup.Enabled },
+		DedupEnabled:     func() bool { return b.modelSettings().Dedup.Enabled },
+		PythonExecutable: func() string { return b.modelSettings().Dedup.PythonExecutable },
+		CheckCCIP: func(ctx context.Context) (bool, string, error) {
+			caps, err := b.checkFilters(ctx, []string{"ccip"})
+			if err != nil {
+				return false, "", pipelinePeerError(err)
+			}
+			cap := caps["ccip"]
+			return cap.Available, cap.Reason, nil
+		},
 		StageInputDigest: func(ctx context.Context, id, stage string) (string, error) {
 			digest, err := b.datasets.StageInputDigest(ctx, id, stage)
 			return digest, pipelinePeerError(err)
@@ -136,7 +205,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 	}
 	b.reviews.AddListener(p.stages.OnReviewChanged)
 	b.reviews.SetActivityDescription(p.stages.DescribeReview)
-	p.atlas, err = atlas.New(b.ctx, atlas.Dependencies{Store: b.db, Settings: settings, Jobs: jobs, Events: events, PythonExecutable: func() string { return p.models.Settings().Dedup.PythonExecutable },
+	p.atlas, err = atlas.New(b.ctx, atlas.Dependencies{Store: b.db, Settings: settings, Jobs: jobs, Events: events, PythonExecutable: func() string { return p.models.Settings().Dedup.PythonExecutable }, KaloscopeInstalled: p.models.KaloscopeInstalled, Knowledge: b.knowledge,
 		Datasets: atlas.DatasetCallbacks{
 			StageInput: func(ctx context.Context, id, stage string) ([]map[string]any, error) {
 				return b.datasets.StageInput(ctx, id, stage)
@@ -151,7 +220,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 				return filepath.Join(settings.RuntimeDir, "gallery-thumbnails", strings.Trim(etag, "\"")+".jpg"), nil
 			},
 			Captions: func(ctx context.Context, ids []string) (map[string]string, error) {
-				rows, err := b.readAnnotations(ctx, ids)
+				rows, err := b.readAnnotations(ctx, ids, "tags")
 				if err != nil {
 					return nil, err
 				}
@@ -220,22 +289,13 @@ func annotationSnapshot(row map[string]any) captions.Annotation {
 	a.BOM, _ = row["bom"].(bool)
 	return a
 }
-func (b *businessRuntime) readAnnotations(ctx context.Context, ids []string) (map[string]captions.Annotation, error) {
-	result := map[string]captions.Annotation{}
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		row, err := b.gallery.GetAnnotationSnapshot(ctx, id)
-		if err != nil {
-			code := "annotation_unavailable"
-			var e *gallerycatalog.Error
-			if errors.As(err, &e) {
-				code = e.Code
-			}
-			result[id] = captions.Annotation{AssetID: id, Error: code}
-			continue
-		}
+func (b *businessRuntime) readAnnotations(ctx context.Context, ids []string, track string) (map[string]captions.Annotation, error) {
+	rows, err := b.gallery.ReadTrackAnnotations(ctx, ids, track)
+	if err != nil {
+		return nil, pipelinePeerError(err)
+	}
+	result := make(map[string]captions.Annotation, len(rows))
+	for id, row := range rows {
 		result[id] = annotationSnapshot(row)
 	}
 	return result, nil
@@ -249,7 +309,7 @@ func (b *businessRuntime) writeAnnotation(ctx context.Context, id string, conten
 		}
 		text = &v
 	}
-	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
+	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{Track: version.Track, ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
 	if err != nil {
 		return captions.Annotation{}, pipelinePeerError(err)
 	}

@@ -1,6 +1,7 @@
 package proxytransport
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,8 +10,8 @@ import (
 	"ldos/backend/internal/proxyparse"
 )
 
-// IDs captured from the actual legacy parse_subscription_text ->
-// build_transport_config pipeline with PyYAML 6.0.3 (see the optional oracle).
+// IDs and serialized proxies captured from the original subscription parser
+// and transport builder at 93fdf22 with PyYAML 6.0.3.
 func TestParsedSubscriptionIdentityGoldens(t *testing.T) {
 	for _, tc := range []struct{ name, source, id string }{
 		{"aliases", aliasSubscriptionFixture, "6f2eb2df0926984420eb"},
@@ -25,6 +26,17 @@ func TestParsedSubscriptionIdentityGoldens(t *testing.T) {
 			}
 			if endpoints[0].ID != tc.id {
 				t.Fatalf("ID %s, want legacy %s", endpoints[0].ID, tc.id)
+			}
+			want, err := os.ReadFile("testdata/" + tc.name + ".yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, err := pythonYAML(config["proxies"].([]any)[0].(map[string]any))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if identity != string(want) {
+				t.Errorf("identity YAML mismatch\ngot:\n%s\nwant:\n%s", identity, want)
 			}
 			data, err := pythonYAML(config)
 			if err != nil {

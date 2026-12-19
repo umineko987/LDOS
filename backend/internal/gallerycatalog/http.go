@@ -153,11 +153,15 @@ func (s *Service) Register(mux *http.ServeMux) {
 				return nil, failure("invalid_request", 422)
 			}
 		}
+		trashAction := strings.TrimSpace(r.URL.Query().Get("trash_action"))
+		if removeFiles && trashAction != "" {
+			return nil, failure("invalid_request", 422)
+		}
 		var e error
 		if removeFiles {
 			e = s.DeleteBatchSource(r.Context(), sid)
 		} else {
-			e = s.UnregisterSource(r.Context(), sid)
+			e = s.UnregisterSourceWithTrash(r.Context(), sid, trashAction)
 		}
 		return Row{"source_id": sid, "removed": true}, e
 	})

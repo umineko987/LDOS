@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "../../..");
 const FAKES = join(HERE, "fakes");
-/** 开发服务器的 origin；后端靠 LDOS_DESKTOP_ORIGIN 放行它的跨源请求（和 src-tauri 开发模式一样）。 */
+/** 开发服务器的 origin，由后端通过 LDOS_DESKTOP_ORIGIN 允许跨源访问。 */
 const DEV_ORIGIN = "http://localhost:1420";
 
 /** 传给用例的路径和地址（globalSetup 写进 process.env，worker 进程继承）。 */

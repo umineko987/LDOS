@@ -77,15 +77,24 @@ func TestDanbooruPostOriginalAndPreview(t *testing.T) {
 				if r.URL.RequestURI() != "/posts/423.json" {
 					t.Fatalf("unexpected target %s", r.URL)
 				}
-				return danbooruTestReply(200, `{"id":423,"created_at":"2024-11-17T15:28:01.635Z","source":"https://www.pixiv.net/artworks/125688501","tag_string":"fixture_artist blue_sky original","tag_string_artist":"fixture_artist","tag_string_copyright":"original","rating":"g","image_width":2000,"image_height":1800,"score":7,"file_url":"`+tc.file+`","large_file_url":"`+sample+`","media_asset":{"variants":[{"type":"360x360","url":"`+preview+`","width":304}`+tc.variants+`]}}`)
+				return danbooruTestReply(200, `{"id":423,"created_at":"2024-11-17T15:28:01.635Z","source":"https://www.pixiv.net/artworks/125688501","tag_string":"fixture_artist blue_sky original highres","tag_string_artist":"fixture_artist","tag_string_copyright":"original","tag_string_character":"fixture_char","tag_string_meta":"highres commentary","rating":"g","image_width":2000,"image_height":1800,"score":7,"file_url":"`+tc.file+`","large_file_url":"`+sample+`","media_asset":{"variants":[{"type":"360x360","url":"`+preview+`","width":304}`+tc.variants+`]}}`)
 			})
 			items := danbooruTestItems(t, client, Input{URL: danbooruRoot + "/post/show/423", Mode: tc.mode, Pages: tc.pages})
 			if len(items) != 1 {
 				t.Fatalf("items: %+v", items)
 			}
 			item := items[0]
-			if item.ID != "423" || item.URL != danbooruRoot+"/posts/423" || item.Kind != "work" || item.Title != "original" || item.Author != "fixture artist" || item.Date != "2024-11-17T15:28:01.635Z" || item.MediaCount != 1 || item.PreviewURL != preview || item.Meta["source_url"] != "https://www.pixiv.net/artworks/125688501" || item.Meta["downloadable"] != tc.available || !slices.Equal(item.Tags, []string{"fixture_artist", "blue_sky", "original"}) {
+			if item.ID != "423" || item.URL != danbooruRoot+"/posts/423" || item.Kind != "work" || item.Title != "original" || item.Author != "fixture artist" || item.Date != "2024-11-17T15:28:01.635Z" || item.MediaCount != 1 || item.PreviewURL != preview || item.Meta["source_url"] != "https://www.pixiv.net/artworks/125688501" || item.Meta["downloadable"] != tc.available || !slices.Equal(item.Tags, []string{"fixture_artist", "blue_sky", "original", "highres"}) {
 				t.Fatalf("item: %+v", item)
+			}
+			if metaTags, _ := item.Meta["meta_tags"].([]string); !slices.Equal(metaTags, []string{"highres", "commentary"}) {
+				t.Fatalf("meta_tags = %#v", item.Meta["meta_tags"])
+			}
+			if chars, _ := item.Meta["characters"].([]string); !slices.Equal(chars, []string{"fixture_char"}) {
+				t.Fatalf("characters = %#v", item.Meta["characters"])
+			}
+			if item.Meta["score"] != 7 || item.Meta["rating"] != "g" {
+				t.Fatalf("score/rating = %#v / %#v", item.Meta["score"], item.Meta["rating"])
 			}
 			if tc.expectedExt == "" {
 				if len(item.Media) != 0 {

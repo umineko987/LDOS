@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS caption_batches (
  id TEXT PRIMARY KEY, dataset_id TEXT REFERENCES datasets(id) ON DELETE CASCADE,
  source_id TEXT REFERENCES gallery_sources(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+ track TEXT NOT NULL DEFAULT 'tags' CHECK(track IN ('tags','prose')),
  params_json TEXT NOT NULL DEFAULT '{}', stats_json TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL, undone_at REAL,
  undo_stats_json TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'complete',
  CHECK ((dataset_id IS NULL) != (source_id IS NULL))

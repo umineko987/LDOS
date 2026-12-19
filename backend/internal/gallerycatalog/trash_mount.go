@@ -54,7 +54,7 @@ func (s *Service) rebindTrashMount(ctx context.Context, root *SafeRoot, it *oper
 		if it.ItemType != "asset" {
 			return failure("source_changed", 409)
 		}
-		asset, err = s.db.QueryRow(ctx, `SELECT content_sha256,txt_sha256 FROM gallery_assets WHERE id=? AND source_id=? AND relative_path=? AND lifecycle_state='trashed' AND content_version=? AND txt_version=?`, it.AssetID, it.SourceID, it.Origin, it.ExpectedAssetVersion, it.ExpectedTxtVersion)
+		asset, err = s.db.QueryRow(ctx, `SELECT content_sha256,txt_sha256,prose_sha256 FROM gallery_assets WHERE id=? AND source_id=? AND relative_path=? AND lifecycle_state='trashed' AND content_version=? AND txt_version=? AND prose_version=?`, it.AssetID, it.SourceID, it.Origin, it.ExpectedAssetVersion, it.ExpectedTxtVersion, it.ExpectedProseVersion)
 		if err != nil {
 			return err
 		}
@@ -66,6 +66,8 @@ func (s *Service) rebindTrashMount(ctx context.Context, root *SafeRoot, it *oper
 		st, key := &n.Image, "content_sha256"
 		if n.Provenance != nil && rel == it.Target+".json" {
 			st, key = n.Provenance, ""
+		} else if it.HasProse && rel == proseTrack.relativePath(it.Target) {
+			st, key = &n.Prose, "prose_sha256"
 		} else if i != 0 {
 			st, key = &n.Caption, "txt_sha256"
 		}

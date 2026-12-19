@@ -16,6 +16,7 @@ const STATUS: Readonly<Record<string, () => string>> = {
   cancelling: m.jobs_status_cancelling,
   completed_with_errors: m.jobs_status_completed_with_errors,
   failed: m.jobs_status_failed,
+  partially_cancelled: m.jobs_status_partially_cancelled,
   pending: m.jobs_status_pending,
   planned: m.jobs_status_planned,
   planning: m.jobs_status_planning,
@@ -37,6 +38,7 @@ const TONES: Readonly<Record<string, Tone>> = {
   cancelling: "warn",
   completed_with_errors: "warn",
   failed: "danger",
+  partially_cancelled: "warn",
   pending: "muted",
   planned: "muted",
   planning: "active",
@@ -58,6 +60,7 @@ const KINDS: Readonly<Record<string, () => string>> = {
   "gallery.export": m.jobs_kind_gallery_export,
   "gallery.scan": m.jobs_kind_gallery_scan,
   "models.install": m.jobs_kind_models_install,
+  "subscription.check": m.jobs_kind_subscription_check,
   "tagger.prepare": m.jobs_kind_tagger_prepare,
   "tagger.tag": m.jobs_kind_tagger_tag,
 };

@@ -235,7 +235,7 @@ numpy==2.4.2 \
     --hash=sha256:fcf92bee92742edd401ba41135185866f7026c502617f422eb432cfeca4fe236 \
     --hash=sha256:fd49860271d52127d61197bb50b64f58454e9f578cb4b2c001a6de8b1f50b0b1
     # via
-    #   gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    #   (pyproject.toml:dedup-cuda)
     #   onnxruntime
     #   opencv-python-headless
     #   torchvision
@@ -361,7 +361,7 @@ onnxruntime==1.24.4 \
     --hash=sha256:e6214096e14b7b52e3bee1903dc12dc7ca09cb65e26664668a4620cc5e6f9a90 \
     --hash=sha256:e99a48078baaefa2b50fe5836c319499f71f13f76ed32d0211f39109147a49e0 \
     --hash=sha256:fbff2a248940e3398ae78374c5a839e49a2f39079b488bc64439fa0ec327a3e4
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    # via (pyproject.toml:dedup-cuda)
     # from https://pypi.org/simple
 opencv-python-headless==4.13.0.92 \
     --hash=sha256:0525a3d2c0b46c611e2130b5fdebc94cf404845d8fa64d2f3a3b679572a5bd22 \
@@ -372,7 +372,7 @@ opencv-python-headless==4.13.0.92 \
     --hash=sha256:77a82fe35ddcec0f62c15f2ba8a12ecc2ed4207c17b0902c7a3151ae29f37fb6 \
     --hash=sha256:a7cf08e5b191f4ebb530791acc0825a7986e0d0dee2a3c491184bd8599848a4b \
     --hash=sha256:eb60e36b237b1ebd40a912da5384b348df8ed534f6f644d8e0b4f103e272ba7d
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    # via (pyproject.toml:dedup-cuda)
     # from https://pypi.org/simple
 packaging==26.3 \
     --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79 \
@@ -472,7 +472,7 @@ pillow==12.1.1 \
     --hash=sha256:fc354a04072b765eccf2204f588a7a532c9511e8b9c7f900e1b64e3e33487090 \
     --hash=sha256:fc44ef1f3de4f45b50ccf9136999d71abb99dca7706bc75d222ed350b9fd2289
     # via
-    #   gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    #   (pyproject.toml:dedup-cuda)
     #   torchvision
     # from https://pypi.org/simple
 protobuf==7.36.2 \
@@ -521,7 +521,7 @@ torch==2.11.0+cu128 ; sys_platform == 'linux' or sys_platform == 'win32' \
     --hash=sha256:d86c125d720c2c368c53bd1a4ef062916d91fa965c10448c74c78b5d039faf2d \
     --hash=sha256:db964b33c55035a72ab3e2162287af8f1cc276039c65d015740cc88c26dcedf7
     # via
-    #   gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    #   (pyproject.toml:dedup-cuda)
     #   torchvision
     # from https://download.pytorch.org/whl/cu128
 torchvision==0.26.0+cu128 ; sys_platform == 'linux' or sys_platform == 'win32' \
@@ -546,12 +546,12 @@ torchvision==0.26.0+cu128 ; sys_platform == 'linux' or sys_platform == 'win32' \
     --hash=sha256:ed1324dbbbecb5a0149ed4ce8f9308465a1eef85ca2d2370dbb14805bf1c90aa \
     --hash=sha256:f160dc552a086244f7102c898f7be8ef46a41b36bce5ea80a4f2493cb30ca1fc \
     --hash=sha256:f44bfc61b9be80bcf52a762d34da363cea3125d10c01f37e271583803c7bb97b
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    # via (pyproject.toml:dedup-cuda)
     # from https://download.pytorch.org/whl/cu128
 tqdm==4.67.3 \
     --hash=sha256:7d825f03f89244ef73f1d4ce193cb1774a8179fd96f31d7e1dcde62092b960bb \
     --hash=sha256:ee1e4c0e59148062281c49d80b25b67771a127c85fc9676d3be5f243206826bf
-    # via gallery-dl-proxy-backend (gallery-dl-backend/pyproject.toml:dedup-cuda)
+    # via (pyproject.toml:dedup-cuda)
     # from https://pypi.org/simple
 triton==3.6.0 ; sys_platform == 'linux' \
     --hash=sha256:0075039ff27765480083b1a109999bf27110f3542f1f9fad95f0f9065a36da79 \

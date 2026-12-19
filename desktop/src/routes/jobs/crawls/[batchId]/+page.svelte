@@ -217,7 +217,8 @@
             {@const succeededAddresses = source.addresses.filter((address) => address.status === "succeeded").length}
             {@const cancelledAddresses = source.addresses.filter((address) => address.status === "cancelled").length}
             {@const knownMixedTerminal =
-              !summary.addressesTruncated && source.status === "pending" && succeededAddresses > 0 && cancelledAddresses > 0 &&
+              !summary.addressesTruncated && (source.status === "partially_cancelled" || source.status === "pending") &&
+              succeededAddresses > 0 && cancelledAddresses > 0 &&
               succeededAddresses + cancelledAddresses === source.addresses.length}
             <div class="flex flex-col" data-source={source.order}>
               <Button variant="ghost" size="sm" class="w-fit" aria-expanded={sourceOpen} aria-controls={`crawl-source-${source.order}`} onclick={() => toggleSource(source.order)}>

@@ -58,8 +58,7 @@ func (*Store) Clear(ctx context.Context, site string) error
 
 ## Compatibility and security boundaries
 
-Behavior was checked against `gdl_backend/auth.py` credential/status/metadata
-methods, `file_security.py`, and CPython 3.14
+Cookie parsing was checked against CPython 3.14
 `http.cookiejar.MozillaCookieJar._really_load` / `Cookie.__init__`. Netscape
 loading follows the actual loader, not a generic whitespace parser: header
 magic, seven tab fields, `#HttpOnly_`, comments/blank lines, trailing empty

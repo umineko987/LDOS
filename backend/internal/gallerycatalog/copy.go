@@ -59,7 +59,7 @@ func discoverFiles(ctx context.Context, root *SafeRoot, relative string, allowli
 				if e = walk(p, dst); e != nil {
 					return e
 				}
-			} else if st.Mode&unix.S_IFMT == unix.S_IFREG && (!allowlist || SupportedImage(entry.Name()) || strings.EqualFold(path.Ext(entry.Name()), ".txt")) {
+			} else if st.Mode&unix.S_IFMT == unix.S_IFREG && (!allowlist || SupportedImage(entry.Name()) || strings.EqualFold(path.Ext(entry.Name()), tagsTrack.extension) || strings.EqualFold(path.Ext(entry.Name()), proseTrack.extension)) {
 				files = append(files, copyInput{p, dst, st})
 			}
 		}
@@ -347,11 +347,12 @@ func (s *Service) publishCopy(ctx context.Context, operationID string, it *opera
 	if it.ItemType == "directory" {
 		return moveStep(target, it.Native.Stage, target, it.Target, it.Native.StageIdentity)
 	}
+	destinations := itemPaths(*it, false)
+	if len(destinations) != len(it.Native.Copied) {
+		return failure("operation_recovery_required", 500)
+	}
 	for i, f := range it.Native.Copied {
-		dest := it.Target
-		if i == 1 {
-			dest = CaptionRelativePath(it.Target)
-		}
+		dest := destinations[i]
 		if e := moveStep(target, f.Relative, target, dest, f.Identity); e != nil {
 			return e
 		}
@@ -392,10 +393,11 @@ func (s *Service) rollbackCopy(target *SafeRoot, it operationItem) error {
 			return e
 		}
 		if it.ItemType != "directory" {
-			dest := it.Target
-			if i == 1 {
-				dest = CaptionRelativePath(dest)
+			destinations := itemPaths(it, false)
+			if i >= len(destinations) {
+				return failure("operation_recovery_required", 500)
 			}
+			dest := destinations[i]
 			if e = target.Remove(dest, &f.Identity); e != nil {
 				return e
 			}

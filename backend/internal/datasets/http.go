@@ -67,6 +67,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 		v, e := s.Funnel(r.Context(), r.PathValue("dataset_id"))
 		return v, 200, e
 	})
+	bind("GET /api/v1/datasets/{dataset_id}/provenance", func(r *http.Request) (any, int, error) {
+		v, e := s.Provenance(r.Context(), r.PathValue("dataset_id"))
+		return v, 200, e
+	})
 	bind("GET /api/v1/datasets/{dataset_id}/roots", func(r *http.Request) (any, int, error) {
 		v, e := s.ListRoots(r.Context(), r.PathValue("dataset_id"))
 		return Record{"items": v}, 200, e
@@ -129,6 +133,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 			ids[i] = value.(string)
 		}
 		v, e := s.Decide(r.Context(), r.PathValue("dataset_id"), str(b["stage"]), ids, str(b["decision"]), str(b["reason"]))
+		return v, 200, e
+	})
+	bind("DELETE /api/v1/datasets/{dataset_id}/stages/{stage}/decisions", func(r *http.Request) (any, int, error) {
+		v, e := s.ClearStageDecisions(r.Context(), r.PathValue("dataset_id"), r.PathValue("stage"))
 		return v, 200, e
 	})
 	bind("GET /api/v1/datasets/{dataset_id}/stage-runs", func(r *http.Request) (any, int, error) {

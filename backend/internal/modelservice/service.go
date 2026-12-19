@@ -94,7 +94,7 @@ func New(ctx context.Context, deps Dependencies) (*Service, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	if deps.Downloads == nil {
-		deps.Downloads = downloads.New(deps.Settings.RuntimeDir)
+		deps.Downloads = downloads.New(deps.Settings.EffectiveSettingsDir())
 	}
 	s := &Service{deps: deps, ctx: ctx, cancel: cancel, enabled: deps.Settings.Dedup.Enabled, setupPhase: "idle", selected: []string{"dedup"}, probes: map[string]probeResult{}, specs: Catalog(), dedupFiles: defaultModelFiles()}
 	s.state = emptyState("idle")

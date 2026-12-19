@@ -3,18 +3,40 @@ package captions
 import (
 	"context"
 	"database/sql"
+	"strconv"
 )
 
 type captionOwner struct {
 	id     string
 	source bool
+	prose  bool
 }
 
+func (o captionOwner) track() string {
+	if o.prose {
+		return "prose"
+	}
+	return "tags"
+}
+
+// The batch diff represents free text as one indivisible value.
+func (o captionOwner) parts(text string) []string {
+	if !o.prose {
+		return Parse(text)
+	}
+	if text == "" {
+		return []string{}
+	}
+	return []string{text}
+}
+func (o captionOwner) overlayVersion(revision int64) string {
+	return "ov:" + o.track() + ":" + strconv.FormatInt(revision, 10)
+}
 func ownerOfBatch(batch Row) captionOwner {
 	if batch["source_id"] != nil {
-		return captionOwner{id: Text(batch["source_id"]), source: true}
+		return captionOwner{id: Text(batch["source_id"]), source: true, prose: Text(batch["track"]) == "prose"}
 	}
-	return captionOwner{id: Text(batch["dataset_id"])}
+	return captionOwner{id: Text(batch["dataset_id"]), prose: Text(batch["track"]) == "prose"}
 }
 
 func (o captionOwner) field() string {
