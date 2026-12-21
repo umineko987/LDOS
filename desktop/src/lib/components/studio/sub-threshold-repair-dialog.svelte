@@ -49,12 +49,25 @@
 
   useOverlay(() => open, { id: "studio-subthreshold-repair" });
 
+  function formatThreshold(value: number): string {
+    const rounded = value.toFixed(2);
+    return Number(rounded) === value ? rounded : String(value);
+  }
+
+  function scoreLabel(item: RepairCandidateAsset, currentRepair: SubThresholdRepairItem): string {
+    const threshold = currentRepair.thresholds[item.assetId]!;
+    // 临界分数不能四舍五入成已达标；模型默认阈值也可能有四位小数。
+    let score = item.score.toFixed(2);
+    if (Number(score) >= threshold) score = item.score.toFixed(5);
+    return `${Number(score) < threshold ? score : item.score} < ${formatThreshold(threshold)}`;
+  }
+
   function isHighConfidence(item: RepairCandidateAsset, currentRepair: SubThresholdRepairItem): boolean {
     const score = item.rawScore ?? item.score;
     if (typeof item.lift === "number") {
       return score >= 0.4 && item.lift >= 1.8;
     }
-    const floor = Math.max(0.25, currentRepair.threshold * 0.78);
+    const floor = Math.max(0.25, currentRepair.thresholds[item.assetId]! * 0.78);
     return score >= floor && currentRepair.presentRatio >= 0.75;
   }
 
@@ -148,7 +161,7 @@
             present: repair.presentCount,
             size: repair.clusterSize,
             pct: presentPct,
-            threshold: repair.threshold.toFixed(2),
+            threshold: [...new Set(Object.values(repair.thresholds))].map(formatThreshold).join(" / "),
           })}
         </Dialog.Description>
       </Dialog.Header>
@@ -245,7 +258,7 @@
                         class="rounded-sm border border-info/35 bg-info-12 px-1.5 py-0.5 font-mono text-2xs font-medium text-info tabular-nums"
                         data-repair-score={item.score.toFixed(2)}
                       >
-                        {m.studio_repair_score({ score: item.score.toFixed(2) })}
+                        {m.studio_repair_score({ score: scoreLabel(item, repair) })}
                       </span>
                     </div>
                   </div>
@@ -315,7 +328,7 @@
                     disabled={applying}
                     onCheckedChange={(next) => toggleAsset(previewAsset.assetId, next === true)}
                   />
-                  <span>{m.studio_repair_score({ score: previewAsset.score.toFixed(2) })}</span>
+                  <span>{m.studio_repair_score({ score: scoreLabel(previewAsset, repair) })}</span>
                 </label>
                 <button
                   type="button"

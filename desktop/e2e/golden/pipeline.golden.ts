@@ -1,7 +1,7 @@
 // 黄金路径：真实后端上 建数据集 → 导入 → 清洗 → 去重 → 打标 → 导出，最后检查磁盘上的导出结果。
 // 后端、素材和替身见 setup.ts 与 fakes/；这里只模拟 MyGo 宿主（Host.RuntimeMetadata 指向真实后端，选目录按队列返回）。
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
@@ -149,4 +149,32 @@ test("建数据集、导入、清洗、去重、打标、导出，导出目录�
   expect(caption("b")).toBe("golden_hero, 1girl, solo, blue theme");
   expect(caption("e")).toBe("golden_hero, 1girl, solo, green theme");
   expect(caption("f")).toBe("golden_hero, 1girl, solo, red theme");
+
+  // 在隔离的原图库里模拟预览之后手工新增的标签。重新预览不应自动授权覆盖。
+  await rail(page).locator('[data-stage="tag"]').click();
+  const sync = page.getByTestId("tag-sync-gallery");
+  const syncDialog = page.getByTestId("tag-sync-gallery-dialog");
+  const confirm = syncDialog.getByTestId("tag-sync-gallery-confirm");
+  await sync.click();
+  await expect(syncDialog.getByTestId("tag-sync-gallery-stats")).toContainText("新建 4 个");
+  const original = join(source, "a.txt");
+  writeFileSync(original, "hand_edited", { flag: "wx" });
+  await confirm.click();
+  await syncDialog.getByRole("button", { name: "重新预览" }).click();
+  const review = syncDialog.getByTestId("sync-review");
+  await expect(review).toContainText(original);
+  await expect(review).toContainText("hand_edited");
+  await expect(review).toContainText("red theme");
+  await expect(review.getByRole("checkbox")).not.toBeChecked();
+  await expect(syncDialog.getByTestId("tag-sync-gallery-stats")).toContainText("新建 3 个，跳过 1 份");
+  await confirm.click();
+  await expect(syncDialog).toBeHidden();
+  expect(readFileSync(original, "utf8")).toBe("hand_edited");
+  expect(readFileSync(join(source, "b.txt"), "utf8")).toContain("blue theme");
+  await sync.click();
+  await expect(confirm).toBeDisabled();
+  await review.getByRole("checkbox").click();
+  await confirm.click();
+  await expect(syncDialog).toBeHidden();
+  expect(readFileSync(original, "utf8")).toContain("red theme");
 });

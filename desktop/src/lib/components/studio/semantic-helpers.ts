@@ -1,5 +1,5 @@
 // 标签工作室与导出体检共用的语义辅助纯函数：
-// 1. 候选分数矩阵转换（TaggerCandidates → CandidateScoreRow[]）与动态阈值查找；
+// 1. 候选分数矩阵转换（TaggerCandidates → CandidateScoreRow[]）与模型阈值配对；
 // 2. Atlas 簇映射 / 簇规模提取；
 // 3. 多语别名精选（CN/JP 副标题与悬停提示，无知识包时优雅省略）；
 // 4. Bias Guard / Preflight 定向补采链接构建（hash 路由 ?q=...&kind=...）；
@@ -14,7 +14,12 @@ import type {
 import type { TaggerCandidates } from "#lib/api/queries/tagger.ts";
 import { dedupe, normalizeTag } from "#lib/domain/captions.ts";
 import { backfillTarget } from "#lib/domain/coverage.ts";
-import type { BiasGapHint, CandidateScoreRow } from "#lib/domain/distill.ts";
+import {
+  recordCandidateEvidence,
+  type BiasGapHint,
+  type CandidateEvidence,
+  type CandidateScoreRow,
+} from "#lib/domain/distill.ts";
 import { parseTagList } from "#lib/domain/export-plan.ts";
 import {
   classifyTagSlot,
@@ -24,9 +29,10 @@ import {
 import type { ExpectedAbsorbedTag, PreflightCaption } from "#lib/domain/preflight.ts";
 import {
   DEFAULT_TAG_FORMAT,
+  effectiveThresholds,
   tagTexts,
   type TagFormat,
-  type Thresholds,
+  type SelectionPolicy,
 } from "#lib/domain/tagger-select.ts";
 import { primaryTargetEntity, type TrainingBrief } from "#lib/domain/training-brief.ts";
 
@@ -122,18 +128,26 @@ export function buildCandidateScoreRows(
   candidates: TaggerCandidates | null | undefined,
   captions: readonly { readonly asset_id: string; readonly tags: readonly string[] }[],
   format: TagFormat = DEFAULT_TAG_FORMAT,
+  policy: SelectionPolicy = {},
 ): CandidateScoreRow[] {
   if (!candidates || !candidates.models.length) return [];
   const captionByAsset = new Map(captions.map((item) => [item.asset_id, item.tags]));
-  const preparedModels = candidates.models.map((model) => ({
-    key: model.key,
-    texts: tagTexts(model, format),
-  }));
+  const preparedModels = candidates.models.map((model) => {
+    const thresholds = effectiveThresholds(model, policy);
+    const tags = tagTexts(model, format).map((text, index) => {
+      const category = model.tags[index]![1];
+      if (policy.categories?.length && !policy.categories.includes(category)) return null;
+      const threshold = thresholds[category] ?? (category === "rating" ? 0 : 0.5);
+      return { text, key: normalizeTag(text), threshold };
+    });
+    return { key: model.key, tags };
+  });
 
   const rows: CandidateScoreRow[] = [];
   for (const [assetId, item] of Object.entries(candidates.items)) {
     if (item.status !== "ok") continue;
     const scoreMap: Record<string, number> = {};
+    const evidence = new Map<string, CandidateEvidence>();
     for (const model of preparedModels) {
       const pairs = item.scores[model.key];
       if (!pairs?.length) continue;
@@ -141,8 +155,10 @@ export function buildCandidateScoreRows(
         const idx = pair[0];
         const score = pair[1];
         if (typeof idx !== "number" || typeof score !== "number" || !Number.isFinite(score) || score <= 0) continue;
-        const text = model.texts[idx];
-        if (!text) continue;
+        const tag = model.tags[idx];
+        if (!tag?.text) continue;
+        const { text, key, threshold } = tag;
+        recordCandidateEvidence(evidence, key, text, score, threshold);
         const prev = scoreMap[text];
         if (prev === undefined || score > prev) scoreMap[text] = score;
       }
@@ -151,33 +167,11 @@ export function buildCandidateScoreRows(
     rows.push({
       assetId,
       scores: scoreMap,
+      evidence,
       ...(activeTags !== undefined ? { activeTags } : {}),
     });
   }
   return rows;
-}
-
-/** 根据打标模型词表与当前阈值覆盖构造按标签查阈值的函数（回退 0.35）。 */
-export function effectiveTagThreshold(
-  candidates: TaggerCandidates | null | undefined,
-  overrides: Readonly<Record<string, Thresholds>> = {},
-  fallback = 0.35,
-): (tag: string) => number {
-  if (!candidates?.models.length) return () => fallback;
-  const tagThresholdMap = new Map<string, number>();
-
-  for (const model of candidates.models) {
-    const modelOverrides = overrides[model.key];
-    for (const [rawTag, category] of model.tags) {
-      const key = normalizeTag(rawTag);
-      if (!key) continue;
-      const threshold = modelOverrides?.[category] ?? model.default_thresholds[category] ?? fallback;
-      const prev = tagThresholdMap.get(key);
-      if (prev === undefined || threshold < prev) tagThresholdMap.set(key, threshold);
-    }
-  }
-
-  return (tag: string) => tagThresholdMap.get(normalizeTag(tag)) ?? fallback;
 }
 
 /** 从已就绪的 Atlas 响应中提取 asset_id → clusterId 映射（过滤掉孤立点 cluster < 0）。 */

@@ -282,6 +282,7 @@ CREATE TABLE IF NOT EXISTS dataset_captions (
  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
  track TEXT NOT NULL DEFAULT 'tags' CHECK(track IN ('tags','prose')),
  caption_text TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1,
+ base_disk_version TEXT NOT NULL DEFAULT '', base_target_path TEXT NOT NULL DEFAULT '',
  last_tagger_contrib_json TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL,
  PRIMARY KEY(dataset_id, asset_id, track)
 );

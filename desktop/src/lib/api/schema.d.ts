@@ -3749,12 +3749,19 @@ export interface components {
         };
         /** CaptionSyncToGalleryRequest */
         CaptionSyncToGalleryRequest: {
+            /** @description Apply only: asset IDs explicitly approved for this preview. Protected files are skipped unless listed here. */
+            approved_review_ids?: string[];
             /** Asset Ids */
             asset_ids?: string[] | null;
             /** Dry Run */
             dry_run: boolean;
-            /** @description Required when applying. Use the token from the latest dry run for this track. */
+            /** @description Required for apply and review pagination. A changed snapshot invalidates the whole preview, including its approvals. */
             preview_token?: string;
+            /**
+             * @description Zero-based page of protected files. For additional pages repeat the dry run with the same preview_token. Independent of sample_limit.
+             * @default 0
+             */
+            review_page?: number;
             /**
              * Sample Limit
              * @default 20
@@ -3772,11 +3779,28 @@ export interface components {
             /** Failed */
             failed: components["schemas"]["CaptionReportItem"][];
             preview_token: string;
+            /** @description Dry run only. Files skipped by default because their original disk version or destination changed or is unknown. Included in stats.skipped, not in ordinary samples. */
+            review?: {
+                items: {
+                    after: string;
+                    asset_id: string;
+                    /** @description Current raw text, or null if the file is absent. */
+                    before: string | null;
+                    /** @enum {string} */
+                    reason: "disk_changed" | "target_changed" | "unknown_base";
+                    target_path: string;
+                }[];
+                page: number;
+                pages: number;
+                total: number;
+            };
             /** Samples */
             samples: components["schemas"]["CaptionDiffSample"][];
             /** Skipped */
             skipped: components["schemas"]["CaptionReportItem"][];
             stats: components["schemas"]["CaptionSyncStats"];
+            /** @description Distinct destination directories of pending writes, returned on dry run only. */
+            target_directories?: string[];
         };
         /** CaptionUndoResponse */
         CaptionUndoResponse: {

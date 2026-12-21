@@ -87,7 +87,7 @@ const connections = await mockEvents(page, [                      // 第一次�
 ## 黄金路径（真实后端）
 
 `golden/pipeline.golden.ts` 在真实后端上走一遍 建数据集 → 导入文件夹 → 清洗 → 去重 → 打标 → 导出，
-最后用 Node 检查导出目录里的图片和 caption。它用单独的配置，`npm run test:e2e` 不会跑到它。
+用 Node 核对导出目录里的图片和 caption。随后在临时图库模拟预览后新增的手写标签，验证旧预览失效、重新预览默认跳过、逐项勾选后才写回。它用单独的配置，`npm run test:e2e` 不会跑到它。
 
 首次运行可在仓库根目录执行 `./scripts/setup-linux.sh --device cpu` 准备环境。测试用根目录的 `.venv/bin/python` 生成素材和运行模型替身，也可用 `LDOS_GOLDEN_TOOL_PYTHON` 指定已装好依赖的解释器。
 

@@ -2212,6 +2212,16 @@
       "CaptionSyncToGalleryRequest": {
         "additionalProperties": false,
         "properties": {
+          "approved_review_ids": {
+            "description": "Apply only: asset IDs explicitly approved for this preview. Protected files are skipped unless listed here.",
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50000,
+            "type": "array"
+          },
           "asset_ids": {
             "anyOf": [
               {
@@ -2235,8 +2245,14 @@
             "type": "boolean"
           },
           "preview_token": {
-            "description": "Required when applying. Use the token from the latest dry run for this track.",
+            "description": "Required for apply and review pagination. A changed snapshot invalidates the whole preview, including its approvals.",
             "type": "string"
+          },
+          "review_page": {
+            "default": 0,
+            "description": "Zero-based page of protected files. For additional pages repeat the dry run with the same preview_token. Independent of sample_limit.",
+            "minimum": 0,
+            "type": "integer"
           },
           "sample_limit": {
             "default": 20,
@@ -2279,6 +2295,69 @@
           "preview_token": {
             "type": "string"
           },
+          "review": {
+            "description": "Dry run only. Files skipped by default because their original disk version or destination changed or is unknown. Included in stats.skipped, not in ordinary samples.",
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "after": {
+                      "type": "string"
+                    },
+                    "asset_id": {
+                      "type": "string"
+                    },
+                    "before": {
+                      "description": "Current raw text, or null if the file is absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "enum": [
+                        "disk_changed",
+                        "target_changed",
+                        "unknown_base"
+                      ],
+                      "type": "string"
+                    },
+                    "target_path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "asset_id",
+                    "reason",
+                    "target_path",
+                    "before",
+                    "after"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "page": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pages": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "page",
+              "pages",
+              "items"
+            ],
+            "type": "object"
+          },
           "samples": {
             "items": {
               "$ref": "#/components/schemas/CaptionDiffSample"
@@ -2295,6 +2374,13 @@
           },
           "stats": {
             "$ref": "#/components/schemas/CaptionSyncStats"
+          },
+          "target_directories": {
+            "description": "Distinct destination directories of pending writes, returned on dry run only.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

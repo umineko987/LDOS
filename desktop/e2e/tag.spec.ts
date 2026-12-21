@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
-import { mockApi } from "./fixtures/api";
+import { errorEnvelope, mockApi } from "./fixtures/api";
+import { mockAtlasImages, readyAtlas } from "./fixtures/atlas";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { job, mockJobs } from "./fixtures/jobs";
@@ -184,4 +185,97 @@ test("展示创作者友好模型说明并支持类型感知提纯一键加入�
   await page.getByTestId("tag-distill-blacklist").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已将" })).toBeVisible();
   await expect(page.getByTestId("tag-distill-blacklist")).toHaveCount(0);
+});
+
+test("双模型漏标按每张图自己的门槛显示，补标只写勾选的图", async ({ page }) => {
+  const second = "wd-convnext-v3";
+  tagger.models.push({ ...WD_MODEL, key: second });
+  const atlas = readyAtlas();
+  atlas.items = atlas.items!.slice(0, 5).map((item, i) => ({ ...item, asset_id: assetId(i), cluster: 0 }));
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/atlas", atlas);
+  await mockAtlasImages(page);
+  for (let i = 0; i < 5; i++) {
+    if (i < 3) captions.set(assetId(i), "sks, 1girl, solo, hat");
+    tagger.score(assetId(i), { hat: [0.9, 0.85, 0.78, 0.49886, 0.2][i]! });
+    tagger.score(assetId(i), { hat: [0.8, 0.7, 0.6, 0.34, 0.31][i]! }, second);
+  }
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByRole("checkbox", { name: second }).click();
+  const slider = page.getByTestId(`tag-threshold-${WD_MODEL.key}-general`);
+  await slider.getByRole("slider").focus();
+  for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveAttribute("data-value", "0.50");
+  await page.getByTestId("tag-view-mode").getByRole("button", { name: "标签工作室" }).click();
+  await page.getByTestId("studio-distill-open").click();
+  await page.locator('[data-repair-tag="hat"]').click();
+  const list = page.getByTestId("studio-repair-list");
+  await expect(list.locator("[data-repair-asset]")).toHaveCount(2);
+  await expect(list).toContainText("0.49886 < 0.50");
+  await expect(list).toContainText("0.31 < 0.35");
+  await list.getByRole("checkbox").first().click();
+  await page.getByTestId("studio-repair-confirm").click();
+  await expect(page.getByTestId("studio-repair-dialog")).toBeHidden();
+  expect(captions.tags(assetId(3))).toContain("hat");
+  expect(captions.tags(assetId(4))).not.toContain("hat");
+});
+
+async function mockPrivateCaptions(page: Page) {
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/captions", {
+    dataset_id: "ds1", trigger_word: "sks", etag: "v1",
+    items: Array.from({ length: TOTAL }, (_, i) => ({
+      asset_id: assetId(i), name: `${i}.png`, state: "normal" as const,
+      text: "sks", tags: ["sks"], version: "v1", overlay: true,
+    })),
+  });
+}
+
+test("写回复核保留跨页选择，预览过期则清空，未勾选的文件不提交", async ({ page }) => {
+  await mockPrivateCaptions(page);
+  const applied: string[][] = [];
+  const pages: string[] = [];
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/captions/sync-to-gallery", (request) => {
+    const { dry_run, preview_token, review_page = 0, approved_review_ids } = request.postDataJSON();
+    if (!dry_run) {
+      applied.push(approved_review_ids);
+      if (applied.length === 1) return { status: 409, body: errorEnvelope("sync_preview_changed", "changed") };
+    } else if (preview_token) {
+      pages.push(preview_token);
+    }
+    const written = dry_run ? 0 : approved_review_ids.length;
+    return { body: {
+      dataset_id: "ds1", dry_run, preview_token: applied.length ? "v2" : "v1",
+      samples: [], skipped: [], conflicts: [], failed: [], target_directories: [],
+      stats: { total: TOTAL, overlay: TOTAL, changed: written, new: 0, skipped: 7 - written, unchanged: TOTAL - 7, written, conflicts: 0, failed: 0 },
+      review: dry_run ? {
+        total: 7, page: review_page, pages: 2,
+        items: (review_page ? [6] : [0, 1, 2, 3, 4, 5]).map((i) => ({
+          asset_id: assetId(i), target_path: `/pictures/${i}.txt`, before: i === 6 ? null : "hand_edited", after: "dataset, solo",
+          reason: i === 6 ? "target_changed" as const : "unknown_base" as const,
+        })),
+      } : undefined,
+    } };
+  });
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-sync-gallery").click();
+  const dialog = page.getByTestId("tag-sync-gallery-dialog");
+  const confirm = dialog.getByTestId("tag-sync-gallery-confirm");
+  const first = dialog.getByRole("checkbox", { name: "允许写回 /pictures/0.txt" });
+  await expect(confirm).toBeDisabled();
+  await first.click();
+  await dialog.getByRole("button", { name: "下一页" }).click();
+  await expect(dialog).toContainText("文件不存在");
+  await dialog.getByRole("checkbox", { name: "允许写回 /pictures/6.txt" }).click();
+  await expect(dialog.getByTestId("tag-sync-gallery-stats")).toContainText("覆盖 1 个 .txt 文件，新建 1 个，跳过 5 份");
+  await dialog.getByRole("button", { name: "上一页" }).click();
+  await expect(first).toBeChecked();
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("本次勾选已清除");
+  await dialog.getByRole("button", { name: "重新预览" }).click();
+  await expect(first).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
+  await first.click();
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  expect(pages).toEqual(["v1", "v1"]);
+  expect(applied).toEqual([[assetId(0), assetId(6)], [assetId(0)]]);
 });

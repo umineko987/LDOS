@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -33,10 +34,11 @@ func selectTrack(name string) (annotationTrack, error) {
 func (s *Service) GetAnnotation(ctx context.Context, assetID string) (Row, error) {
 	row, err := s.GetAnnotationSnapshot(ctx, assetID)
 	delete(row, "bom")
+	delete(row, "target_path")
 	return row, err
 }
 
-// GetAnnotationSnapshot exposes BOM metadata only to trusted caption consumers.
+// GetAnnotationSnapshot exposes the path and BOM metadata only to trusted caption consumers.
 func (s *Service) GetAnnotationSnapshot(ctx context.Context, assetID string) (Row, error) {
 	return s.trackSnapshot(ctx, assetID, tagsTrack, nil)
 }
@@ -88,12 +90,15 @@ func (s *Service) annotationSnapshotLocked(ctx context.Context, assetID string, 
 	if state == "normal" || state == "blank" {
 		content, _ = decodeCaption(bytes)
 	}
-	return Row{"asset_id": assetID, "txt_state": state, "content": content, "txt_version": num(a, track.prefix+"_version"), "disk_version": disk, "bom": strings.HasPrefix(string(bytes), "\ufeff")}, nil
+	row := Row{"asset_id": assetID, "txt_state": state, "content": content, "txt_version": num(a, track.prefix+"_version"), "disk_version": disk, "bom": strings.HasPrefix(string(bytes), "\ufeff")}
+	row["target_path"] = filepath.Join(root.path, track.relativePath(image))
+	return row, nil
 }
 func (s *Service) ReadAnnotations(ctx context.Context, assetIDs []string) (map[string]Row, error) {
 	rows, err := s.ReadTrackAnnotations(ctx, assetIDs, "tags")
 	for _, row := range rows {
 		delete(row, "bom")
+		delete(row, "target_path")
 	}
 	return rows, err
 }
@@ -126,6 +131,7 @@ type AnnotationWrite struct {
 	Track               string // "tags" (default) or "prose"
 	ExpectedTxtVersion  int64
 	ExpectedDiskVersion string
+	ExpectedTargetPath  string
 	PreserveBOM         bool
 }
 
@@ -189,6 +195,10 @@ func (s *Service) WriteAnnotation(ctx context.Context, assetID string, content *
 		return nil, failure("txt_pair_conflict", 409)
 	}
 	relative := track.relativePath(image)
+	// A source can be relinked after the batch verified its preview token.
+	if opts.ExpectedTargetPath != "" && filepath.Join(root.path, relative) != opts.ExpectedTargetPath {
+		return nil, failure("txt_disk_conflict", 409)
+	}
 	before, disk, oldStat, e := root.ReadVersion(relative, 8<<20)
 	if e != nil {
 		return nil, wrapIO(e, "txt_io_error")
@@ -259,5 +269,6 @@ func (s *Service) WriteAnnotation(ctx context.Context, assetID string, content *
 	}
 	row, err := s.annotationSnapshotLocked(ctx, assetID, track, nil)
 	delete(row, "bom")
+	delete(row, "target_path")
 	return row, err
 }

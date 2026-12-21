@@ -283,6 +283,7 @@ func (b *businessRuntime) checkFilters(ctx context.Context, names []string) (map
 }
 func annotationSnapshot(row map[string]any) captions.Annotation {
 	a := captions.Annotation{AssetID: valueString(row["asset_id"]), State: valueString(row["txt_state"]), DiskVersion: valueString(row["disk_version"]), TXTVersion: captions.Number(row["txt_version"]), Error: valueString(row["error"])}
+	a.TargetPath = valueString(row["target_path"])
 	if text, ok := row["content"].(string); ok {
 		a.Content = &text
 	}
@@ -309,7 +310,7 @@ func (b *businessRuntime) writeAnnotation(ctx context.Context, id string, conten
 		}
 		text = &v
 	}
-	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{Track: version.Track, ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
+	row, err := b.gallery.WriteAnnotation(ctx, id, text, gallerycatalog.AnnotationWrite{Track: version.Track, ExpectedTargetPath: version.TargetPath, ExpectedTxtVersion: version.TXTVersion, ExpectedDiskVersion: version.DiskVersion})
 	if err != nil {
 		return captions.Annotation{}, pipelinePeerError(err)
 	}

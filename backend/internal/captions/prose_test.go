@@ -129,6 +129,15 @@ func TestIndependentTrackCASHistorySyncAndUndo(t *testing.T) {
 	}
 	preview, _ = galleryRequest(t, f, "POST", syncPath, Row{"dry_run": true}, 200)
 	apply["preview_token"] = preview["preview_token"]
+	review := preview["review"].(Row)["items"].([]any)[0].(Row)
+	if review["asset_id"] != id || review["before"] != "Edited elsewhere." || review["after"] != want || review["target_path"] != prosePath {
+		t.Fatal(review)
+	}
+	skipped, _ := galleryRequest(t, f, "POST", syncPath, apply, 200)
+	if Number(skipped["stats"].(Row)["skipped"]) != 1 || readTestFile(t, prosePath) != "Edited elsewhere." {
+		t.Fatalf("retry without approval changed the original: %v", skipped)
+	}
+	apply["approved_review_ids"] = []string{id}
 	galleryRequest(t, f, "POST", syncPath, apply, 200)
 	if got := readTestFile(t, prosePath); got != want || readTestFile(t, tagsPath) != "blue_eyes" {
 		t.Fatalf("sync: %q", got)

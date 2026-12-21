@@ -16,6 +16,30 @@ func rawDatabase(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+func TestCaptionSyncUpgradePreservesUnknownBase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v25.sqlite")
+	s, err := Open(path)
+	check(t, err)
+	check(t, s.Close())
+	db := rawDatabase(t, path)
+	_, err = db.Exec(`UPDATE meta SET value='25' WHERE key='schema_version';
+		ALTER TABLE dataset_captions DROP COLUMN base_disk_version;
+		ALTER TABLE dataset_captions DROP COLUMN base_target_path;
+		INSERT INTO datasets(id,name,kind,created_at,updated_at) VALUES ('d','keep','custom',1,1);
+		INSERT INTO dataset_captions(dataset_id,asset_id,track,caption_text,row_version,updated_at) VALUES ('d','a','prose','private',7,1);`)
+	check(t, err)
+	check(t, db.Close())
+	s, err = Open(path)
+	check(t, err)
+	defer s.Close()
+	var content, version, target string
+	var revision int
+	check(t, s.reader.QueryRow(`SELECT caption_text,row_version,base_disk_version,base_target_path FROM dataset_captions WHERE dataset_id='d' AND asset_id='a' AND track='prose'`).Scan(&content, &revision, &version, &target))
+	if content != "private" || revision != 7 || version != "" || target != "" {
+		t.Fatalf("unexpected migrated overlay: %q, %d, %q, %q", content, revision, version, target)
+	}
+}
+
 func TestHistoricalAdditiveUpgrades(t *testing.T) {
 	for _, version := range []int{1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {

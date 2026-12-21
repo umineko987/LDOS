@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { AtlasResponse } from "#lib/api/queries/atlas.ts";
 import type { KnowledgeResolvedTag } from "#lib/api/queries/knowledge-studio.ts";
 import type { TaggerCandidates } from "#lib/api/queries/tagger.ts";
+import { distillSemanticTags, findSubThresholdRepairs } from "#lib/domain/distill.ts";
 import { BUILTIN_FALLBACK_LOOKUP } from "#lib/domain/knowledge-types.ts";
+import { composeTags, indexCandidates } from "#lib/domain/tag-plan.ts";
+import { DEFAULT_TAG_FORMAT } from "#lib/domain/tagger-select.ts";
 import { createTrainingBrief } from "#lib/domain/training-brief.ts";
 
 import {
@@ -13,12 +16,97 @@ import {
   buildCandidateScoreRows,
   buildDistilledPersonalCard,
   collectOnlineHref,
-  effectiveTagThreshold,
   otherNamesTooltip,
   primaryOtherName,
   quoteSearchTag,
   removeFromTagList,
 } from "./semantic-helpers.ts";
+
+describe("multi-model sub-threshold recall", () => {
+  const model = (key: string, general: number): TaggerCandidates["models"][number] => ({
+    key, adapter: "wd14", fingerprint: key, revision: "main", vocabulary_fingerprint: key, vocabulary_size: 1,
+    categories: ["general"], default_thresholds: { general }, tags: [["boat", "general"]],
+  });
+  const a = model("A", 0.5);
+  const b = model("B", 0.35);
+  const clusterOf = { a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 };
+  function candidates(models = [a, b], lastA = 0.35579, lastB = 0.31): TaggerCandidates {
+    const items: TaggerCandidates["items"] = {};
+    const scoresB = [0.8, 0.7, 0.6, 0.34, lastB];
+    [0.9, 0.85, 0.78, 0.49886, lastA].forEach((score, i) => {
+      items[`a${i + 1}`] = {
+        status: "ok", missing_models: [], reason: "",
+        scores: { A: [[0, score]], B: [[0, scoresB[i]!]] },
+      };
+    });
+    return {
+      dataset_id: "d1", floor: 0.01, models, items,
+      stats: { total: 5, ok: 5, missing_scores: 0, decode_error: 0, unreadable: 0, unavailable: 0 },
+    };
+  }
+
+  it("keeps both boat misses when adding the lower-threshold model, with or without captions", () => {
+    for (const models of [[a], [a, b], [b, a]]) {
+      const data = candidates(models);
+      const { tags } = composeTags(indexCandidates(data), { thresholds: {}, categories: ["general"], format: DEFAULT_TAG_FORMAT });
+      expect([...tags.values()]).toEqual([["boat"], ["boat"], ["boat"], [], []]);
+      const captions = [...tags].map(([asset_id, tags]) => ({ asset_id, tags }));
+      for (const active of [captions, []]) {
+        const rows = buildCandidateScoreRows(data, active);
+        const repairs = findSubThresholdRepairs({ clusterOf, candidates: rows, threshold: 0.35 });
+        expect(repairs).toHaveLength(1);
+        expect(repairs[0]).toMatchObject({
+          tag: "boat", presentCount: 3, missedAssetIds: ["a4", "a5"],
+          scores: { a4: 0.49886, a5: 0.35579 }, thresholds: { a4: 0.5, a5: 0.5 }, threshold: 0.5,
+        });
+      }
+    }
+  });
+
+  it("reports different per-image thresholds when different models supply the best missed score", () => {
+    const rows = buildCandidateScoreRows(candidates([a, b], 0.2), []);
+    const [repair] = findSubThresholdRepairs({ clusterOf, candidates: rows, threshold: 0.35 });
+    expect(repair).toMatchObject({
+      scores: { a4: 0.49886, a5: 0.31 }, thresholds: { a4: 0.5, a5: 0.35 }, threshold: null,
+    });
+  });
+
+  it("keeps ties stable and ignores a passing score from a disabled category", () => {
+    for (const models of [[a, b], [b, a]]) {
+      const rows = buildCandidateScoreRows(candidates(models, 0.31, 0.31), []);
+      expect(rows[4]!.evidence?.get("boat")?.threshold).toBe(0.35);
+    }
+    const other: typeof b = { ...b, categories: ["style"], default_thresholds: { style: 0.2 }, tags: [["boat", "style"]] };
+    const data = candidates([a, other]);
+    const rows = buildCandidateScoreRows(data, [], DEFAULT_TAG_FORMAT, { categories: ["general"] });
+    const [repair] = findSubThresholdRepairs({ clusterOf, candidates: rows, threshold: 0.35 });
+    expect(repair?.missedAssetIds).toEqual(["a4", "a5"]);
+  });
+
+  it("excludes existing tags and any passing model from both cluster and prior recall", () => {
+    // B 刚好过线，虽然 A 分数更高却未过线；a5 手动去掉标签，不应被建议补回。
+    const data = candidates([a, b], 0.49, 0.31);
+    const captions = [{ asset_id: "a5", tags: [] as string[] }];
+    const rows = buildCandidateScoreRows(data, captions, DEFAULT_TAG_FORMAT, { model_thresholds: { B: { general: 0.31 } } });
+    expect(rows[4]!.scores).toEqual({ boat: 0.49 });
+    expect(findSubThresholdRepairs({ clusterOf, candidates: rows, threshold: 0.5 })).toEqual([]);
+
+    const withManualTag = buildCandidateScoreRows(data, [{ asset_id: "a5", tags: ["Boat"] }]);
+    const [repair] = findSubThresholdRepairs({ clusterOf, candidates: withManualTag, threshold: 0.35 });
+    expect(repair).toMatchObject({ presentCount: 4, missedAssetIds: ["a4"] });
+    const summary = distillSemanticTags({
+      kind: "character", total: 5, entries: [{ tag: "boat", category: "general", count: 1 }],
+      characterPrior: {
+        canonicalTag: "hero", looks: ["boat"], outfit: [], variants: [], basePriorTier: "strong",
+        danbooruCount: 100, soloCount: 80,
+      },
+      candidateScores: withManualTag,
+    });
+    expect(summary.quadrants.absorb.find((entry) => entry.tag === "boat")?.triangulatedRecall).toMatchObject({
+      assetIds: ["a4"], meanScore: 0.49886,
+    });
+  });
+});
 
 describe("studio semantic helpers", () => {
   it("builds hash-routed online collect href with optional query and kind", () => {
@@ -117,16 +205,15 @@ describe("studio semantic helpers", () => {
       candidates,
       [{ asset_id: "a1", tags: ["blonde hair", "frieren"] }],
       { underscore_to_space: true, escape_parens: false },
+      { model_thresholds: { "wd-vit-v3": { general: 0.4 } } },
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]!.assetId).toBe("a1");
     expect(rows[0]!.scores).toEqual({ "blonde hair": 0.92, "hair ribbon": 0.22, frieren: 0.91 });
     expect(rows[0]!.activeTags).toEqual(["blonde hair", "frieren"]);
 
-    const thresholdOf = effectiveTagThreshold(candidates, { "wd-vit-v3": { general: 0.4 } });
-    expect(thresholdOf("hair ribbon")).toBe(0.4);
-    expect(thresholdOf("frieren")).toBe(0.85);
-    expect(thresholdOf("unknown_tag")).toBe(0.35);
+    expect(rows[0]!.evidence?.get("hair ribbon")?.threshold).toBe(0.4);
+    expect(rows[0]!.evidence?.get("frieren")?.threshold).toBe(0.85);
   });
 
   it("extracts ready atlas cluster map & sizes and ignores outliers", () => {

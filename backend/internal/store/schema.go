@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 25
+const CurrentSchemaVersion = 26
 const captionOwnerSchemaVersion = 19
 const redesignV21SchemaVersion = 21
 const provenanceV22SchemaVersion = 22
@@ -49,6 +49,9 @@ var additiveColumns = []struct{ table, name, definition string }{
 	{"dataset_decisions", "previous_reason", "TEXT NOT NULL DEFAULT ''"},
 	{"datasets", "lifecycle_state", "TEXT NOT NULL DEFAULT 'active'"},
 	{"datasets", "caption_revision", "INTEGER NOT NULL DEFAULT 0"},
+	// Empty on existing overlays: never assume the current file was their starting point.
+	{"dataset_captions", "base_disk_version", "TEXT NOT NULL DEFAULT ''"},
+	{"dataset_captions", "base_target_path", "TEXT NOT NULL DEFAULT ''"},
 	{"gallery_assets", "prose_relative_path", "TEXT NOT NULL DEFAULT ''"},
 	{"gallery_assets", "prose_size_bytes", "INTEGER NOT NULL DEFAULT 0"},
 	{"gallery_assets", "prose_modified_ns", "INTEGER NOT NULL DEFAULT 0"},

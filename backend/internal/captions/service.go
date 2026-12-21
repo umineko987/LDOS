@@ -23,6 +23,7 @@ type Row = map[string]any
 // Content nil means a missing sidecar. BOM records the original UTF-8 BOM.
 type Annotation struct {
 	AssetID     string
+	TargetPath  string
 	State       string
 	Content     *string
 	DiskVersion string
@@ -33,6 +34,7 @@ type Annotation struct {
 }
 type AnnotationWrite struct {
 	Track       string
+	TargetPath  string
 	TXTVersion  int64
 	DiskVersion string
 	BOM         bool
@@ -165,7 +167,7 @@ func (s *Service) readOverlayRows(ctx context.Context, owner captionOwner, ids [
 			args = append(args, id)
 		}
 		placeholders := strings.TrimRight(strings.Repeat("?,", len(batch)), ",")
-		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version,last_tagger_contrib_json,updated_at FROM dataset_captions WHERE dataset_id=? AND track=? AND asset_id IN ("+placeholders+")", args...)
+		rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,caption_text,row_version,base_disk_version,base_target_path,last_tagger_contrib_json,updated_at FROM dataset_captions WHERE dataset_id=? AND track=? AND asset_id IN ("+placeholders+")", args...)
 		if e != nil {
 			return nil, e
 		}

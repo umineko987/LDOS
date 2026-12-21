@@ -29441,9 +29441,25 @@
             "title": "Sample Limit",
             "default": 20
           },
+          "review_page": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Zero-based page of protected files. For additional pages repeat the dry run with the same preview_token. Independent of sample_limit."
+          },
+          "approved_review_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 50000,
+            "description": "Apply only: asset IDs explicitly approved for this preview. Protected files are skipped unless listed here."
+          },
           "preview_token": {
             "type": "string",
-            "description": "Required when applying. Use the token from the latest dry run for this track."
+            "description": "Required for apply and review pagination. A changed snapshot invalidates the whole preview, including its approvals."
           }
         },
         "additionalProperties": false,
@@ -29465,6 +29481,30 @@
           },
           "stats": {
             "$ref": "#/components/schemas/CaptionSyncStats"
+          },
+          "review": {
+            "type": "object",
+            "description": "Dry run only. Files skipped by default because their original disk version or destination changed or is unknown. Included in stats.skipped, not in ordinary samples.",
+            "properties": {
+              "total": { "type": "integer", "minimum": 1 },
+              "page": { "type": "integer", "minimum": 0 },
+              "pages": { "type": "integer", "minimum": 1 },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "asset_id": { "type": "string" },
+                    "reason": { "type": "string", "enum": ["disk_changed", "target_changed", "unknown_base"] },
+                    "target_path": { "type": "string" },
+                    "before": { "type": ["string", "null"], "description": "Current raw text, or null if the file is absent." },
+                    "after": { "type": "string" }
+                  },
+                  "required": ["asset_id", "reason", "target_path", "before", "after"]
+                }
+              }
+            },
+            "required": ["total", "page", "pages", "items"]
           },
           "samples": {
             "items": {
@@ -29493,6 +29533,13 @@
             },
             "type": "array",
             "title": "Failed"
+          },
+          "target_directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Distinct destination directories of pending writes, returned on dry run only."
           },
           "preview_token": {
             "type": "string"

@@ -1,7 +1,6 @@
 <script lang="ts">
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
-  import HardDriveUploadIcon from "@lucide/svelte/icons/hard-drive-upload";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
@@ -11,7 +10,6 @@
 
   import { resolve } from "$app/paths";
   import { useApi } from "#lib/api/context.ts";
-  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import {
@@ -19,11 +17,8 @@
     captionBatchesQuery,
     captionsFromTagger,
     captionsQuery,
-    invalidateCaptions,
-    syncCaptionsToGallery,
     proseCaptionsQuery,
     type CaptionsFromTaggerRequest,
-    type CaptionSyncToGalleryResponse,
   } from "#lib/api/queries/captions.ts";
   import { useCaptionEvents } from "#lib/api/queries/captions-live.svelte.ts";
   import { datasetKeys, datasetStageRunsQuery, updateDataset, type DatasetDetail, type DatasetKind } from "#lib/api/queries/datasets.ts";
@@ -53,21 +48,19 @@
   import Segmented from "#lib/components/segmented.svelte";
   import DatasetStudio from "#lib/components/studio/dataset-studio.svelte";
   import ProseStudio from "#lib/components/studio/prose-studio.svelte";
-  import ProseDiff from "#lib/components/studio/prose-diff.svelte";
   import { leakageTerms } from "#lib/components/studio/prose.ts";
   import {
     atlasClusterMap,
     buildCandidateScoreRows,
-    effectiveTagThreshold,
     otherNamesTooltip,
     primaryOtherName,
   } from "#lib/components/studio/semantic-helpers.ts";
   import { taggerModelGuide } from "#lib/components/tag/model-guidance.ts";
   import ThresholdSlider from "#lib/components/tag/threshold-slider.svelte";
+  import SyncGalleryDialog from "#lib/components/tag/sync-gallery-dialog.svelte";
   import WriteDialog from "#lib/components/tag/write-dialog.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Kbd, KbdGroup } from "#lib/components/ui/kbd/index.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { categoryIndex, dedupe, normalizeTag, type CaptionMode } from "#lib/domain/captions.ts";
@@ -85,6 +78,7 @@
     planTagging,
     roundThreshold,
     savedTagSettings,
+    settingsPolicy,
     sliderCategories,
     thresholdMin,
     thresholdOverrides,
@@ -97,7 +91,7 @@
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { isActiveJob, jobProgress } from "#lib/events/jobs.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
-  import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
+  import { useBindings } from "#lib/keys/bindings.svelte.ts";
   import { useKeymap } from "#lib/keys/context.ts";
   import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -137,12 +131,6 @@
   let showAll = $state(false);
   let writeOpen = $state(false);
   let frozenWriteRequest = $state.raw<CaptionsFromTaggerRequest | null>(null);
-  let syncTrack = $state<"tags" | "prose">("tags");
-  let syncOpen = $state(false);
-  let syncLoading = $state(false);
-  let syncApplying = $state(false);
-  let syncError = $state<string | null>(null);
-  let syncPreview = $state.raw<CaptionSyncToGalleryResponse | null>(null);
   let initializedFor = "";
 
   // 模型表和批次历史都到了以后初始化一次：沿用最近一次打标写入的设置，否则选第一个已安装的模型。
@@ -185,8 +173,9 @@
   const categoryOf = $derived(index ? categoryIndex(index.models.map((model) => model.tags)) : undefined);
   const studioCategoryOf = $derived(candidateCategoryLookup(candidates.data?.candidates.models));
   const entries = $derived(captions.data?.list.items ?? []);
-  const overlayCount = $derived((view === "prose" ? prose.data?.list.items ?? [] : entries).filter((item) => item.overlay).length);
-  const names = $derived(new Map(entries.map((item) => [item.asset_id, item.name])));
+  const trackEntries = $derived(view === "prose" ? prose.data?.list.items ?? [] : entries);
+  const overlayCount = $derived(trackEntries.filter((item) => item.overlay).length);
+  const names = $derived(new Map(trackEntries.map((item) => [item.asset_id, item.name])));
   const nameOf = (assetId: string) => names.get(assetId) ?? assetId;
 
   // 拖动滑块时设置立即变（数值跟手），重算按帧合并：每帧最多算一次。
@@ -224,8 +213,11 @@
   const characterPrior = $derived(entityProfileToCharacterPrior(profile));
   const atlas = createQuery(() => ({ ...atlasQuery(api, id), retry: false }));
   const clusterOf = $derived(atlasClusterMap(atlas.data?.atlas));
-  const candidateScores = $derived(buildCandidateScoreRows(candidates.data?.candidates, entries, format));
-  const activeThreshold = $derived(effectiveTagThreshold(candidates.data?.candidates, overrides));
+  const candidateScores = $derived(
+    settings.categories?.length && (clusterOf || characterPrior?.looks.length)
+      ? buildCandidateScoreRows(candidates.data?.candidates, entries, settings.format, settingsPolicy(settings))
+      : null,
+  );
 
   // 汇总待解析标签并对变化做防抖，拖动打标滑块时不频繁触发 /knowledge/tags/resolve。
   const rawTagsToResolve = $derived.by(() => {
@@ -291,7 +283,6 @@
           characterPrior,
           clusterOf,
           candidateScores,
-          activeThreshold,
         })
       : null,
   );
@@ -400,49 +391,6 @@
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
 
-  // 显式同步当前轨道，确认时校验预览版本。
-
-  async function openSyncDialog() {
-    syncTrack = view === "prose" ? "prose" : "tags";
-    syncOpen = true;
-    syncLoading = true;
-    syncError = null;
-    syncPreview = null;
-    try {
-      syncPreview = await syncCaptionsToGallery(api, id, { dry_run: true, sample_limit: SAMPLE_ROWS }, syncTrack);
-    } catch (error) {
-      syncError = apiErrorMessage(error);
-    } finally {
-      syncLoading = false;
-    }
-  }
-
-  const syncPendingChanges = $derived(syncPreview ? syncPreview.stats.changed + syncPreview.stats.new : 0);
-
-  async function confirmSyncToGallery() {
-    if (syncApplying || !syncPreview || syncPendingChanges === 0) return;
-    syncApplying = true;
-    syncError = null;
-    try {
-      const result = await syncCaptionsToGallery(api, id, { dry_run: false, sample_limit: 0, preview_token: syncPreview.preview_token }, syncTrack);
-      syncOpen = false;
-      void invalidateCaptions(client, id);
-      const { written, conflicts, failed } = result.stats;
-      if (conflicts > 0 || failed > 0) {
-        toast.warning(m.tag_sync_gallery_done_partial({ written, conflicts, failed }));
-      } else {
-        toast.success(m.tag_sync_gallery_done({ written }));
-      }
-    } catch (error) {
-      syncPreview = null;
-      syncError = isApiError(error) && error.code === "sync_preview_changed" ? m.tag_sync_gallery_changed() : apiErrorMessage(error);
-    } finally {
-      syncApplying = false;
-    }
-  }
-
-  useOverlay(() => syncOpen, { id: "tag-sync-gallery" });
-
   const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
   const group = m.keys_group_tag;
   useBindings("page", () => [
@@ -528,9 +476,9 @@
     {/if}
     <div class="ml-auto flex items-center gap-2">
       {#if overlayCount > 0}
-        <Button variant="outline" size="xs" disabled={proseLocked} onclick={() => void openSyncDialog()} data-testid="tag-sync-gallery">
-          <HardDriveUploadIcon data-icon="inline-start" />{view === "prose" ? m.prose_sync({ count: overlayCount }) : m.tag_sync_gallery_action({ count: overlayCount })}
-        </Button>
+        {#key id + ":" + view}
+          <SyncGalleryDialog {id} track={view === "prose" ? "prose" : "tags"} count={overlayCount} disabled={proseLocked} {nameOf} />
+        {/key}
       {/if}
       {#if view !== "tagger"}
         <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/atlas", { id })} data-testid="tag-studio-atlas">
@@ -941,66 +889,9 @@
         {characterPrior}
         {clusterOf}
         {candidateScores}
-        {activeThreshold}
       />
     {/key}
   {/if}
 </div>
 
 <WriteDialog bind:open={writeOpen} request={frozenWriteRequest ?? request} {nameOf} preview={previewWrite} apply={applyWrite} />
-
-<Dialog.Root
-  open={syncOpen}
-  onOpenChange={(next) => {
-    if (!next && !syncApplying) syncOpen = false;
-  }}
->
-  <Dialog.Content class="sm:max-w-[560px]" data-testid="tag-sync-gallery-dialog">
-    <Dialog.Header>
-      <Dialog.Title>{syncTrack === "prose" ? m.prose_sync_title() : m.tag_sync_gallery_title()}</Dialog.Title>
-      <Dialog.Description>{syncTrack === "prose" ? m.prose_sync_hint() : m.tag_sync_gallery_hint()}</Dialog.Description>
-    </Dialog.Header>
-
-    {#if syncLoading}
-      <p class="text-xs text-fg3" role="status">{m.tag_write_loading()}</p>
-    {:else if syncPreview}
-      {@const stats = syncPreview.stats}
-      <p class="text-sm text-fg" data-testid="tag-sync-gallery-stats">
-        {syncPendingChanges > 0
-          ? m.tag_sync_gallery_stats({ overlay: stats.overlay, changed: stats.changed, newCount: stats.new, skipped: stats.skipped })
-          : syncTrack === "prose" ? m.prose_sync_none() : m.tag_sync_gallery_none()}
-      </p>
-      {#if syncPreview.samples.length}
-        <ul class="flex max-h-[260px] flex-col overflow-y-auto border-y border-line" data-testid="tag-sync-gallery-samples">
-          {#each syncPreview.samples as sample (sample.asset_id)}
-            <li class="flex flex-col gap-0.5 border-b border-line py-1.5 last:border-b-0">
-              <span class="truncate text-xs text-fg2">{nameOf(sample.asset_id)}</span>
-              {#if syncTrack === "prose"}
-                <ProseDiff {sample} />
-              {:else}
-                <TagDiff added={sample.added} removed={sample.removed} />
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    {/if}
-    {#if syncError}<p class="text-xs text-danger" role="alert">{syncError}</p>{/if}
-
-    <Dialog.Footer>
-      <Button variant="ghost" disabled={syncApplying} onclick={() => (syncOpen = false)}>{m.common_cancel()}</Button>
-      {#if syncError}
-        <Button variant="outline" onclick={() => void openSyncDialog()}>{m.common_retry()}</Button>
-      {:else}
-        <Button
-          variant="destructive"
-          disabled={syncLoading || syncApplying || !syncPreview || syncPendingChanges === 0}
-          onclick={() => void confirmSyncToGallery()}
-          data-testid="tag-sync-gallery-confirm"
-        >
-          {syncTrack === "prose" ? m.prose_sync_confirm() : m.tag_sync_gallery_confirm()}
-        </Button>
-      {/if}
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>

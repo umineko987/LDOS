@@ -51,7 +51,7 @@ var requiredSchemaColumns = []struct{ table, columns string }{
 	{"trash_batches", "operation_id source_id source_name_snapshot root_path_snapshot reason status item_count created_at settled_at"},
 	{"dataset_stage_state", "dataset_id stage active_run_id latest_run_id updated_at"},
 	{"dataset_run_findings", "run_id asset_id finding_kind group_id recommended detail_json"},
-	{"dataset_captions", "dataset_id asset_id track caption_text row_version last_tagger_contrib_json updated_at"},
+	{"dataset_captions", "dataset_id asset_id track caption_text row_version base_disk_version base_target_path last_tagger_contrib_json updated_at"},
 	{"dataset_crawls", "dataset_id batch_id state root_id error_code created_at updated_at"},
 	{"dataset_decisions", "dataset_id stage asset_id decision reason previous_decision previous_reason created_at updated_at"},
 	{"dataset_stage_runs", "id dataset_id stage status ref_id input_digest stats_json error_code created_at updated_at finished_at"},

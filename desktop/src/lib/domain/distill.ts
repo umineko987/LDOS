@@ -344,9 +344,34 @@ const byCountThenTag = (a: { readonly count: number; readonly tag: string }, b: 
 
 // ---- 四象限语义解耦与子阈值簇内一致性修复 ----
 
+export interface CandidateEvidence {
+  readonly tag: string;
+  readonly score: number;
+  readonly threshold: number;
+}
+
+/** 同一标签任一模型过线即不算漏标；都未过线时保留最高分及其自身的阈值。 */
+export function recordCandidateEvidence(
+  evidence: Map<string, CandidateEvidence>,
+  key: string,
+  tag: string,
+  score: number,
+  threshold: number,
+) {
+  const prev = evidence.get(key);
+  if (prev && prev.score >= prev.threshold) return;
+  if (prev && score < threshold) {
+    // 同分时保留更接近达标的一项，避免模型顺序改变高置信预选。
+    if (score < prev.score || (score === prev.score && threshold >= prev.threshold)) return;
+  }
+  evidence.set(key, { tag, score, threshold });
+}
+
 export interface CandidateScoreRow {
   readonly assetId: string;
   readonly scores: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
+  /** 按规范化标签配对的分数和门槛；scores 仍为导出体检所需的原始最高分。 */
+  readonly evidence?: ReadonlyMap<string, CandidateEvidence>;
   /** 该图当前生效/过阈值的标签；未提供时自动按 score >= threshold 判定。 */
   readonly activeTags?: readonly string[];
 }
@@ -368,7 +393,9 @@ export interface SubThresholdRepairItem {
   readonly clusterSize: number;
   readonly presentCount: number;
   readonly presentRatio: number;
-  readonly threshold: number;
+  /** 所有漏标候选使用相同门槛时给出该值，否则逐图查看 thresholds。 */
+  readonly threshold: number | null;
+  readonly thresholds: Readonly<Record<string, number>>;
   readonly missedAssetIds: readonly string[];
   readonly scores: Readonly<Record<string, number>>;
   readonly meanMissedScore: number;
@@ -379,8 +406,19 @@ function isReadonlyMap<K, V>(value: ReadonlyMap<K, V> | Readonly<Record<string, 
   return value instanceof Map;
 }
 
-function iterScores(scores: Readonly<Record<string, number>> | ReadonlyMap<string, number>): Iterable<readonly [string, number]> {
-  return isReadonlyMap(scores) ? scores.entries() : Object.entries(scores);
+function candidateEvidence(
+  row: CandidateScoreRow,
+  threshold: number | ((tag: string) => number),
+): ReadonlyMap<string, CandidateEvidence> {
+  if (row.evidence) return row.evidence;
+  const evidence = new Map<string, CandidateEvidence>();
+  const scores = isReadonlyMap(row.scores) ? row.scores : Object.entries(row.scores);
+  for (const [tag, score] of scores) {
+    if (!Number.isFinite(score) || score <= 0) continue;
+    const cutoff = typeof threshold === "function" ? threshold(tag) : threshold;
+    recordCandidateEvidence(evidence, normalizeTag(tag), tag, score, cutoff);
+  }
+  return evidence;
 }
 
 function lookupCluster(
@@ -432,11 +470,11 @@ export function findSubThresholdRepairs({
       {
         display: string;
         present: Set<string>;
-        subScores: Map<string, number>;
+        subScores: Map<string, CandidateEvidence>;
       }
     >();
 
-    const ensureTag = (rawTag: string): { display: string; present: Set<string>; subScores: Map<string, number> } | null => {
+    const ensureTag = (rawTag: string) => {
       const display = rawTag.trim();
       const key = normalizeTag(display);
       if (!key || ignored.has(key)) return null;
@@ -446,16 +484,13 @@ export function findSubThresholdRepairs({
 
       let entry = stats.get(key);
       if (!entry) {
-        entry = { display, present: new Set<string>(), subScores: new Map<string, number>() };
+        entry = { display, present: new Set<string>(), subScores: new Map<string, CandidateEvidence>() };
         stats.set(key, entry);
       }
       return entry;
     };
 
     for (const member of members) {
-      const hasExplicitActive = member.activeTags !== undefined;
-      const activeNormalized = hasExplicitActive ? normalizedSet(member.activeTags) : null;
-
       if (member.activeTags) {
         for (const tag of member.activeTags) {
           const entry = ensureTag(tag);
@@ -463,18 +498,14 @@ export function findSubThresholdRepairs({
         }
       }
 
-      for (const [rawTag, rawScore] of iterScores(member.scores)) {
-        if (typeof rawScore !== "number" || !Number.isFinite(rawScore) || rawScore <= 0) continue;
-        const entry = ensureTag(rawTag);
-        if (!entry) continue;
-        const key = normalizeTag(rawTag);
-        const tagThreshold = typeof threshold === "function" ? threshold(entry.display) : threshold;
-
-        if (activeNormalized ? activeNormalized.has(key) : rawScore >= tagThreshold) {
-          entry.present.add(member.assetId);
-        } else if (rawScore >= minSubThresholdScore && rawScore < tagThreshold) {
-          const prev = entry.subScores.get(member.assetId);
-          if (prev === undefined || rawScore > prev) entry.subScores.set(member.assetId, rawScore);
+      for (const evidence of candidateEvidence(member, threshold).values()) {
+        const entry = ensureTag(evidence.tag);
+        if (!entry || entry.present.has(member.assetId)) continue;
+        if (evidence.score >= evidence.threshold) {
+          // 有实际 caption 时，过线但被移除的标签既不计入覆盖，也不是漏标。
+          if (member.activeTags === undefined) entry.present.add(member.assetId);
+        } else if (evidence.score >= minSubThresholdScore) {
+          entry.subScores.set(member.assetId, evidence);
         }
       }
     }
@@ -486,18 +517,20 @@ export function findSubThresholdRepairs({
 
       const missedEntries = [...entry.subScores.entries()]
         .filter(([assetId]) => !entry.present.has(assetId))
-        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+        .sort((a, b) => b[1].score - a[1].score || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
       if (!missedEntries.length) continue;
 
       const scoresRecord: Record<string, number> = {};
+      const thresholds: Record<string, number> = {};
       let scoreSum = 0;
-      for (const [assetId, score] of missedEntries) {
-        scoresRecord[assetId] = score;
-        scoreSum += score;
+      let tagThreshold: number | null = missedEntries[0]![1].threshold;
+      for (const [assetId, evidence] of missedEntries) {
+        scoresRecord[assetId] = evidence.score;
+        thresholds[assetId] = evidence.threshold;
+        if (evidence.threshold !== tagThreshold) tagThreshold = null;
+        scoreSum += evidence.score;
       }
-
-      const tagThreshold = typeof threshold === "function" ? threshold(entry.display) : threshold;
       results.push({
         tag: entry.display,
         clusterId,
@@ -505,6 +538,7 @@ export function findSubThresholdRepairs({
         presentCount,
         presentRatio,
         threshold: tagThreshold,
+        thresholds,
         missedAssetIds: missedEntries.map(([assetId]) => assetId),
         scores: scoresRecord,
         meanMissedScore: scoreSum / missedEntries.length,
@@ -659,14 +693,12 @@ interface NormalizedEntry {
 
 function computeTriangulatedRecall(
   tagKey: string,
-  displayTag: string,
   aboveCount: number,
   total: number,
   candidates: readonly CandidateScoreRow[] | null | undefined,
   threshold: number | ((tag: string) => number),
 ): TriangulatedRecall | null {
   if (!candidates?.length || total <= 0) return null;
-  const tagThreshold = typeof threshold === "function" ? threshold(displayTag) : threshold;
   const hitAssets: string[] = [];
   let scoreSum = 0;
 
@@ -674,23 +706,10 @@ function computeTriangulatedRecall(
     const activeSet = row.activeTags ? normalizedSet(row.activeTags) : null;
     if (activeSet?.has(tagKey)) continue;
 
-    let bestSubScore = 0;
-    let reachedAbove = false;
-    for (const [rawTag, rawScore] of iterScores(row.scores)) {
-      if (normalizeTag(rawTag) !== tagKey) continue;
-      if (typeof rawScore !== "number" || !Number.isFinite(rawScore)) continue;
-      if (rawScore >= tagThreshold) {
-        reachedAbove = true;
-        break;
-      }
-      if (rawScore >= TRIANGULATED_MISS_SCORE_FLOOR && rawScore > bestSubScore) {
-        bestSubScore = rawScore;
-      }
-    }
-    if (!reachedAbove && bestSubScore >= TRIANGULATED_MISS_SCORE_FLOOR) {
-      hitAssets.push(row.assetId);
-      scoreSum += bestSubScore;
-    }
+    const evidence = candidateEvidence(row, threshold).get(tagKey);
+    if (!evidence || evidence.score >= evidence.threshold || evidence.score < TRIANGULATED_MISS_SCORE_FLOOR) continue;
+    hitAssets.push(row.assetId);
+    scoreSum += evidence.score;
   }
 
   if (!hitAssets.length) return null;
@@ -1170,7 +1189,6 @@ export function distillSemanticTags({
       } else if (isPriorLook) {
         triangulated = computeTriangulatedRecall(
           item.key,
-          item.tag,
           item.count,
           safeTotal,
           candidateScores,
@@ -1283,7 +1301,6 @@ export function distillSemanticTags({
 
       const triangulated = computeTriangulatedRecall(
         key,
-        look,
         0,
         safeTotal,
         candidateScores,

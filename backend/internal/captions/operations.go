@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -31,11 +33,13 @@ type TaggerOptions struct {
 	SampleLimit      int
 }
 type SyncToGalleryOptions struct {
-	Track        string   `json:"-"`
-	AssetIDs     []string `json:"asset_ids"`
-	DryRun       bool     `json:"dry_run"`
-	SampleLimit  int      `json:"sample_limit"`
-	PreviewToken string   `json:"preview_token"`
+	Track             string   `json:"-"`
+	AssetIDs          []string `json:"asset_ids"`
+	DryRun            bool     `json:"dry_run"`
+	SampleLimit       int      `json:"sample_limit"`
+	PreviewToken      string   `json:"preview_token"`
+	ReviewPage        int      `json:"review_page"`
+	ApprovedReviewIDs []string `json:"approved_review_ids"`
 }
 type planned struct {
 	id                    string
@@ -308,9 +312,12 @@ func (s *Service) executeDatasetOverlay(ctx context.Context, owner captionOwner,
 				if v.tagger != nil {
 					contrib = encode(v.tagger)
 				}
-				_, e = tx.ExecContext(ctx, `INSERT INTO dataset_captions(dataset_id,asset_id,track,caption_text,row_version,last_tagger_contrib_json,updated_at)
-					VALUES(?,?,?,?,?,?,?) ON CONFLICT(dataset_id,asset_id,track) DO UPDATE SET
-					caption_text=excluded.caption_text,row_version=excluded.row_version,last_tagger_contrib_json=excluded.last_tagger_contrib_json,updated_at=excluded.updated_at`, datasetID, v.id, owner.track(), afterText, nextVer, contrib, t)
+				// Only the first private edit captures the original. Later edits must not
+				// silently accept an intervening change on disk.
+				_, e = tx.ExecContext(ctx, `INSERT INTO dataset_captions(dataset_id,asset_id,track,caption_text,row_version,last_tagger_contrib_json,updated_at,base_disk_version,base_target_path)
+					VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(dataset_id,asset_id,track) DO UPDATE SET
+					caption_text=excluded.caption_text,row_version=excluded.row_version,last_tagger_contrib_json=excluded.last_tagger_contrib_json,updated_at=excluded.updated_at`,
+					datasetID, v.id, owner.track(), afterText, nextVer, contrib, t, strings.TrimPrefix(v.entry.DiskVersion, "base:"), v.entry.TargetPath)
 				if e != nil {
 					return e
 				}
@@ -516,6 +523,22 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	params["asset_count"] = len(ids)
 	return s.execute(ctx, owner, p, "from_tagger", params, o.DryRun, o.SampleLimit)
 }
+
+// Review is independent of the ordinary diff sample, including when sample_limit=0.
+const syncReviewPageSize = 6
+
+func syncReviewReason(overlay Row, disk Annotation) string {
+	switch {
+	case Text(overlay["base_disk_version"]) == "":
+		return "unknown_base"
+	case Text(overlay["base_target_path"]) != disk.TargetPath:
+		return "target_changed"
+	case Text(overlay["base_disk_version"]) != disk.DiskVersion:
+		return "disk_changed"
+	}
+	return ""
+}
+
 func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryOptions) (Row, error) {
 	if o.Track != "" && o.Track != "tags" && o.Track != "prose" {
 		return nil, Fail(422, "validation_error", "无效的标注类型")
@@ -527,6 +550,16 @@ func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryO
 	}
 	if o.SampleLimit < 0 || o.SampleLimit > 200 {
 		return nil, Fail(422, "validation_error", "sample_limit 无效")
+	}
+	if o.ReviewPage < 0 || (o.ReviewPage != 0 && (!o.DryRun || o.PreviewToken == "")) || (o.DryRun && len(o.ApprovedReviewIDs) != 0) {
+		return nil, Fail(422, "validation_error", "复核分页或确认参数无效")
+	}
+	if e := ValidateIDs(o.ApprovedReviewIDs, 0, 50000); e != nil {
+		return nil, e
+	}
+	approved := make(map[string]bool, len(o.ApprovedReviewIDs))
+	for _, aid := range o.ApprovedReviewIDs {
+		approved[aid] = true
 	}
 	ctx, done, e := s.begin(ctx)
 	if e != nil {
@@ -566,14 +599,18 @@ func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryO
 		text string
 	}
 	tasks := []writeTask{}
+	review := []Row{}
+	reviewTotal := 0
 	// Bind confirmation to both sides of the preview, including files outside the sample.
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	enc.Encode([]string{id, owner.track()})
 	for _, aid := range overlayIDs {
-		ovText := Text(overlays[aid]["caption_text"])
+		ov := overlays[aid]
+		ovText := Text(ov["caption_text"])
 		disk := diskEntries[aid]
-		enc.Encode([]any{aid, Number(overlays[aid]["row_version"]), disk.State, disk.TXTVersion, disk.DiskVersion})
+		reason := syncReviewReason(ov, disk)
+		enc.Encode([]any{aid, Number(ov["row_version"]), disk.State, disk.TXTVersion, disk.DiskVersion, disk.TargetPath, reason})
 		if !editable(disk.State) {
 			reason := disk.Error
 			if reason == "" {
@@ -587,24 +624,51 @@ func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryO
 			stats["unchanged"]++
 			continue
 		}
+		if reason != "" {
+			if o.DryRun && reviewTotal/syncReviewPageSize == o.ReviewPage {
+				review = append(review, Row{"asset_id": aid, "reason": reason, "target_path": disk.TargetPath, "before": disk.Content, "after": ovText})
+			}
+			reviewTotal++
+			if !approved[aid] {
+				skipped = append(skipped, Row{"asset_id": aid, "reason": reason})
+				stats["skipped"]++
+				continue
+			}
+			delete(approved, aid)
+		}
 		change := "changed"
 		if disk.Content == nil {
 			change = "new"
 		}
 		stats[change]++
-		before := owner.parts(TextValue(disk.Content))
-		after := owner.parts(ovText)
 		if len(samples) < o.SampleLimit {
+			before := owner.parts(TextValue(disk.Content))
+			after := owner.parts(ovText)
 			samples = append(samples, Row{"asset_id": aid, "change": change, "before": before, "after": after, "added": diff(after, before), "removed": diff(before, after)})
 		}
 		tasks = append(tasks, writeTask{aid: aid, disk: disk, text: ovText})
 	}
 	token := hex.EncodeToString(h.Sum(nil))
-	if !o.DryRun && token != o.PreviewToken {
+	if (!o.DryRun || o.PreviewToken != "") && token != o.PreviewToken {
 		return nil, Fail(409, "sync_preview_changed", "数据集或图库标注已变化，请重新预览后再写回")
 	}
+	if len(approved) != 0 || (o.ReviewPage != 0 && len(review) == 0) {
+		return nil, Fail(422, "validation_error", "复核项不在本次预览中")
+	}
 	if o.DryRun || len(tasks) == 0 {
-		return owner.project(Row{"dry_run": o.DryRun, "preview_token": token, "stats": stats, "samples": samples, "skipped": capReports(skipped), "conflicts": []Row{}, "failed": []Row{}}), nil
+		result := owner.project(Row{"dry_run": o.DryRun, "preview_token": token, "stats": stats, "samples": samples, "skipped": capReports(skipped), "conflicts": []Row{}, "failed": []Row{}})
+		if o.DryRun {
+			if reviewTotal != 0 {
+				result["review"] = Row{"items": review, "total": reviewTotal, "page": o.ReviewPage, "pages": (reviewTotal + syncReviewPageSize - 1) / syncReviewPageSize}
+			}
+			dirs := make([]string, 0, len(tasks))
+			for _, task := range tasks {
+				dirs = append(dirs, filepath.Dir(task.disk.TargetPath))
+			}
+			slices.Sort(dirs)
+			result["target_directories"] = slices.Compact(dirs)
+		}
+		return result, nil
 	}
 	conflicts := []Row{}
 	failed := []Row{}
@@ -621,10 +685,16 @@ func (s *Service) SyncToGallery(ctx context.Context, id string, o SyncToGalleryO
 				return Fail(404, "dataset_not_found", "数据集不存在")
 			}
 			textCopy := task.text
-			_, err = s.deps.WriteAnnotation(ctx, task.aid, &textCopy, AnnotationWrite{Track: owner.track(), TXTVersion: task.disk.TXTVersion, DiskVersion: task.disk.DiskVersion, BOM: task.disk.BOM})
+			saved, err := s.deps.WriteAnnotation(ctx, task.aid, &textCopy, AnnotationWrite{Track: owner.track(), TargetPath: task.disk.TargetPath, TXTVersion: task.disk.TXTVersion, DiskVersion: task.disk.DiskVersion, BOM: task.disk.BOM})
 			if err == nil {
+				// Never adopt a third-party edit observed during the post-write read.
+				if saved.Content == nil || *saved.Content != task.text {
+					conflicts = append(conflicts, Row{"asset_id": task.aid, "reason": "txt_disk_conflict"})
+					return nil
+				}
 				stats["written"]++
-				return nil
+				return s.write(ctx, "UPDATE dataset_captions SET base_disk_version=?,base_target_path=? WHERE dataset_id=? AND asset_id=? AND track=?",
+					saved.DiskVersion, task.disk.TargetPath, id, task.aid, owner.track())
 			}
 			category, reason := failureReason(err)
 			rep := Row{"asset_id": task.aid, "reason": reason}

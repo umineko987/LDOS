@@ -14,6 +14,7 @@ import (
 func catalogCaptionDeps(deps Dependencies, cat *gallerycatalog.Service) Dependencies {
 	convert := func(r gallerycatalog.Row) Annotation {
 		a := Annotation{AssetID: Text(r["asset_id"]), State: Text(r["txt_state"]), DiskVersion: Text(r["disk_version"]), TXTVersion: Number(r["txt_version"]), Error: Text(r["error"])}
+		a.TargetPath = Text(r["target_path"])
 		if r["content"] != nil {
 			v := Text(r["content"])
 			a.Content = &v
@@ -29,7 +30,7 @@ func catalogCaptionDeps(deps Dependencies, cat *gallerycatalog.Service) Dependen
 		return out, e
 	}
 	deps.WriteAnnotation = func(ctx context.Context, id string, v *string, o AnnotationWrite) (Annotation, error) {
-		r, e := cat.WriteAnnotation(ctx, id, v, gallerycatalog.AnnotationWrite{Track: o.Track, ExpectedTxtVersion: o.TXTVersion, ExpectedDiskVersion: o.DiskVersion, PreserveBOM: o.BOM})
+		r, e := cat.WriteAnnotation(ctx, id, v, gallerycatalog.AnnotationWrite{Track: o.Track, ExpectedTargetPath: o.TargetPath, ExpectedTxtVersion: o.TXTVersion, ExpectedDiskVersion: o.DiskVersion, PreserveBOM: o.BOM})
 		var ge *gallerycatalog.Error
 		if errors.As(e, &ge) {
 			e = &Error{Status: ge.Status, Code: ge.Code, Message: ge.Error()}
@@ -77,6 +78,35 @@ func TestNativeCatalogGuardsAndSearchIndex(t *testing.T) {
 	}
 	preview, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{DryRun: true, SampleLimit: 10})
 	must(t, e)
+	if dirs := preview["target_directories"].([]string); len(dirs) != 1 || dirs[0] != f.root {
+		t.Fatalf("sync preview destinations: %v", dirs)
+	}
+	// A change of destination alone invalidates approval, even without diff samples.
+	read := f.s.deps.ReadAnnotations
+	f.s.deps.ReadAnnotations = func(ctx context.Context, ids []string, track string) (map[string]Annotation, error) {
+		rows, err := read(ctx, ids, track)
+		if err == nil {
+			a := rows["a"]
+			a.TargetPath = filepath.Join(f.root, "moved", "a.txt")
+			rows["a"] = a
+		}
+		return rows, err
+	}
+	_, e = f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{PreviewToken: Text(preview["preview_token"])})
+	code(t, e, "sync_preview_changed")
+	// The preview and the batch snapshot agree, but the destination under the
+	// catalog's source lock differs. The individual write must still be refused.
+	moved, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{DryRun: true})
+	must(t, e)
+	if got := moved["review"].(Row)["items"].([]Row)[0]; got["reason"] != "target_changed" || got["target_path"] != filepath.Join(f.root, "moved", "a.txt") {
+		t.Fatalf("redirect was not flagged for review: %v", got)
+	}
+	blocked, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{PreviewToken: Text(moved["preview_token"]), ApprovedReviewIDs: []string{"a"}})
+	must(t, e)
+	if blocked["stats"].(map[string]int)["conflicts"] != 1 || f.value("a") != "original" {
+		t.Fatalf("wrote to unapproved destination: %v", blocked)
+	}
+	f.s.deps.ReadAnnotations = read
 	syncRes, e := f.s.SyncToGallery(t.Context(), "d", SyncToGalleryOptions{PreviewToken: Text(preview["preview_token"])})
 	must(t, e)
 	if syncRes["stats"].(map[string]int)["written"] != 1 || f.value("a") != "overlay, caption" {
