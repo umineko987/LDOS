@@ -5,9 +5,8 @@
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import XIcon from "@lucide/svelte/icons/x";
 
-  import { useApi } from "#lib/api/context.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
-  import { assetContentPath, assetThumbnailPath } from "#lib/api/queries/captions.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import * as Dialog from "#lib/components/ui/dialog/index.ts";
@@ -26,12 +25,14 @@
   }
 
   let {
+    datasetId,
     open = $bindable(false),
     repair,
     otherName = null,
     assets,
     onconfirm,
   }: {
+    datasetId: string;
     open: boolean;
     repair: SubThresholdRepairItem | null;
     otherName?: string | null;
@@ -39,7 +40,7 @@
     onconfirm: (tag: string, assetIds: readonly string[]) => Promise<void>;
   } = $props();
 
-  const api = useApi();
+  const image = useDatasetMedia(() => datasetId);
 
   let selectedIds = $state<ReadonlySet<string>>(new Set());
   let previewAssetId = $state<string | null>(null);
@@ -228,7 +229,7 @@
                 >
                   <img
                     crossorigin="anonymous"
-                    src={api.resourceUrl(assetThumbnailPath(item.assetId, 256))}
+                    src={image(item.assetId,256)}
                     alt={item.name}
                     class="size-full object-cover"
                     loading="lazy"
@@ -311,11 +312,7 @@
               <div class="relative flex aspect-square items-center justify-center overflow-hidden rounded-sm border border-line bg-bg0">
                 <img
                   crossorigin="anonymous"
-                  src={api.resourceUrl(
-                    previewFullRes
-                      ? assetContentPath(previewAsset.assetId)
-                      : assetThumbnailPath(previewAsset.assetId, 512),
-                  )}
+                  src={image(previewAsset.assetId, previewFullRes ? undefined : 512)}
                   alt={previewAsset.name}
                   class="max-h-full max-w-full object-contain"
                 />

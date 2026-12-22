@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
@@ -118,6 +119,11 @@
     if (triage.group >= groups.length - PREFETCH && manual.hasNextPage && !manual.isFetchingNextPage) void manual.fetchNextPage();
   });
 
+  const assistant = useAssistant();
+  $effect(() => assistant.setContext({ dataset_id:id, stage:"dedup", name:dataset.name,
+    viewing_id: viewerItems[triage.item]?.id,
+    asset_ids: viewerItems.length ? viewerItems.map(v => v.id) : undefined,
+  }));
   const viewerItems = $derived<ViewerItem[]>(
     (group?.members ?? []).map((member) => ({
       id: member.asset_id,
@@ -375,4 +381,4 @@
   {/if}
 </div>
 
-<Viewer items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />
+<Viewer datasetId={id} items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />

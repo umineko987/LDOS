@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
@@ -13,7 +14,6 @@
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import {
-    assetThumbnailPath,
     captionBatchesQuery,
     captionsFromTagger,
     captionsQuery,
@@ -106,6 +106,7 @@
   const jobs = useJobs();
   const keymap = useKeymap();
   const id = $derived(dataset.id);
+  const image = useDatasetMedia(() => id);
   const feedback = useCaptionFeedback(() => id);
   useCaptionEvents(() => id);
 
@@ -842,7 +843,7 @@
                 <li class="flex items-center gap-3 rounded-md border border-line bg-bg1/70 px-3 py-2">
                   <img
                     crossorigin="anonymous"
-                    src={api.resourceUrl(assetThumbnailPath(change.asset_id, 256))}
+                    src={image(change.asset_id,256)}
                     alt=""
                     class="size-10 flex-none rounded-sm border border-line2/60 bg-bg2 object-cover"
                     loading="lazy"

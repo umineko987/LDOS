@@ -19,6 +19,9 @@
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import ImageOffIcon from "@lucide/svelte/icons/image-off";
   import Maximize2Icon from "@lucide/svelte/icons/maximize-2";
+  import MessageSquare from "@lucide/svelte/icons/message-square-text";
+  import Brush from "@lucide/svelte/icons/brush";
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
   import XIcon from "@lucide/svelte/icons/x";
   import { Dialog as DialogPrimitive } from "bits-ui";
   import { tick, untrack, type Snippet } from "svelte";
@@ -47,6 +50,7 @@
 
   let {
     items,
+    datasetId,
     index = $bindable(0),
     open = $bindable(false),
     origin,
@@ -57,6 +61,7 @@
     onclose,
     extraBindings,
   }: {
+    datasetId?: string;
     items: readonly ViewerItem[];
     index?: number;
     open?: boolean;
@@ -201,10 +206,19 @@
   }
 
 
+  const assistant = useAssistant();
+  function handoff(mode: "chat" | "edit") {
+    if (!current || !datasetId) return false;
+    const context = { ...assistant.route, dataset_id: datasetId, viewing_id: current.id };
+    close();
+    assistant.handoff(context,mode);
+    return true;
+  }
   const group = m.keys_group_viewer;
   useOverlay(() => open, {
     id: "viewer",
     bindings: [
+      { id:"viewer.assistant", keys:"mod+shift+a", label:m.ai_open, group, when: () => !!datasetId, run: () => handoff("chat") },
       { id: "viewer.prev", keys: ["arrowleft", "h"], label: m.viewer_key_prev, group, run: () => go(-1) },
       { id: "viewer.next", keys: ["arrowright", "l"], label: m.viewer_key_next, group, run: () => go(1) },
       { id: "viewer.close", keys: "space", label: m.viewer_key_close, group, run: close },
@@ -262,6 +276,10 @@
           </span>
           {#if current?.meta}<span class="truncate font-mono text-2xs text-fg3">{current.meta}</span>{/if}
           <div class="ml-auto flex flex-none items-center gap-2">
+            {#if current && datasetId}
+              <Button variant="ghost" size="icon" aria-label={m.ai_open()} title={m.ai_open()} data-testid="viewer-assistant" onclick={() => handoff("chat")}><MessageSquare /></Button>
+              <Button variant="ghost" size="icon" aria-label={m.ai_studio()} title={m.ai_studio()} data-testid="viewer-edit" onclick={() => handoff("edit")}><Brush /></Button>
+            {/if}
             {#if current && actions}{@render actions(current, index)}{/if}
             <Button variant="ghost" size="sm" onclick={() => (chrome = false)}>
               <Maximize2Icon />{m.viewer_focus_mode()} <Kbd>F</Kbd>

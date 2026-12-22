@@ -9,7 +9,7 @@
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
-  import { assetThumbnailPath } from "#lib/api/queries/captions.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import { datasetMembersQuery } from "#lib/api/queries/datasets.ts";
   import { recommendDatasetAnchors, type AnchorRecommendation } from "#lib/api/queries/knowledge.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -41,6 +41,7 @@
   } = $props();
 
   const api = useApi();
+  const image = useDatasetMedia(() => dataset);
 
   let picked = $state.raw<string[]>([]);
   let search = $state("");
@@ -182,7 +183,7 @@
               >
                 <img
                   crossorigin="anonymous"
-                  src={api.resourceUrl(assetThumbnailPath(rec.asset_id, 256))}
+                  src={image(rec.asset_id,256)}
                   alt=""
                   loading="lazy"
                   class="absolute inset-1 size-[calc(100%-8px)] rounded-[4px] object-cover"

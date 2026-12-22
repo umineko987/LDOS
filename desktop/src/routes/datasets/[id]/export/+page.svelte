@@ -146,6 +146,7 @@
   });
   useCaptionEvents(() => id);
 
+  let originalImages = $state(false);
   let form = $state<Form>(exportFormDefaults(""));
   let initialized = $state(false);
   let initialTarget = $state<typeof brief.annotationTarget>("both");
@@ -164,6 +165,7 @@
   $effect(() => {
     owner = scope;
     form = exportFormDefaults("");
+    originalImages = false;
     initialized = false;
     blacklistEdited = false;
     modeEdited = false;
@@ -200,7 +202,7 @@
     initialTarget = brief.annotationTarget;
     form.captionMode = suggestedCaptionMode(brief.annotationTarget);
   });
-  const request = $derived(exportRequest(form));
+  const request = $derived({ ...exportRequest(form), ...(originalImages ? { image_source: "original" as const } : {}) });
   const usesProse = $derived(form.captions && (form.captionMode !== "tags_txt" || form.metadata));
   const usesTags = $derived(form.captions && (form.captionMode !== "nl_txt" || form.metadata || form.missingProse === "fallback_tags"));
   const outputTarget = $derived(!form.captions ? brief.annotationTarget
@@ -548,6 +550,13 @@
   </div>
 {/snippet}
 
+{#snippet imageSourceControl()}
+  <label class="flex items-center gap-2 text-xs text-fg2">
+    <input class="accent-gold" type="checkbox" bind:checked={originalImages} data-testid="export-original-images" />
+    {m.ai_original()}
+  </label>
+{/snippet}
+
 {#snippet layoutControl()}
   <Segmented options={layouts} value={form.layout} onchange={(next: ExportLayout) => (form.layout = next)} label={m.export_layout()} size="sm" class="self-start" data-testid="export-layout" />
 {/snippet}
@@ -682,6 +691,7 @@
   >
     {@render field(m.export_target(), targetControl)}
     {@render field(m.export_layout(), layoutControl, form.layout === "kohya" ? m.export_layout_kohya_hint() : m.export_layout_flat_hint())}
+    {@render field(m.ai_image_source(), imageSourceControl, originalImages ? undefined : m.ai_effective())}
     {@render field(m.export_annotation_mode(), captionControl)}
     <details class="border-t border-line pt-2">
       <summary class={summaryClass} data-testid="export-file-options">
@@ -733,6 +743,7 @@
       proseUnavailable={outputTarget !== "tags" && prose.isError}
       layout={form.layout}
       datasetId={id}
+      {originalImages}
       triggerWord={form.trigger}
       {resolvedByTag}
       backfillQueries={coverageReport?.backfillQueries ?? []}

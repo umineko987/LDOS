@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
@@ -197,6 +198,11 @@
     ...CLEAN_REASONS.map((value) => ({ value, label: reasonLabels[value]() })),
   ]);
 
+  const assistant = useAssistant();
+  $effect(() => assistant.setContext({ dataset_id:id, stage:"clean", name:dataset.name,
+    viewing_id: viewerItems[triage.item]?.id,
+    asset_ids: viewerItems.length ? viewerItems.map(v => v.id) : undefined,
+  }));
   const viewerItems = $derived<ViewerItem[]>(
     (batch?.members ?? []).map((member) => ({
       id: member.asset_id,
@@ -425,4 +431,4 @@
   onrecommended={(recs) => (recommendedAnchors = recs)}
   onsubmit={(ids) => (references = ids)}
 />
-<Viewer items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />
+<Viewer datasetId={id} items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />

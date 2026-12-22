@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
   import GlobeIcon from "@lucide/svelte/icons/globe";
   import HashIcon from "@lucide/svelte/icons/hash";
@@ -127,12 +129,23 @@
     { value: "176", label: m.collect_size_large() },
   ] as const;
 
+  const assistant = useAssistant();
+  const image = useDatasetMedia(() => id);
+  $effect(() => {
+    const picked = order.filter(a => selection.has(a));
+    const filtered = filter !== "all" && !picked.length;
+    return assistant.setContext({dataset_id:id, stage:"collect", name:dataset.name,
+      asset_ids: picked.length ? picked : filtered ? order : undefined, filter:query || undefined,
+      selectionLabel: filtered ? m.ai_loaded_scope({count:order.length}) : undefined,
+      unavailable: filtered && !order.length,
+    });
+  });
   const thumb = (member: DatasetMember) => api.resourceUrl(member.thumbnail_url);
   const viewerItems = $derived<ViewerItem[]>(
     items.map((member) => ({
       id: member.asset_id,
       name: member.name,
-      src: api.resourceUrl(`/api/v1/gallery/assets/${encodeURIComponent(member.asset_id)}/content`),
+      src: image(member.asset_id),
       thumb: thumb(member),
       width: member.width,
       height: member.height,
@@ -516,7 +529,7 @@
   {/if}
 </div>
 
-<Viewer
+<Viewer datasetId={id}
   items={viewerItems}
   bind:index={viewerIndex}
   bind:open={viewerOpen}

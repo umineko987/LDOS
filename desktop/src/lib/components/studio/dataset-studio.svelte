@@ -581,6 +581,7 @@
 />
 
 <SubThresholdRepairDialog
+  {datasetId}
   bind:open={repairOpen}
   repair={activeRepair}
   otherName={repairOtherName}

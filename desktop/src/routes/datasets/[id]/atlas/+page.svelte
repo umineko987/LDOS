@@ -17,7 +17,6 @@
     addAtlasTags,
     atlasJobId,
     atlasQuery,
-    atlasThumbnailPath,
     cancelAtlas,
     invalidateAtlas,
     removeFromAtlas,
@@ -35,7 +34,8 @@
     runDatasetSameFaceAudit,
   } from "#lib/api/queries/knowledge.ts";
   import { knowledgeTarget, resolveKnowledgeTagsQuery } from "#lib/api/queries/knowledge-studio.ts";
-  import { assetContentPath } from "#lib/api/queries/library.ts";
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import AtlasPanel from "#lib/components/atlas/atlas-panel.svelte";
   import AtlasReviewWorkbench from "#lib/components/atlas/atlas-review-workbench.svelte";
   import AtlasStage from "#lib/components/atlas/atlas-stage.svelte";
@@ -522,11 +522,16 @@
     { value: "style_distance", label: m.atlas_color_style_distance(), disabled: !model?.hasStyleDistance },
   ]);
 
-  const thumbnailUrl = (index: number) => api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? ""));
+  const assistant = useAssistant();
+  $effect(() => assistant.setContext({dataset_id:id, stage:"atlas", name:dataset.name,
+    asset_ids:selectedIds.size ? [...selectedIds] : undefined,
+  }));
+  const image = useDatasetMedia(() => id);
+  const thumbnailUrl = (index: number) => image(model?.ids[index] ?? "",256);
   const reviewThumbUrl = (index: number, size: 256 | 512 = 512) =>
-    api.resourceUrl(atlasThumbnailPath(model?.ids[index] ?? "", size));
-  const contentUrl = (index: number) => api.resourceUrl(assetContentPath(model?.ids[index] ?? ""));
-  const thumbnailByAssetId = (assetId: string) => api.resourceUrl(atlasThumbnailPath(assetId, 256));
+    image(model?.ids[index] ?? "",size);
+  const contentUrl = (index: number) => image(model?.ids[index] ?? "");
+  const thumbnailByAssetId = (assetId: string) => image(assetId,256);
 
   const refresh = (datasetId = id, targetLens?: AtlasLens) => invalidateAtlas(client, datasetId, targetLens);
 
@@ -1526,7 +1531,7 @@
   apply={applyTags}
 />
 
-<Viewer
+<Viewer datasetId={id}
   items={viewerItems}
   bind:index={viewerIndex}
   bind:open={viewerOpen}

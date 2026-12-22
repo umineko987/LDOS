@@ -11,8 +11,7 @@
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
 
-  import { useApi } from "#lib/api/context.ts";
-  import { assetContentPath, assetThumbnailPath } from "#lib/api/queries/captions.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import type { DatasetKind } from "#lib/api/queries/datasets.ts";
   import type { ExportLayout } from "#lib/api/queries/exports.ts";
   import type { KnowledgeResolvedTag } from "#lib/api/queries/knowledge-studio.ts";
@@ -48,6 +47,7 @@
     proseUnavailable = false,
     layout,
     datasetId = "",
+    originalImages = false,
     triggerWord = "",
     resolvedByTag = EMPTY_RESOLVED,
     backfillQueries = [],
@@ -63,6 +63,7 @@
     proseUnavailable?: boolean;
     layout: ExportLayout;
     datasetId?: string;
+    originalImages?: boolean;
     triggerWord?: string;
     resolvedByTag?: ReadonlyMap<string, KnowledgeResolvedTag>;
     backfillQueries?: readonly BackfillQuerySuggestion[];
@@ -73,7 +74,7 @@
     onsavePersonalCard?: () => void;
   } = $props();
 
-  const api = useApi();
+  const image = useDatasetMedia(() => datasetId);
 
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
@@ -180,8 +181,8 @@
     (report?.resolution.lowRes ?? []).map((item) => ({
       id: item.asset_id,
       name: item.relative_path || item.name,
-      src: api.resourceUrl(assetContentPath(item.asset_id)),
-      thumb: api.resourceUrl(assetThumbnailPath(item.asset_id)),
+      src: image(item.asset_id,undefined,originalImages),
+      thumb: image(item.asset_id,256,originalImages),
       width: item.width || undefined,
       height: item.height || undefined,
       meta: item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` : undefined,
@@ -687,4 +688,4 @@
   {/if}
 </section>
 
-<Viewer items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} />
+<Viewer {datasetId} items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} />

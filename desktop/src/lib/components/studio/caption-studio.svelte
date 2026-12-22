@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import SearchIcon from "@lucide/svelte/icons/search";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
@@ -7,12 +9,9 @@
 
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
-    assetContentPath,
-    assetThumbnailPath,
     type CaptionBatchResult,
     type CaptionBatchSummary,
   } from "#lib/api/queries/captions.ts";
-  import { useApi } from "#lib/api/context.ts";
   import { GridSelection, ThumbCell, VirtualGrid } from "#lib/components/grid/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -158,7 +157,8 @@
     onfocusAsset?: (assetId: string) => void;
   } = $props();
 
-  const api = useApi();
+  const assistant = useAssistant();
+  const imageURL = useDatasetMedia(() => dataDataset);
 
   const LEFT = { min: 220, max: 460 };
   const RIGHT = { min: 260, max: 480 };
@@ -207,6 +207,16 @@
   const scopeIds = $derived(
     !ready || categoryUnavailable ? [] : triage ? (triageItem ? [triageItem.asset_id] : []) : selectedIds.length ? selectedIds : order,
   );
+  $effect(() => {
+    if (!dataDataset) return;
+    const filtered = !!search.trim() || status !== "all";
+    return assistant.setContext({dataset_id:dataDataset, stage:"tag",
+      viewing_id:triage ? triageItem?.asset_id : undefined,
+      asset_ids: !triage && (selectedIds.length || filtered) ? scopeIds : undefined,
+      selectionLabel:filtered && !selectedIds.length ? [search.trim(),m.ai_selection({count:scopeIds.length})].filter(Boolean).join(" · ") : undefined,
+      unavailable:(filtered || triage || !!selectedIds.length) && !scopeIds.length,
+    });
+  });
   const scopeItems = $derived(scopeIds.flatMap((assetId) => byId.get(assetId) ?? []));
   const summary = $derived(selectionSummary(scopeItems.map((item) => item.tags), triggerWord));
   const scopeApproved = $derived(review ? scopeItems.filter((item) => approved.has(item.asset_id)).length : 0);
@@ -219,7 +229,7 @@
     if (!next) return;
     const image = new Image();
     image.crossOrigin = "anonymous";
-    image.src = api.resourceUrl(assetContentPath(next));
+    image.src = imageURL(next);
   });
 
   function pointAt(assetId: string | null, index: number) {
@@ -423,12 +433,12 @@
 
   let viewerOpen = $state(false);
   let viewerIndex = $state(0);
-  const thumb = (assetId: string) => api.resourceUrl(assetThumbnailPath(assetId));
+  const thumb = (assetId: string) => imageURL(assetId,256);
   const viewerItems = $derived<ViewerItem[]>(
     results.map((item) => ({
       id: item.asset_id,
       name: item.name,
-      src: api.resourceUrl(assetContentPath(item.asset_id)),
+      src: imageURL(item.asset_id),
       thumb: thumb(item.asset_id),
       meta: item.text,
     })),
@@ -634,7 +644,7 @@
               approved={approved.has(triageItem.asset_id)}
               {triggerWord}
               {categoryOf}
-              src={api.resourceUrl(assetContentPath(triageItem.asset_id))}
+              src={imageURL(triageItem.asset_id)}
               {saving}
               bind:addInput={triageInput}
               onedit={editCurrent}
@@ -735,7 +745,7 @@
   apply={applyOp}
 />
 
-<Viewer
+<Viewer datasetId={dataDataset ?? undefined}
   items={viewerItems}
   bind:index={viewerIndex}
   bind:open={viewerOpen}

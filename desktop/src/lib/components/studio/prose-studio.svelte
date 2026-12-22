@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
+  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
   import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
@@ -9,7 +11,7 @@
   import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import {
-    applyCaptionEdit, assetContentPath, captionBatchesQuery, captionKeys, editCaption, type CaptionItem,
+    applyCaptionEdit, captionBatchesQuery, captionKeys, editCaption, type CaptionItem,
   } from "#lib/api/queries/captions.ts";
   import { cacheGalleryCaptionEdit, editGalleryCaption, galleryCaptionBatchesQuery } from "#lib/api/queries/gallery-studio.ts";
   import { invalidateLibrary } from "#lib/api/queries/library.ts";
@@ -61,6 +63,12 @@
   const order = $derived(filtered.map((item) => item.asset_id));
   const index = $derived(triageCursor(order, selected, hint));
   const current = $derived(draft?.item ?? filtered[index]);
+  const assistant = useAssistant();
+  const image = useDatasetMedia(() => gallery ? null : ownerId);
+  $effect(() => {
+    if (gallery) return;
+    return assistant.setContext({dataset_id:ownerId,stage:"tag",viewing_id:current?.asset_id});
+  });
   const latest = $derived(draft ? items?.find((item) => item.asset_id === draft?.item.asset_id) : undefined);
   const changed = $derived(!!draft && (conflict || latest?.version !== draft.item.version));
   const text = $derived(draft?.text ?? current?.text ?? "");
@@ -151,7 +159,7 @@
       {#if current}
         <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg0" data-asset={current.asset_id}>
           <div class="flex min-h-0 flex-1 items-center justify-center p-4">
-            <img crossorigin="anonymous" src={api.resourceUrl(assetContentPath(current.asset_id))} alt={current.name} class="max-h-full max-w-full object-contain" />
+            <img crossorigin="anonymous" src={image(current.asset_id)} alt={current.name} class="max-h-full max-w-full object-contain" />
           </div>
           <div class="flex items-center gap-2 border-t border-line px-4 py-2 text-xs text-fg2">
             <span class="min-w-0 flex-1 truncate" title={current.name}>{current.name}</span>
