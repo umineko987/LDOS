@@ -590,7 +590,7 @@ func (s *Service) MembersPage(ctx context.Context, id string, o MemberOptions) (
 	items := []Record{}
 	for _, m := range rows {
 		item := Record{}
-		for _, k := range []string{"asset_id", "source_id", "directory_id", "relative_path", "name", "format", "width", "height", "size_bytes", "content_sha256", "txt_state", "lifecycle_state", "dedup_visibility"} {
+		for _, k := range []string{"asset_id", "source_id", "directory_id", "relative_path", "name", "format", "width", "height", "size_bytes", "content_sha256", "content_version", "txt_state", "lifecycle_state", "dedup_visibility"} {
 			item[k] = m[k]
 		}
 		a := str(m["asset_id"])

@@ -426,12 +426,15 @@ func TestStrictFallbackAndCancellation(t *testing.T) {
 func TestCancelAndRecover(t *testing.T) {
 	f := newFixture(t, "block")
 	r := f.manual([]string{"a"})
-	_, e := f.Act(f.ctx, r.ID, action(r, "approve"))
+	active, e := f.Act(f.ctx, r.ID, action(r, "approve"))
 	check(t, e)
 	for j := 0; j < 200 && f.calls.Load() == 0; j++ {
 		time.Sleep(5 * time.Millisecond)
 	}
-	stopped, e := f.Act(f.ctx, r.ID, Action{Action: "cancel"})
+	if _, e = f.Act(f.ctx, r.ID, action(r, "cancel")); e == nil {
+		t.Fatal("stale cancel")
+	}
+	stopped, e := f.Act(f.ctx, r.ID, action(active, "cancel"))
 	check(t, e)
 	if stopped.Status != Cancelled {
 		t.Fatal(stopped.Status)
@@ -475,5 +478,76 @@ func TestHTTPValidationAndPrivateMedia(t *testing.T) {
 	check(t, json.Unmarshal(send("GET", "ai/providers", "", 200), &list))
 	if len(list.Items) != 2 {
 		t.Fatal(list)
+	}
+}
+func TestReplanSupersedesOldGrant(t *testing.T) {
+	f := newFixture(t, "query")
+	submitted, err := f.Submit(f.ctx, "", Message{Scope: Scope{DatasetID: f.id}, Prompt: "inspect and propose"})
+	check(t, err)
+	old := f.wait(submitted, Pending)
+	next := f.act(old, "replan", Pending)
+	if old.ID == next.ID || next.SessionID != old.SessionID || f.plans.Load() != 2 {
+		t.Fatal("expected an independent proposal in the original conversation")
+	}
+	if _, err = f.Act(f.ctx, old.ID, action(old, "approve")); err == nil {
+		t.Fatal("a second window could approve a replaced plan")
+	}
+	queued, err := f.Get(f.ctx, old.ID)
+	check(t, err)
+	if queued.Status != Cancelled || queued.ApprovedThrough != 0 {
+		t.Fatal(queued.Status)
+	}
+}
+func TestSelectionApprovalOnlyUsesInspectedSubset(t *testing.T) {
+	f := newFixture(t, "pipeline")
+	run, err := f.Submit(f.ctx, "", Message{Scope: Scope{DatasetID: f.id}, Prompt: "remove"})
+	check(t, err)
+	run = f.act(f.wait(run, Pending), "approve", Reviewing)
+	configure := action(run, "configure")
+	configure.Edit = &Edit{Action: "edit", Mode: "whole", AssetIDs: []string{"b"}}
+	next, err := f.Act(f.ctx, run.ID, configure)
+	check(t, err)
+	next = f.wait(next, Pending)
+	if len(next.current().Assets) != 1 || next.current().Assets[0].AssetID != "b" || next.current().Requests != 1 {
+		t.Fatal("selection widened")
+	}
+	f.act(next, "approve", Reviewing)
+	if f.calls.Load() != 1 {
+		t.Fatal("excess posts")
+	}
+}
+func TestChangedPixelsInvalidateDrawnAndDetectedMasks(t *testing.T) {
+	f := newFixture(t, "pipeline")
+	snap, _, err := f.Library.Read(f.ctx, f.id, "a", "")
+	check(t, err)
+	selection := imageedit.Selection{Strokes: []imageedit.Stroke{imageedit.Rect(.5, .5, .3, .1)}}
+	drawn := &Edit{Action: "edit", AssetIDs: []string{"a"}, Selection: &selection, Inputs: map[string]ImageInput{"a": {Revision: snap.Revision, ContentVersion: snap.ContentVersion}}}
+	first, err := f.Submit(f.ctx, "", Message{Scope: Scope{DatasetID: f.id}, Prompt: "inspect then edit"})
+	check(t, err)
+	first = f.act(f.wait(first, Pending), "approve", Reviewing)
+	other := f.act(f.manual([]string{"a"}), "approve", Reviewing)
+	id := other.current().Versions[0]
+	check(t, f.Library.Decide(f.ctx, f.id, "adopt", []datasetimages.Decision{{AssetID: "a", VersionID: id, Revision: 0, AcknowledgeRisk: true}}))
+	next, err := f.Submit(f.ctx, "", Message{Scope: Scope{DatasetID: f.id}, Edit: drawn})
+	check(t, err)
+	for _, run := range []*Run{f.wait(next, Failed), f.act(first, "continue", Failed)} {
+		if run.Error == nil || run.Error.Code != "image_version_changed" {
+			t.Fatalf("old pixels passed: %v", run.Error)
+		}
+	}
+	if f.calls.Load() != 1 {
+		t.Fatal("unexpected additional request")
+	}
+}
+func TestPendingInspectionCannotBeAccepted(t *testing.T) {
+	f := newFixture(t, "ok")
+	r := f.act(f.manual([]string{"a"}), "approve", Reviewing)
+	id := r.current().Versions[0]
+	check(t, f.DB.WriteTransaction(f.ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE dataset_image_versions SET state='risk',detail_json=json_set(detail_json,'$.vision_pending',json('true')) WHERE id=?`, id)
+		return e
+	}))
+	if e := f.Library.Decide(f.ctx, f.id, "adopt", []datasetimages.Decision{{AssetID: "a", VersionID: id, AcknowledgeRisk: true}}); e != datasetimages.ErrRisk {
+		t.Fatalf("unverified candidate: %v", e)
 	}
 }

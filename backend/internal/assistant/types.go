@@ -62,10 +62,11 @@ type Service struct {
 	pixels  chan struct{}
 }
 type worker struct {
-	cancel  context.CancelFunc
-	done    chan struct{}
-	dataset string
-	job     string
+	firstRevision int
+	cancel        context.CancelFunc
+	done          chan struct{}
+	dataset       string
+	job           string
 }
 
 type Scope struct {
@@ -80,7 +81,17 @@ type Budget struct {
 	MaxCost     *float64 `json:"max_cost,omitempty"`
 	Seconds     int      `json:"seconds"`
 }
+
+// ImageInput binds the pixels visible while the operator drew a selection.
+// A gallery rescan or a dataset-local undo invalidates that selection even if
+// the user has not yet generated the approval preview.
+type ImageInput struct {
+	Revision       int64 `json:"revision"`
+	ContentVersion int64 `json:"content_version"`
+}
 type Edit struct {
+	AssetIDs   []string                       `json:"asset_ids,omitempty"`
+	Inputs     map[string]ImageInput          `json:"inputs,omitempty"`
 	Action     string                         `json:"action"` // locate, edit or workflow
 	ProviderID string                         `json:"provider_id,omitempty"`
 	VisionID   string                         `json:"vision_id,omitempty"`

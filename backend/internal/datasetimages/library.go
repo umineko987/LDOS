@@ -479,7 +479,8 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 				if d.VersionID != "" {
 					var state, parent string
 					var rev int64
-					if e := tx.QueryRowContext(ctx, `SELECT state,parent_id,base_revision FROM dataset_image_versions WHERE id=? AND dataset_id=? AND asset_id=?`, d.VersionID, dataset, d.AssetID).Scan(&state, &parent, &rev); e != nil {
+					var pending bool
+					if e := tx.QueryRowContext(ctx, `SELECT state,parent_id,base_revision,coalesce(json_extract(detail_json,'$.vision_pending'),0) FROM dataset_image_versions WHERE id=? AND dataset_id=? AND asset_id=?`, d.VersionID, dataset, d.AssetID).Scan(&state, &parent, &rev, &pending); e != nil {
 						return ErrMissing
 					}
 					if action == "restore" || action == "undo" {
@@ -493,7 +494,7 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 						if action == "adopt" && (parent != s.VersionID || rev != s.Revision) {
 							return ErrConflict
 						}
-						if action == "adopt" && state == "risk" && (len(items) != 1 || !d.AcknowledgeRisk) {
+						if action == "adopt" && (pending || state == "risk" && (len(items) != 1 || !d.AcknowledgeRisk)) {
 							return ErrRisk
 						}
 						next := "accepted"

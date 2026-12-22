@@ -174,7 +174,7 @@ func (s *Service) launch(ctx context.Context, r *Run, approval *consent) (*Run, 
 	}
 	remaining := max(.001, float64(r.Budget.Seconds)-r.ActiveSeconds)
 	workCtx, cancel := context.WithTimeout(s.ctx, time.Duration(remaining*float64(time.Second)))
-	w := &worker{cancel: cancel, done: make(chan struct{}), dataset: r.Scope.DatasetID, job: "agent:" + r.ID}
+	w := &worker{firstRevision: r.Revision, cancel: cancel, done: make(chan struct{}), dataset: r.Scope.DatasetID, job: "agent:" + r.ID}
 	s.active[r.ID] = w
 	if s.Jobs != nil {
 		_, _ = s.Jobs.Start("agent", "LDOS · AI", activity.StartOptions{ID: w.job, Ref: map[string]string{"dataset_id": w.dataset, "run_id": r.ID, "session_id": r.SessionID}})
@@ -477,6 +477,20 @@ func (s *Service) verify(ctx context.Context, r *Run) error {
 func (s *Service) stop(ctx context.Context, id string, action Action) (*Run, error) {
 	s.mu.Lock()
 	w := s.active[id]
+	// While the worker is making progress the UI can lag a few revisions. A
+	// stop from that same execution remains valid, an earlier approval cannot
+	// stop a later one. Inactive runs always require the exact revision.
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	exact := action.Revision == current.Revision && action.Fingerprint == current.Fingerprint
+	active := w != nil && action.Revision >= w.firstRevision && action.Revision < current.Revision
+	if action.Fingerprint == "" || !exact && !active {
+		s.mu.Unlock()
+		return nil, fail("revision_changed")
+	}
 	if w != nil {
 		w.cancel()
 	}
@@ -491,6 +505,9 @@ func (s *Service) stop(ctx context.Context, id string, action Action) (*Run, err
 	r, e := s.Get(ctx, id)
 	if e != nil {
 		return nil, e
+	}
+	if w == nil && r.Revision != current.Revision {
+		return nil, fail("revision_changed")
 	}
 	if r.terminal() {
 		return r, nil
@@ -534,6 +551,18 @@ func (s *Service) Act(ctx context.Context, id string, a Action) (*Run, error) {
 	case "replan":
 		if r.Kind != "chat" {
 			return nil, invalid("replan")
+		}
+		if _, e = s.bound(ctx, r.Planner); e != nil {
+			return nil, e
+		}
+		// Replanning revokes every outstanding grant, including those displayed
+		// in a second window. Serialize it with any attempt to approve that plan.
+		if !r.terminal() {
+			r.Status = Cancelled
+			r.ApprovedThrough = 0
+		}
+		if e = s.save(ctx, r); e != nil {
+			return nil, e
 		}
 		return s.Submit(ctx, r.SessionID, Message{Prompt: r.Prompt, Scope: r.Scope, Budget: r.Budget, ProviderID: r.Planner.ID})
 	case "approve":
@@ -616,8 +645,12 @@ func (s *Service) Act(ctx context.Context, id string, a Action) (*Run, error) {
 			r.Proposal = nil
 			return s.launch(ctx, r, c)
 		}
-		if a.Action == "query" && st.RemoteID == "" {
-			return nil, fail("task_missing")
+		if a.Action == "query" {
+			if st.RemoteID == "" || st.Cursor >= len(st.Assets) {
+				return nil, fail("task_missing")
+			}
+			// Querying an in-flight job cannot implicitly approve the next POST.
+			st.Limit = st.Cursor + 1
 		}
 		if st.RemoteID != "" && a.Action != "query" {
 			return nil, fail("query_existing_task")
@@ -634,7 +667,7 @@ func (s *Service) Act(ctx context.Context, id string, a Action) (*Run, error) {
 		}
 		if a.Action == "configure" {
 			if a.Edit != nil {
-				if !imageStep(st) || st.Inspecting != "" {
+				if !imageStep(st) || st.Inspecting != "" || st.Tool == "image_locate" && a.Edit.Action == "edit" || st.Tool == "image_edit" && a.Edit.Action == "locate" {
 					return nil, invalid("edit")
 				}
 				if e = validateEdit(a.Edit); e != nil {
@@ -646,6 +679,25 @@ func (s *Service) Act(ctx context.Context, id string, a Action) (*Run, error) {
 					st.Assets = nil
 					st.Limit = 0
 					st.References = nil
+				} else if len(a.Edit.AssetIDs) > 0 {
+					remaining := st.Assets[st.Cursor:]
+					chosen := slices.Clone(st.Assets[:st.Cursor])
+					for _, id := range a.Edit.AssetIDs {
+						pos := -1
+						for j, v := range remaining {
+							if v.AssetID == id {
+								pos = j
+								break
+							}
+						}
+						if pos < 0 {
+							return nil, fail("scope_changed")
+						}
+						chosen = append(chosen, remaining[pos])
+						remaining = remaining[pos+1:]
+					}
+					st.Assets = chosen
+					st.Limit = min(st.Limit, len(chosen))
 				}
 			}
 			if a.Budget == nil && a.Edit == nil {

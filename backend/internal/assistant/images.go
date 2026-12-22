@@ -97,7 +97,7 @@ func validateEdit(o *Edit) error {
 	if o.Mode == "whole" && (o.Selection != nil || len(o.Selections) > 0) {
 		return invalid("selection")
 	}
-	if len(o.References) > 15 || len(o.Selections) > 5000 || len(o.Omit) > 128 || len([]rune(o.Prompt)) > 8000 {
+	if len(o.AssetIDs) > 5000 || len(o.Inputs) > 5015 || len(o.References) > 15 || len(o.Selections) > 5000 || len(o.Omit) > 128 || len([]rune(o.Prompt)) > 8000 {
 		return invalid("edit")
 	}
 	if o.Selection != nil {
@@ -127,7 +127,20 @@ func (s *Service) imageScope(ctx context.Context, r *Run, step *Step, o *Edit) (
 	if len(ids) == 0 {
 		return nil, fail("scope_empty")
 	}
-	if step.Tool == "image_locate" && !o.All && !scoped(r.Scope) {
+	if len(o.AssetIDs) > 0 {
+		allowed := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			allowed[id] = true
+		}
+		for _, id := range o.AssetIDs {
+			if !allowed[id] {
+				return nil, fail("scope_changed")
+			}
+			delete(allowed, id)
+		}
+		ids = slices.Clone(o.AssetIDs)
+	}
+	if step.Tool == "image_locate" && !o.All && !scoped(r.Scope) && len(o.AssetIDs) == 0 {
 		tags, _, e := s.annotations(ctx, r.Scope.DatasetID, ids)
 		if e != nil {
 			return nil, e
@@ -183,6 +196,51 @@ func (s *Service) snapshots(ctx context.Context, id string, assets []string) ([]
 		out = append(out, snap)
 	}
 	return out, nil
+}
+func guardInputs(r *Run, step *Step, o *Edit) error {
+	// A detected location may only be reused on the exact image that the
+	// inspector saw. The restriction also applies to whole-image mode.
+	var detected map[string]datasetimages.Snapshot
+	if step.Tool == "image_edit" {
+		for j := r.Index - 1; j >= 0; j-- {
+			previous := &r.Steps[j]
+			if previous.Tool != "image_locate" || previous.Status != Completed {
+				continue
+			}
+			detected = make(map[string]datasetimages.Snapshot, len(previous.Assets))
+			for _, snap := range previous.Assets {
+				detected[snap.AssetID] = snap
+			}
+			break
+		}
+	}
+	for _, snap := range step.Assets[step.Cursor:] {
+		if detected != nil {
+			before, ok := detected[snap.AssetID]
+			if !ok {
+				return fail("scope_changed")
+			}
+			if before != snap {
+				return datasetimages.ErrConflict
+			}
+		}
+		if !o.matches(snap) {
+			return datasetimages.ErrConflict
+		}
+	}
+	for _, snap := range step.References {
+		if !o.matches(snap) {
+			return datasetimages.ErrConflict
+		}
+	}
+	return nil
+}
+func (o *Edit) matches(s datasetimages.Snapshot) bool {
+	if len(o.Inputs) == 0 {
+		return true
+	}
+	v, ok := o.Inputs[s.AssetID]
+	return ok && v.Revision == s.Revision && v.ContentVersion == s.ContentVersion
 }
 func editMode(p aigateway.Profile, o *Edit) string {
 	if o.Mode == "whole" {
@@ -265,6 +323,9 @@ func (s *Service) prepareImage(ctx context.Context, r *Run, step *Step) error {
 		} else {
 			step.Inspector = nil
 		}
+	}
+	if e = guardInputs(r, step, o); e != nil {
+		return e
 	}
 	// Build the preview from the first real input, without issuing an HTTP request.
 	first := step.Assets[step.Cursor]
@@ -384,8 +445,10 @@ func (s *Service) runImages(ctx context.Context, r *Run, st *Step) error {
 			return ctx.Err()
 		case s.pixels <- struct{}{}:
 		}
-		e := s.oneImage(ctx, r, st, st.Assets[st.Cursor])
-		<-s.pixels
+		e := func() error {
+			defer func() { <-s.pixels }()
+			return s.oneImage(ctx, r, st, st.Assets[st.Cursor])
+		}()
 		if e != nil {
 			return e
 		}
@@ -480,7 +543,7 @@ func (s *Service) oneImage(ctx context.Context, r *Run, st *Step, asset dataseti
 			report.Warn("duplicate")
 		}
 		seen[sha] = true
-		detail := Row{"quality": report, "provider": st.Target, "selection": frameSelection(o, asset.AssetID), "prompt": o.Prompt, "requested": req.Requested, "sent": req.Preview, "received": result.Meta, "candidate_index": n, "retries": st.Retries, "vision_pending": o.Check}
+		detail := Row{"quality": report, "provider": st.Target, "selection": frameSelection(o, asset.AssetID), "prompt": o.Prompt, "requested": req.Requested, "sent": req.Preview, "received": result.Meta, "candidate_index": n, "retries": st.Retries, "vision_pending": o.Check && n < num(st.Preview["candidates_per_input"])}
 		id, e := s.Library.Add(ctx, datasetimages.Candidate{DatasetID: r.Scope.DatasetID, RunID: r.ID, AttemptID: attempt, Base: asset, PNG: output, Detail: detail, Risk: len(report.Warnings) > 0 || o.Check})
 		if e != nil {
 			return e

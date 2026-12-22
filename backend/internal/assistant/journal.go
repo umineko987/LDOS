@@ -316,6 +316,7 @@ func (s *Service) attempt(ctx context.Context, r *Run, asset string, p aigateway
 		}
 	}
 	if remote == "" {
+		used, spent, unknown, currency := r.Used, r.Spent, r.CostUnknown, r.Currency
 		if e = r.charge(p); e != nil {
 			return result, "", e
 		}
@@ -331,6 +332,10 @@ func (s *Service) attempt(ctx context.Context, r *Run, asset string, p aigateway
 			return e
 		})
 		if e != nil {
+			r.Used, r.Spent, r.CostUnknown, r.Currency = used, spent, unknown, currency
+			if step != nil {
+				step.PendingAttempt = ""
+			}
 			return result, "", e
 		}
 		result, e = s.Gateway.Do(ctx, p, req, func(task string) error {
