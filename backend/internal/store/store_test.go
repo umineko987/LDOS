@@ -495,6 +495,8 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 		"gallery_asset_provenance",
 		"dataset_subscriptions", "dataset_subscription_items", "dataset_subscription_runs",
 		"dataset_subscription_startup",
+		"ai_providers", "ai_roles", "ai_capabilities", "agent_sessions", "agent_runs", "agent_approvals", "ai_attempts",
+		"dataset_image_versions", "dataset_image_heads", "dataset_image_history",
 	} {
 		if _, ok := layout[name]; !ok {
 			t.Fatalf("missing native table %s", name)
@@ -503,6 +505,7 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 	}
 	for _, add := range []struct{ table, column string }{
 		{"gallery_reviews", "non_destructive"},
+		{"dataset_export_items", "image_version_id"},
 		{"datasets", "lifecycle_state"},
 		{"datasets", "caption_revision"},
 		{"gallery_assets", "prose_relative_path"}, {"gallery_assets", "prose_size_bytes"},

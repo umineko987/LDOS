@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const CurrentSchemaVersion = 26
+const CurrentSchemaVersion = 27
 const captionOwnerSchemaVersion = 19
 const redesignV21SchemaVersion = 21
 const provenanceV22SchemaVersion = 22
@@ -19,12 +19,16 @@ const subscriptionIdentitySchemaVersion = 24
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed schema_ai.sql
+var aiTablesSQL string
+
 //go:embed schema_captions.sql
 var captionTablesSQL string
 
 // additiveColumns includes both versioned migrations and the legacy same-version
 // additions (task backoff, caption write/undo journaling, address planning).
 var additiveColumns = []struct{ table, name, definition string }{
+	{"dataset_export_items", "image_version_id", "TEXT NOT NULL DEFAULT ''"},
 	{"tasks", "backoff_anchor_attempt", "INTEGER NOT NULL DEFAULT 0"},
 	{"crawl_addresses", "download_options_json", "TEXT NOT NULL DEFAULT '{}'"},
 	{"crawl_addresses", "pre_dedup_skipped_count", "INTEGER NOT NULL DEFAULT 0"},
@@ -123,6 +127,9 @@ func (s *Store) initialize(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, captionTablesSQL); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, aiTablesSQL); err != nil {
 			return err
 		}
 		for _, col := range additiveColumns {
