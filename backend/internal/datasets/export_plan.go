@@ -188,6 +188,7 @@ type exportPlan struct {
 	target, key                                     string
 	identity                                        fileIdentity
 	targetExists                                    bool
+	createTarget                                    bool
 	digest                                          string
 	items                                           []Record
 	collisions, blockers                            []Record
@@ -223,6 +224,9 @@ func (s *Service) exportInput(ctx context.Context, id string, original ...bool) 
 }
 
 func (s *Service) planExport(ctx context.Context, id string, raw Record) (*exportPlan, error) {
+	return s.planExportAt(ctx, id, raw, false)
+}
+func (s *Service) planExportAt(ctx context.Context, id string, raw Record, managed bool) (*exportPlan, error) {
 	d, e := s.dataset(ctx, id)
 	if e != nil {
 		return nil, e
@@ -242,6 +246,18 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 		return nil, failure(422, "target_path_not_absolute", "导出目录必须是绝对路径")
 	}
 	root, e := openDirectory(target)
+	create := false
+	if managed && errors.Is(e, unix.ENOENT) && safeLeaf(filepath.Base(target)) && target == filepath.Clean(target) {
+		// Inspect the existing parent only. No path is created during preview.
+		root, e = openDirectory(filepath.Dir(target))
+		if e == nil {
+			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+				root.Close()
+				return nil, failure(409, "target_path_unsafe", "导出目录已变化")
+			}
+			create = true
+		}
+	}
 	if e != nil {
 		if st, err := os.Stat(target); err == nil && st.IsDir() {
 			return nil, failure(409, "target_path_unsafe", "导出目录不安全或已变化")
@@ -253,17 +269,22 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 	if e != nil {
 		return nil, e
 	}
-	key, e := filepath.EvalSymlinks(target)
-	if e != nil {
-		return nil, e
+	key := filepath.Clean(target)
+	if !create {
+		key, e = filepath.EvalSymlinks(target)
+		if e != nil {
+			return nil, e
+		}
 	}
-	p := &exportPlan{datasetID: id, options: o, target: filepath.Clean(target), key: key, identity: ident, items: []Record{}, collisions: []Record{}, blockers: []Record{}}
-	var st unix.Stat_t
-	e = unix.Fstatat(int(root.Fd()), str(o["folder_name"]), &st, unix.AT_SYMLINK_NOFOLLOW)
-	if e == nil {
-		p.targetExists = true
-	} else if !errors.Is(e, unix.ENOENT) {
-		return nil, e
+	p := &exportPlan{datasetID: id, createTarget: create, options: o, target: filepath.Clean(target), key: key, identity: ident, items: []Record{}, collisions: []Record{}, blockers: []Record{}}
+	if !create {
+		var st unix.Stat_t
+		e = unix.Fstatat(int(root.Fd()), str(o["folder_name"]), &st, unix.AT_SYMLINK_NOFOLLOW)
+		if e == nil {
+			p.targetExists = true
+		} else if !errors.Is(e, unix.ENOENT) {
+			return nil, e
+		}
 	}
 	selected, e := s.exportInput(ctx, id, o["image_source"] == "original")
 	if e != nil {

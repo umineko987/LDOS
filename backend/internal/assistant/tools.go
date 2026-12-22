@@ -400,11 +400,17 @@ func (s *Service) local(ctx context.Context, r *Run, step *Step) (Row, error) {
 		if s.OutputRoot == "" {
 			return nil, fail("output_root_missing")
 		}
-		options := Row{"target_path": s.OutputRoot, "layout": a["layout"], "include_captions": a["include_captions"], "image_source": "effective"}
-		if tool == "export_preview" {
-			return s.Datasets.PreviewExport(ctx, id, options)
+		digest := ""
+		if tool == "export_run" {
+			digest = str(step.Preview["plan_digest"])
+			if digest == "" {
+				return nil, fail("approval_expired")
+			}
 		}
-		v, e := s.Datasets.CreateExport(ctx, id, options)
+		v, e := s.Datasets.ManagedExport(ctx, id, s.OutputRoot, str(a["layout"]), a["include_captions"] == true, digest)
+		if tool == "export_preview" {
+			return v, e
+		}
 		if e != nil {
 			return nil, e
 		}

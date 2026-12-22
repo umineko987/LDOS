@@ -196,11 +196,19 @@ func (s *Service) CreateExport(ctx context.Context, id string, options Record) (
 	if e != nil {
 		return nil, e
 	}
+	return s.startPlannedExport(ctx, id, p)
+}
+func (s *Service) startPlannedExport(ctx context.Context, id string, p *exportPlan) (Record, error) {
 	if len(p.blockers) > 0 {
 		return nil, failure(409, "export_"+str(p.blockers[0]["code"]), "有图片暂时不能导出", Record{"blockers": p.blockers})
 	}
 	if p.targetExists {
 		return nil, failure(409, "export_target_exists", "导出目录里已经有同名文件夹", Record{"output_path": filepath.Join(p.target, str(p.options["folder_name"]))})
+	}
+	if p.createTarget {
+		if e := p.createManagedTarget(); e != nil {
+			return nil, e
+		}
 	}
 	exportID := uuid.NewString()
 	s.mu.Lock()

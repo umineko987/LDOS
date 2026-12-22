@@ -760,3 +760,49 @@ func TestExportUsesDatasetCaptionsOverlayAndA03Delete(t *testing.T) {
 		t.Fatalf("startup did not sweep deleting dataset: row=%v err=%v", row, e)
 	}
 }
+func TestManagedExportCreatesOnlyApprovedMissingTarget(t *testing.T) {
+	f := newFixture(t, map[string]string{"drawing.png": "original"})
+	target := filepath.Join(f.target, "downloads")
+	preview, e := f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	missing(t, target)
+	token := str(preview["plan_digest"])
+	if preview["create_target"] != true || num(preview["image_count"]) != 1 || len(token) != 64 {
+		t.Fatal(preview)
+	}
+	if _, e = f.s.ManagedExport(f.ctx, f.dataset, target, "kohya", false, token); e == nil {
+		t.Fatal("accepted a different layout")
+	}
+	missing(t, target)
+	if _, e = f.s.ManagedExport(f.ctx, f.dataset, filepath.Join(f.root, "managed"), "flat", false, ""); e == nil {
+		t.Fatal("permitted an output inside the gallery")
+	}
+	job, e := f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, token)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.wait(str(job["export_id"]), "succeeded")
+	if _, e = f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, token); e == nil {
+		t.Fatal("reused a stale preview")
+	}
+}
+func TestManagedExportRejectsReplacedParent(t *testing.T) {
+	f := newFixture(t, map[string]string{"drawing.png": "original"})
+	target := filepath.Join(f.target, "downloads")
+	preview, e := f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(f.target, f.target+".old"); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Mkdir(f.target, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, str(preview["plan_digest"])); e == nil {
+		t.Fatal("accepted a different directory")
+	}
+	missing(t, target)
+}
