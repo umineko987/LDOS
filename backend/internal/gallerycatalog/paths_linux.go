@@ -383,7 +383,8 @@ func (r *SafeRoot) MkdirAll(relative string) error {
 	defer unix.Close(fd)
 	return unix.Fsync(fd)
 }
-func (r *SafeRoot) create(relative string) (*os.File, error) {
+func (r *SafeRoot) create(relative string) (*os.File, error) { return r.createMode(relative, 0644) }
+func (r *SafeRoot) createMode(relative string, mode uint32) (*os.File, error) {
 	fd, name, e := r.parent(relative, false)
 	if e != nil {
 		return nil, e
@@ -392,7 +393,7 @@ func (r *SafeRoot) create(relative string) (*os.File, error) {
 	if e = r.sameParent(relative, fd); e != nil {
 		return nil, e
 	}
-	out, e := unix.Openat(fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0644)
+	out, e := unix.Openat(fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
 	if e != nil {
 		return nil, pathError(e)
 	}
@@ -681,4 +682,31 @@ func (s *Service) OpenImage(ctx context.Context, assetID string) (*os.File, Row,
 	defer r.Close()
 	f, e := r.Open(str(a, "relative_path"))
 	return f, a, wrapIO(e, "asset_file_missing")
+}
+
+// CreatePrivate publishes an immutable blob without replacing any prior file.
+// Stage under the same parent and set owner-only access before writing data.
+func (r *SafeRoot) CreatePrivate(relative string, payload []byte) error {
+	temp := path.Join(parentRelative(relative), ".ldos-private-"+id())
+	f, e := r.createMode(temp, 0600)
+	if e != nil {
+		return e
+	}
+	owned, e := fileStat(f)
+	if e != nil {
+		f.Close()
+		return e
+	}
+	defer r.Remove(temp, &owned)
+	_, e = f.Write(payload)
+	if e == nil {
+		e = f.Sync()
+	}
+	if err := f.Close(); e == nil {
+		e = err
+	}
+	if e != nil {
+		return e
+	}
+	return r.RenameTo(temp, r, relative, &owned)
 }
