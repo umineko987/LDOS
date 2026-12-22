@@ -1,5 +1,6 @@
 <script lang="ts">
   import ActivityIcon from "@lucide/svelte/icons/activity";
+  import CableIcon from "@lucide/svelte/icons/cable";
   import CpuIcon from "@lucide/svelte/icons/cpu";
   import GlobeIcon from "@lucide/svelte/icons/globe";
   import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
@@ -22,6 +23,8 @@
     <GlobeIcon class="size-3.5" />
   {:else if id === "settings.models"}
     <CpuIcon class="size-3.5" />
+  {:else if id === "settings.ai"}
+    <CableIcon class="size-3.5" />
   {:else if id === "settings.preferences"}
     <SlidersHorizontalIcon class="size-3.5" />
   {:else}
@@ -30,7 +33,7 @@
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
-  <div class="flex flex-none items-center gap-4 border-b border-line bg-bg1/80 px-7 py-2">
+  <div class="flex flex-none items-center gap-4 overflow-x-auto border-b border-line bg-bg1/80 px-7 py-2">
     <span class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.nav_settings()}</span>
     <nav aria-label={m.nav_settings_section()} class="relative flex items-center gap-1">
       {#each links as link (link.id)}

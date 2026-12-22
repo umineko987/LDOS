@@ -8,7 +8,7 @@ export type Stage = (typeof STAGES)[number];
 
 export type Section = "datasets" | "library" | "jobs" | "settings" | "dev";
 
-export const SETTINGS_PAGES = ["network", "models", "preferences", "diagnostics"] as const;
+export const SETTINGS_PAGES = ["network", "models", "ai", "preferences", "diagnostics"] as const;
 
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 

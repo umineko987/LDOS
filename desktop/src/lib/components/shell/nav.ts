@@ -35,6 +35,7 @@ export function settingsNav(): NavLink[] {
   return [
     { id: "settings.network", label: m.nav_settings_network, href: resolve("/settings/network"), keywords: ["network", "proxy"] },
     { id: "settings.models", label: m.nav_settings_models, href: resolve("/settings/models"), keywords: ["models"] },
+    { id: "settings.ai", label: m.ai_services, href: resolve("/settings/ai"), keywords: ["agent", "openai", "relay", "gemini", "seedream"] },
     { id: "settings.preferences", label: m.nav_settings_preferences, href: resolve("/settings/preferences"), keywords: ["preferences"] },
     { id: "settings.diagnostics", label: m.nav_settings_diagnostics, href: resolve("/settings/diagnostics"), keywords: ["diagnostics", "zhenduan"] },
   ];
