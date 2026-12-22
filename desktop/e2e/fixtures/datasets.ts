@@ -190,7 +190,7 @@ export class FakeDatasets {
   /** 注册全部数据集相关接口；在 `page.goto()` 之前调用。 */
   async install(page: Page): Promise<void> {
     await page.route(
-      (url) => /^\/api\/v1\/gallery\/assets\/[^/]+\/(?:thumbnail|content)$/.test(url.pathname),
+      (url) => /^\/api\/v1\/(?:gallery|datasets\/[^/]+)\/assets\/[^/]+\/(?:thumbnail|content)$/.test(url.pathname),
       (route) => route.fulfill({ status: 200, contentType: "image/png", body: PIXEL_PNG }),
     );
 

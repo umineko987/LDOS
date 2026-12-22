@@ -145,7 +145,7 @@ test.describe("Canvas2D", () => {
     await expect(page.getByTestId("atlas-tooltip-name")).toHaveText("a0.png");
     await expect(page.getByTestId("atlas-tooltip").locator("img")).toHaveAttribute(
       "src",
-      /\/api\/v1\/gallery\/assets\/a0\/thumbnail\?size=256$/,
+      /\/api\/v1\/datasets\/ds1\/assets\/a0\/thumbnail\?size=256$/,
     );
     await page.mouse.wheel(0, -400);
     await page.mouse.wheel(0, -400);

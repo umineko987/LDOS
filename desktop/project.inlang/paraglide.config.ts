@@ -5,5 +5,8 @@ export default defineConfig({
   outdir: "./src/lib/paraglide",
   strategy: ["localStorage", "baseLocale"],
   localStorageKey: "ldos.locale",
+  // The desktop ships both catalogs. Group them by language so Vite doesn't
+  // issue a separate request for every string on each cold page load.
+  outputStructure: "locale-modules",
   emitTsDeclarations: true,
 });
