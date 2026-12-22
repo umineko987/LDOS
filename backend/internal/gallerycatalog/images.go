@@ -330,3 +330,9 @@ func (s *Service) DecodeImageMetadata(ctx context.Context, f *os.File) (Row, err
 	format, w, h, e := s.probeImage(ctx, f)
 	return Row{"format": format, "width": w, "height": h}, e
 }
+
+// Oriented returns an image in display coordinates using the same EXIF
+// transform as the gallery viewer. It does not resample the original.
+func Oriented(src image.Image, header []byte) image.Image {
+	return orientImage(src, exifOrientation(header))
+}
