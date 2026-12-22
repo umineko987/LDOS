@@ -6,6 +6,10 @@
   import { page } from "$app/state";
   import type { Api } from "#lib/api/client.ts";
   import { setApi } from "#lib/api/context.ts";
+  import { setAssistant, AssistantState } from "#lib/components/ai/state.svelte.ts";
+  import Editor from "#lib/components/ai/editor.svelte";
+  import Assistant from "#lib/components/ai/assistant.svelte";
+  import * as Sheet from "#lib/components/ui/sheet/index.ts";
   import { Toaster } from "#lib/components/ui/sonner/index.ts";
   import { createEventBus } from "#lib/events/bus.ts";
   import { setEvents } from "#lib/events/context.svelte.ts";
@@ -29,6 +33,13 @@
   // 启动门每次重连都会给出新的 Api，根布局用 {#key} 重建外壳，这里只需在初始化时取一次。
   // svelte-ignore state_referenced_locally
   setApi(api);
+  // svelte-ignore state_referenced_locally
+  const assistant = setAssistant(new AssistantState(api));
+  let viewport = $state(1280);
+  const dockable = $derived(viewport >= 1480);
+  const docked = $derived(assistant.pinned && dockable);
+  const maximum = $derived(docked ? Math.min(740, viewport-1030) : Math.min(760, Math.round(viewport*.94)));
+  const panelWidth = $derived(Math.min(assistant.width, maximum));
   const bus = setEvents(createEventBus());
   const jobs = setJobs(new LiveJobs());
   const shell = setShell(new ShellState());
@@ -44,7 +55,10 @@
       const transition = jobs.apply(job);
       if (transition) toasts.notify(transition.job);
     });
-    const offResync = bus.subscribe("resync", () => void queryClient.invalidateQueries());
+    const offAgent = bus.subscribe("agent_run_updated", event => assistant.event(event.session_id, event.status));
+    const reload = () => { if (assistant.open) void assistant.load(); };
+    window.addEventListener("ldos-ai-providers", reload);
+    const offResync = bus.subscribe("resync", () => { reload(); void queryClient.invalidateQueries(); });
     const realtime = startRealtime({
       origin: api.origin,
       bus,
@@ -56,6 +70,9 @@
       realtime.stop();
       offResync();
       offJob();
+      offAgent();
+      assistant.dispose();
+      window.removeEventListener("ldos-ai-providers", reload);
       toasts.dispose();
     };
   });
@@ -65,7 +82,18 @@
   }
 
   const general = m.keys_group_general;
+  const toggleAssistant = {
+    id: "shell.assistant", keys: "mod+shift+a", label: m.ai_toggle, group: general,
+    palette: true, keywords: ["assistant", "agent", "ai"], run: () => assistant.toggle(),
+  };
+  useOverlay(() => assistant.open && !docked, { id: "assistant", bindings: [toggleAssistant] });
+  useEscape("selection", () => {
+    if (!assistant.open || !docked || !document.activeElement?.closest('[data-testid="ai-assistant"]')) return false;
+    assistant.close();
+    return true;
+  });
   useBindings("global", () => [
+    toggleAssistant,
     {
       id: "shell.palette",
       keys: "mod+k",
@@ -146,18 +174,33 @@
   });
 </script>
 
+<svelte:window bind:innerWidth={viewport} />
 <div
   class="grid h-screen {shell.sidebarCollapsed ? 'grid-cols-[56px_minmax(0,1fr)]' : 'grid-cols-[208px_minmax(0,1fr)]'}"
   data-shell
   data-sidebar={shell.sidebarCollapsed ? "collapsed" : "expanded"}
 >
   <Sidebar />
-  <main class="flex min-h-0 min-w-0 flex-col bg-bg0">
-    {@render children()}
-  </main>
+  <div class="flex min-h-0 min-w-0">
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg0">
+      {@render children()}
+    </main>
+    {#if assistant.open && docked}
+      <div class="shrink-0 border-l border-line2" style:width={panelWidth + "px"}><Assistant {dockable} {maximum} /></div>
+    {/if}
+  </div>
 </div>
+{#if !docked}
+  <Sheet.Root open={assistant.open && !assistant.editor} onOpenChange={open => { if (!open) assistant.close(); }}>
+    <Sheet.Content side="right" style={"width:" + panelWidth + "px"} data-testid="ai-drawer" showCloseButton={false}>
+      <Sheet.Title class="sr-only">{m.ai_title()}</Sheet.Title>
+      <Assistant {dockable} {maximum} />
+    </Sheet.Content>
+  </Sheet.Root>
+{/if}
 
 <CommandPalette bind:open={shell.paletteOpen} />
 <ShortcutSheet bind:open={shell.shortcutsOpen} />
 <ActivityDrawer bind:open={shell.activityOpen} />
+{#if assistant.editor}<Editor context={assistant.editor} />{/if}
 <Toaster />

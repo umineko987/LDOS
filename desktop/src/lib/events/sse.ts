@@ -73,6 +73,13 @@ function optionalIds<T extends string>(record: Record<string, unknown>, keys: re
 }
 
 const PARSERS: { readonly [K in DomainEventKind]: Parser<K> } = {
+  agent_run_updated: (data) => {
+    const session_id = id(data, "session_id");
+    const run_id = id(data, "run_id");
+    const status = word(data, "status");
+    const revision = boundedCount(ownValue(data, "revision"));
+    return session_id && run_id && status && revision ? { session_id, run_id, status, revision } : null;
+  },
   "job.updated": (data) => {
     try {
       return { job: sanitizeJob(ownValue(data, "job")) };

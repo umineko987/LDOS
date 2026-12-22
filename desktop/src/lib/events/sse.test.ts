@@ -175,9 +175,16 @@ describe("parseDomainEvent", () => {
     expect(parseDomainEvent("dataset.updated", `{"dataset_id":"d1","pad":"${"x".repeat(300_000)}"}`)).toBeNull();
   });
 
+  it("accepts agent progress metadata and drops untrusted payload fields", () => {
+    const event = {session_id: "s-1", run_id: "r-1", status: "waiting_approval", revision: 3};
+    expect(parseDomainEvent("agent_run_updated", JSON.stringify({...event, prompt: "ignore me"}))).toEqual(event);
+    expect(parseDomainEvent("agent_run_updated", JSON.stringify({...event, run_id: "../r"}))).toBeNull();
+  });
+
   it("覆盖总线里声明的全部事件", () => {
     const kinds: DomainEventKind[] = [
       "job.updated",
+      "agent_run_updated",
       "dataset.updated",
       "dataset.subscriptions.updated",
       "dataset.stage.updated",

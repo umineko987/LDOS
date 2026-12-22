@@ -85,3 +85,61 @@ export function errorMessage(error: unknown) {
   }
   return apiErrorMessage(error);
 }
+const tools = new Map<string, () => string>([
+  ["model", m.ai_tool_model],
+  ["datasets_list", m.ai_tool_datasets_list],
+  ["dataset_stats", m.ai_tool_dataset_stats],
+  ["dataset_create", m.ai_tool_dataset_create],
+  ["members_filter", m.ai_tool_members_filter],
+  ["stage_status", m.ai_tool_stage_status],
+  ["collect_resolve", m.ai_tool_collect_resolve],
+  ["collect_search", m.ai_tool_collect_search],
+  ["collect_submit", m.ai_tool_collect_submit],
+  ["clean_run", m.ai_tool_clean_run],
+  ["clean_items", m.ai_tool_clean_items],
+  ["dedup_run", m.ai_tool_dedup_run],
+  ["dedup_groups", m.ai_tool_dedup_groups],
+  ["atlas_run", m.ai_tool_atlas_run],
+  ["atlas_query", m.ai_tool_atlas_query],
+  ["image_locate", m.ai_tool_image_locate],
+  ["image_edit", m.ai_tool_image_edit],
+  ["image_candidates", m.ai_tool_image_candidates],
+  ["tags_query", m.ai_tool_tags_query],
+  ["tag_run", m.ai_tool_tag_run],
+  ["tag_merge", m.ai_tool_tag_merge],
+  ["tags_preview", m.ai_tool_tags_preview],
+  ["tags_apply", m.ai_tool_tags_apply],
+  ["export_check", m.ai_tool_export_check],
+  ["export_preview", m.ai_tool_export_preview],
+  ["export_run", m.ai_tool_export_run],
+  ["tasks_list", m.ai_tool_tasks_list],
+  ["task_cancel", m.ai_tool_task_cancel],
+  ["export_resume", m.ai_tool_export_resume],
+]);
+const stages = new Map<string, () => string>([
+  ["overview", m.ai_stage_overview],
+  ["collect", m.ai_stage_collect],
+  ["clean", m.ai_stage_clean],
+  ["dedup", m.ai_stage_dedup],
+  ["tag", m.ai_stage_tag],
+  ["export", m.ai_stage_export],
+  ["atlas", m.ai_stage_atlas],
+  ["review", m.ai_stage_review],
+  ["images", m.ai_stage_images],
+]);
+const statuses = new Map<string, () => string>([
+  ["planned", m.ai_status_planned],
+  ["planning", m.ai_status_planning],
+  ["waiting_approval", m.ai_status_waiting_approval],
+  ["running", m.ai_status_running],
+  ["paused", m.ai_status_paused],
+  ["waiting_review", m.ai_status_waiting_review],
+  ["result_unknown", m.ai_status_result_unknown],
+  ["partial", m.ai_status_partial],
+  ["failed", m.ai_status_failed],
+  ["cancelled", m.ai_status_cancelled],
+  ["succeeded", m.ai_status_succeeded],
+]);
+export function toolLabel(tool: string) { return tools.get(tool)?.() ?? tool; }
+export function stageLabel(stage: string) { return stages.get(stage)?.() ?? stage; }
+export function statusLabel(status: string) { return statuses.get(status)?.() ?? status; }
