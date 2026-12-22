@@ -41,7 +41,7 @@
   const hasRouting = $derived(p.protocol === "openrouter" || p.protocol === "chat");
   const needsKey = $derived(!!initial?.has_key && !initial.env && initial.base_url !== p.base_url && !env && p.auth !== "none" && !clearKey && !secret);
   const canTest = $derived(p.id && !busy && !dirty);
-  function change() { dirty = true; deleting = false; error = ""; preview = undefined; }
+  function change() { discovered = null; dirty = true; deleting = false; error = ""; preview = undefined; }
   function setup(name: string) {
     template = name;
     p = newProvider(name, providers);
@@ -70,19 +70,20 @@
     catch (e) { error = errorMessage(e); }
     finally { busy = false; }
   }
-  function save(event: SubmitEvent) {
-    event.preventDefault();
-    if (needsKey || deleting) return;
-    void perform(async () => {
+  function draft() {
       const profile: Provider = {
         ...p, parameters: parseParameters(raw), unit_price: p.unit_price ?? null,
         omit: csv(omit), routing: hasRouting ? csv(routing) : [], poll: polling ? poll : undefined,
         header: p.auth === "header" ? p.header : undefined, env: env && p.auth !== "none" ? p.env?.trim() : undefined,
         tool_model: p.protocol === "responses" ? p.tool_model : undefined, capabilities: undefined,
       };
-      const next = await data(api.client.POST("/api/v1/ai/providers", {
-        body: { profile, key: !env && p.auth !== "none" && !clearKey ? secret : undefined, clear_key: clearKey },
-      }));
+      return { profile, key: !env && p.auth !== "none" && !clearKey ? secret : undefined, clear_key: clearKey };
+  }
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (needsKey || deleting) return;
+    void perform(async () => {
+      const next = await data(api.client.POST("/api/v1/ai/providers", { body: draft() }));
       secret = "";
       await onupdate(next.id);
     });
@@ -94,9 +95,12 @@
     });
   }
   function discover() {
+    const saved = canTest;
     void perform(async () => {
       discovered = null;
-      const result = await data(api.client.POST("/api/v1/ai/providers/{provider_id}/discover", { params: { path: { provider_id: p.id } } }));
+      const result = saved
+        ? await data(api.client.POST("/api/v1/ai/providers/{provider_id}/discover", { params: { path: { provider_id: p.id } } }))
+        : await data(api.client.POST("/api/v1/ai/providers/discover", {body:draft()}));
       discovered = result.items;
     });
   }
@@ -237,17 +241,17 @@
         </details>
       {/if}
     </fieldset>
-    {#if initial}
-      <div class="mx-auto grid max-w-[900px] gap-3 px-6 pb-6">
+    <div class="mx-auto grid max-w-[900px] gap-3 px-6 pb-6">
         <div class="flex flex-wrap items-center gap-3 border-t border-line pt-4">
-          <Button disabled={!canTest} onclick={discover} data-testid="ai-discover"><RadioTower />{m.ai_discover()}</Button>
-          {#if p.auth !== "none"}<span class={p.has_key ? "text-xs text-fg3" : "text-xs text-warn"}>{p.has_key ? m.ai_secret_ready() : m.ai_secret_missing()}</span>{/if}
+          <Button type="button" disabled={busy || needsKey || !p.base_url} onclick={discover} data-testid="ai-discover"><RadioTower />{m.ai_discover()}</Button>
+          {#if initial && !dirty && p.auth !== "none"}<span class={p.has_key ? "text-xs text-fg3" : "text-xs text-warn"}>{p.has_key ? m.ai_secret_ready() : m.ai_secret_missing()}</span>{/if}
         </div>
         {#if discovered}
           <label class="ai-field">{m.ai_discovery({count: discovered.length})}
             <select value="" onchange={e => { p.model = e.currentTarget.value; change(); }}><option value="" disabled>{m.ai_models()}</option>{#each discovered as id}<option>{id}</option>{/each}</select>
           </label>
         {/if}
+        {#if initial}
         <div class="flex flex-wrap items-center gap-3 text-xs">
           <select aria-label={m.ai_default_roles()} class="w-auto" bind:value={role} onchange={() => preview = undefined}>
             {#each roles.filter(r => supports(p, r)) as item}<option value={item}>{roleNames[item]()}</option>{/each}
@@ -258,8 +262,8 @@
         </div>
         <p class="text-2xs text-fg3">{m.ai_local_preview()}</p>
         {#if preview}<pre class="ai-code" data-testid="ai-request-preview">{JSON.stringify(preview, null, 2)}</pre>{/if}
+        {/if}
       </div>
-    {/if}
   </div>
   <div class="flex flex-wrap items-center gap-3 border-t border-line bg-bg1 px-6 py-3">
     {#if initial && !deleting}<Button size="icon" variant="ghost" aria-label={m.ai_remove()} title={m.ai_remove()} disabled={busy} onclick={() => deleting = true}><Trash2 /></Button>{/if}

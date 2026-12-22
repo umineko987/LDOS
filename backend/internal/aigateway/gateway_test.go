@@ -279,3 +279,44 @@ func TestJournalPollAndSecretIsolation(t *testing.T) {
 	}
 	check(t, g.Delete(ctx, newp.ID, newp.Revision))
 }
+func TestDraftDiscoveryWithoutPersistingUnverifiedSettings(t *testing.T) {
+	db, e := store.Open(filepath.Join(t.TempDir(), "db"))
+	check(t, e)
+	defer db.Close()
+	home := t.TempDir()
+	gateway := New(db, home, 1)
+	var requests atomic.Int32
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer draft-key" {
+			t.Errorf("wrong discovery request")
+		}
+		io.WriteString(w, `{"data":[{"id":"alias"},{"id":"alias"}]}`)
+	}))
+	defer list.Close()
+	p := Profile{Name: "unsaved", Protocol: Chat, BaseURL: list.URL, Auth: "bearer"}
+	ids, e := gateway.DiscoverDraft(t.Context(), Update{Profile: p, Key: "draft-key"})
+	check(t, e)
+	if len(ids) != 1 || ids[0] != "alias" || requests.Load() != 1 {
+		t.Fatal(ids)
+	}
+	rows, e := gateway.List(t.Context())
+	check(t, e)
+	if len(rows) != 0 {
+		t.Fatal("persisted draft")
+	}
+	files, e := os.ReadDir(home)
+	check(t, e)
+	if len(files) != 0 {
+		t.Fatal("draft credential persisted")
+	}
+	p.Model = ids[0]
+	saved, e := gateway.Save(t.Context(), Update{Profile: p, Key: "draft-key"})
+	check(t, e)
+	_, e = gateway.DiscoverDraft(t.Context(), Update{Profile: saved})
+	check(t, e)
+	saved.BaseURL = list.URL + "/other"
+	if _, e = gateway.DiscoverDraft(t.Context(), Update{Profile: saved}); e == nil || requests.Load() != 2 {
+		t.Fatalf("changed draft reused saved key: %v", e)
+	}
+}

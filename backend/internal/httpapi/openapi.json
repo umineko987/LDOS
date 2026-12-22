@@ -182,6 +182,44 @@
         ]
       }
     },
+    "/api/v1/ai/providers/discover": {
+      "post": {
+        "operationId": "aiDiscoverDraft",
+        "summary": "Test an unsaved profile without persisting credentials",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDiscovery"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or suspended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIProviderUpdate"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ai/providers/{provider_id}/preview": {
       "post": {
         "operationId": "aiPreview",
@@ -13409,10 +13447,39 @@
           "reason"
         ]
       },
+      "AIImageInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "content_version": {
+            "type": "integer"
+          }
+        },
+        "title": "AIImageInput",
+        "required": [
+          "revision",
+          "content_version"
+        ]
+      },
       "AIEdit": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "asset_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AIImageInput"
+            }
+          },
           "action": {
             "type": "string",
             "enum": [
@@ -20172,6 +20239,9 @@
       },
       "DatasetMemberResponse": {
         "properties": {
+          "content_version": {
+            "type": "integer"
+          },
           "image_revision": {
             "type": "integer"
           },

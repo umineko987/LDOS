@@ -176,6 +176,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ai/providers/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test an unsaved profile without persisting credentials */
+        post: operations["aiDiscoverDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ai/providers/{provider_id}": {
         parameters: {
             query?: never;
@@ -3380,9 +3397,13 @@ export interface components {
             /** @enum {string} */
             action: "locate" | "edit" | "workflow";
             all?: boolean;
+            asset_ids?: string[];
             check?: boolean;
             /** @enum {string} */
             encoding?: "json" | "multipart";
+            inputs?: {
+                [key: string]: components["schemas"]["AIImageInput"];
+            };
             /** @enum {string} */
             mask_mode?: "local" | "binary" | "alpha" | "markup";
             /** @enum {string} */
@@ -3448,6 +3469,11 @@ export interface components {
             previous_id: string;
             revision: number;
             version_id: string;
+        };
+        /** AIImageInput */
+        AIImageInput: {
+            content_version: number;
+            revision: number;
         };
         /** AIImageSnapshot */
         AIImageSnapshot: {
@@ -5778,6 +5804,7 @@ export interface components {
             asset_id: string;
             /** Content Sha256 */
             content_sha256: string;
+            content_version?: number;
             /** Decisions */
             decisions: components["schemas"]["DatasetMemberDecisionResponse"][];
             /**
@@ -10089,6 +10116,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AIProvider"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiDiscoverDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIDiscovery"];
                 };
             };
             /** @description Request rejected or suspended */

@@ -180,6 +180,12 @@
           "all": {
             "type": "boolean"
           },
+          "asset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "check": {
             "type": "boolean"
           },
@@ -189,6 +195,12 @@
               "multipart"
             ],
             "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AIImageInput"
+            },
+            "type": "object"
           },
           "mask_mode": {
             "enum": [
@@ -390,6 +402,23 @@
           "created_at"
         ],
         "title": "AIImageHistory",
+        "type": "object"
+      },
+      "AIImageInput": {
+        "additionalProperties": false,
+        "properties": {
+          "content_version": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "content_version"
+        ],
+        "title": "AIImageInput",
         "type": "object"
       },
       "AIImageSnapshot": {
@@ -8471,6 +8500,9 @@
           "content_sha256": {
             "title": "Content Sha256",
             "type": "string"
+          },
+          "content_version": {
+            "type": "integer"
           },
           "decisions": {
             "items": {
@@ -22406,6 +22438,44 @@
           }
         },
         "summary": "Save a versioned service profile"
+      }
+    },
+    "/api/v1/ai/providers/discover": {
+      "post": {
+        "operationId": "aiDiscoverDraft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIProviderUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDiscovery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Test an unsaved profile without persisting credentials"
       }
     },
     "/api/v1/ai/providers/{provider_id}": {

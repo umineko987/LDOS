@@ -60,6 +60,7 @@ type Profile struct {
 	Roles        []string          `json:"roles"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
 	secretID     string
+	discoveryKey string // Ephemeral, never staged on disk or returned through JSON.
 }
 type Update struct {
 	Profile  Profile `json:"profile"`
@@ -344,7 +345,9 @@ func (g *Gateway) key(p Profile) (string, error) {
 		return "", nil
 	}
 	var key string
-	if p.Env != "" {
+	if p.discoveryKey != "" {
+		key = p.discoveryKey
+	} else if p.Env != "" {
 		key = os.Getenv(p.Env)
 	} else if p.secretID != "" {
 		root, e := g.secretRoot()
@@ -373,37 +376,60 @@ func (g *Gateway) removeKey(id string) {
 		_ = r.Remove(id, nil)
 	}
 }
-func (g *Gateway) Save(ctx context.Context, update Update) (Profile, error) {
+
+// DiscoverDraft performs only a model-list GET. A credential already saved
+// for one service may not follow a draft to a new origin.
+func (g *Gateway) DiscoverDraft(ctx context.Context, update Update) ([]string, error) {
+	if update.Profile.Model == "" {
+		update.Profile.Model = "discovery"
+	}
+	p, _, e := g.prepareUpdate(ctx, update)
+	if e != nil {
+		return nil, e
+	}
+	p.discoveryKey = update.Key
+	return g.Discover(ctx, p)
+}
+func (g *Gateway) prepareUpdate(ctx context.Context, update Update) (Profile, Profile, error) {
 	p := update.Profile
+	p.discoveryKey = ""
+	p.secretID = ""
 	p.Capabilities = nil
 	p.HasKey = false
 	if e := p.Validate(g.localPort); e != nil {
-		return Profile{}, e
+		return Profile{}, Profile{}, e
 	}
 	if len(update.Key) > 8192 || strings.ContainsAny(update.Key, "\x00\r\n") || update.Key != "" && (p.Env != "" || p.Auth == "none" || update.ClearKey) {
-		return Profile{}, Invalid("key")
+		return Profile{}, Profile{}, Invalid("key")
 	}
 	var old Profile
 	if p.ID != "" {
 		var e error
 		old, e = g.Get(ctx, p.ID)
 		if e != nil {
-			return Profile{}, e
+			return Profile{}, Profile{}, e
 		}
 		if old.Revision != p.Revision {
-			return Profile{}, &Failure{Code: "revision_changed"}
+			return Profile{}, Profile{}, &Failure{Code: "revision_changed"}
 		}
 		if old.BaseURL != p.BaseURL && old.secretID != "" && update.Key == "" && !update.ClearKey && p.Env == "" && p.Auth != "none" {
-			return Profile{}, Invalid("reenter_key")
+			return Profile{}, Profile{}, Invalid("reenter_key")
 		}
 	} else {
 		p.ID = uuid.NewString()
 	}
 	p.Revision = old.Revision + 1
-	sid := old.secretID
-	if update.ClearKey || p.Env != "" || p.Auth == "none" {
-		sid = ""
+	if !update.ClearKey && p.Env == "" && p.Auth != "none" {
+		p.secretID = old.secretID
 	}
+	return p, old, nil
+}
+func (g *Gateway) Save(ctx context.Context, update Update) (Profile, error) {
+	p, old, e := g.prepareUpdate(ctx, update)
+	if e != nil {
+		return Profile{}, e
+	}
+	sid := p.secretID
 	if update.Key != "" {
 		r, e := g.secretRoot()
 		if e != nil {
@@ -415,7 +441,7 @@ func (g *Gateway) Save(ctx context.Context, update Update) (Profile, error) {
 			return Profile{}, Invalid("secret_write")
 		}
 	}
-	e := g.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
+	e = g.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		var res sql.Result
 		var err error
 		if old.ID == "" {

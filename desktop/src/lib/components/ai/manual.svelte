@@ -33,7 +33,8 @@
   const detection = run?.steps.findLast(s => s.locations);
   const start = step?.single ?? step?.edit ?? run?.edit;
   const detected = autoMasks(detection?.locations);
-  const limitedTo = detection?.assets?.map(v => v.asset_id) ?? (scope.asset_ids?.length ? scope.asset_ids : scope.viewing_id ? [scope.viewing_id] : []);
+  const remaining = step?.assets?.slice(step.cursor).map(v => v.asset_id);
+  const limitedTo = step?.cursor && remaining?.length ? remaining : detection?.assets?.map(v => v.asset_id) ?? (scope.asset_ids?.length ? scope.asset_ids : scope.viewing_id ? [scope.viewing_id] : []);
   const limited = limitedTo.length > 0;
   const isLocate = step?.tool === "image_locate";
   const sourceMasks = start?.selections ?? (picked?.detail.selection?.strokes?.length ? {[picked.asset_id]:picked.detail.selection} : detected);
@@ -71,7 +72,7 @@
   let overlay = $state(true);
   let masks = $state.raw<Record<string, Mask>>({...sourceMasks});
   let references = $state.raw<string[]>(start?.references ?? []);
-  let selected = $state.raw<string[]>(detection ? Object.keys(sourceMasks) : [...limitedTo]);
+  let selected = $state.raw<string[]>(remaining?.length ? [...remaining] : detection ? Object.keys(sourceMasks) : [...limitedTo]);
   let id = $state(untrack(() => selected[0] ?? limitedTo[0] ?? ""));
   let ready = $state(false);
   const memberMap = $derived(new Map(members.map(v => [v.asset_id,v])));
@@ -105,7 +106,7 @@
       }));
       members = [...members,...page.items.filter(v => v.lifecycle_state === "active")];
       cursor = page.next_cursor;
-    } while (cursor && (all || limitedTo.some(a => !memberMap.has(a))) && !signal.aborted);
+    } while (cursor && (all || [...limitedTo,...references,...selected].some(a => !memberMap.has(a))) && !signal.aborted);
     if (!id) id = members[0]?.asset_id ?? "";
   }
   async function load(more = false) {
@@ -168,15 +169,22 @@ async function submit(previewOnly=false) {
     changed();
     submitting = true;
     try {
-      const ids = previewOnly ? [id] : selected;
+      const ids = previewOnly ? [id] : configure && step?.cursor ? limitedTo.filter(key => selectedSet.has(key)) : selected;
       if (!ids.length && !scanScope) throw new Error("scope_empty");
       if (local && ids.some(a => !masks[a]?.strokes?.length)) { error = m.ai_missing_mask(); return; }
+      const refs = scan && onlyDetect ? [] : references;
+      const inputs = Object.fromEntries([...ids,...refs].map(key => {
+        const member = memberMap.get(key);
+        if (!member || member.image_conflict || member.content_version == null) throw new Error("image_version_changed");
+        return [key,{revision:member.image_revision ?? 0,content_version:member.content_version}];
+      }));
       const edit: Edit = {
+        asset_ids: ids.length ? ids : undefined, inputs: ids.length ? inputs : undefined,
         action: scan ? (onlyDetect ? "locate" : "workflow") : "edit", mode: mode === "whole" ? "whole" : "local",
         prompt: instruction.trim(), provider_id: provider || undefined, vision_id: vision || undefined,
         all: scanAll || !scanScope, check, sample, mask_mode: mode !== "whole" && maskMode || undefined,
         selections: local ? Object.fromEntries(ids.map(a => [a,masks[a]])) : undefined,
-        references: scan && onlyDetect ? [] : references, parameters: scan && onlyDetect ? {} : parseParameters(raw),
+        references: refs, parameters: scan && onlyDetect ? {} : parseParameters(raw),
         omit: start?.omit, encoding: start?.encoding,
       };
       if (previewOnly) {
@@ -197,8 +205,9 @@ async function submit(previewOnly=false) {
         }));
       }
       assistant.present(result);
-    } catch (e) { error = errorMessage(e); }
-    finally { submitting = false; }
+    } catch (e) {
+      error = e instanceof Error && ["image_version_changed","scope_empty"].includes(e.message) ? note(e.message) : errorMessage(e);
+    } finally { submitting = false; }
   }
   function settings() { assistant.editor = null; assistant.close(); }
 </script>

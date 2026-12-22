@@ -69,6 +69,14 @@ func (s *Service) Register(mux *http.ServeMux) {
 		e = s.Gateway.Delete(r.Context(), r.PathValue("provider_id"), rev)
 		return Row{"deleted": e == nil}, e
 	})
+	bind("POST /api/v1/ai/providers/discover", func(r *http.Request) (any, error) {
+		v, e := body[aigateway.Update](r)
+		if e != nil {
+			return nil, e
+		}
+		ids, e := s.Gateway.DiscoverDraft(r.Context(), v)
+		return Row{"items": ids}, e
+	})
 	bind("POST /api/v1/ai/providers/{provider_id}/discover", func(r *http.Request) (any, error) {
 		p, e := s.Gateway.Get(r.Context(), r.PathValue("provider_id"))
 		if e != nil {
