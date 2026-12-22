@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
+	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/store"
 )
 
@@ -699,6 +700,24 @@ func (s *Service) OpenGalleryImage(ctx context.Context, id, imageID string) (Ima
 		_, e = s.validateSnapshot(ctx, v, r, operation)
 		if e != nil {
 			return e
+		}
+		if v.Version != nil {
+			f, e := datasetimages.OpenBlob(s.deps.Settings.EffectiveSettingsDir(), v.Version.SHA256)
+			if e != nil {
+				return conflict("image_version_missing")
+			}
+			version, e := heldDiskVersion(ctx, f)
+			if e != nil || version != v.Version.DiskVersion {
+				f.Close()
+				return conflict("review_image_changed")
+			}
+			st, e := f.Stat()
+			if e != nil {
+				f.Close()
+				return e
+			}
+			result = ImageContent{ReadSeekCloser: f, Name: v.Version.SHA256 + ".png", Modified: st.ModTime()}
+			return nil
 		}
 		path := v.RelativePath
 		if operation != "" {

@@ -65,6 +65,9 @@ func scalar(v any) string {
 	return fmt.Sprint(v)
 }
 func Fingerprint(member Record) string {
+	if scalar(member["image_revision"]) != "" && member["image_revision"] != nil {
+		return text(member["content_sha256"]) + "|rev=" + scalar(member["image_revision"]) + "|source=" + scalar(member["content_version"])
+	}
 	if hash := text(member["content_sha256"]); hash != "" {
 		return hash
 	}

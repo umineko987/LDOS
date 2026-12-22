@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/store"
 )
 
@@ -148,7 +149,21 @@ func (s *Service) CreateDataset(ctx context.Context, assets []string, cfg *Filte
 	return s.createGallery(ctx, nil, assets, cfg, max(200, len(assets)), true)
 }
 
-func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg *FilterConfig, assetLimit int, nonDestructive bool) (Row, error) {
+// CreateVersioned uses the logical gallery snapshot for decisions and holds a
+// second, immutable pixel snapshot for the dataset-only worker.
+func (s *Service) CreateVersioned(ctx context.Context, members []Row, cfg *FilterConfig) (Row, error) {
+	ids := make([]string, 0, len(members))
+	versions := map[string]Row{}
+	for _, m := range members {
+		id := text(m["asset_id"])
+		ids = append(ids, id)
+		if datasetimages.Private(m) {
+			versions[id] = m
+		}
+	}
+	return s.createGallery(ctx, nil, ids, cfg, max(200, len(ids)), true, versions)
+}
+func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg *FilterConfig, assetLimit int, nonDestructive bool, versions ...map[string]Row) (Row, error) {
 	ctx, done, e := s.begin(ctx)
 	if e != nil {
 		return nil, e
@@ -176,6 +191,36 @@ func (s *Service) createGallery(ctx context.Context, dirs, assets []string, cfg 
 	selection, snapshots, e := s.selectAssets(ctx, dirs, assets)
 	if e != nil {
 		return nil, e
+	}
+	if len(versions) > 0 && len(versions[0]) > 0 {
+		dir := s.deps.Settings.EffectiveSettingsDir()
+		r, e := openRoot(datasetimages.Directory(dir))
+		if e != nil {
+			return nil, conflict("image_version_missing")
+		}
+		defer r.close()
+		identity, e := r.identity()
+		if e != nil {
+			return nil, e
+		}
+		for index, snap := range snapshots {
+			m := versions[0][snap.AssetID]
+			if m == nil {
+				continue
+			}
+			if _, _, e = datasetimages.WorkerFile(dir, m); e != nil || snap.ContentVersion != number(m["content_version"]) {
+				return nil, conflict("image_version_changed")
+			}
+			if snap.DiskVersion == "" {
+				return nil, conflict("review_image_changed")
+			}
+			sha := text(m["content_sha256"])
+			disk, e := r.diskVersion(ctx, sha+".png", false)
+			if e != nil {
+				return nil, e
+			}
+			snapshots[index].Version = &VersionFile{Root: datasetimages.Directory(dir), Identity: identity, SHA256: sha, DiskVersion: disk}
+		}
 	}
 	id := uuid.NewString()
 	var configJSON any

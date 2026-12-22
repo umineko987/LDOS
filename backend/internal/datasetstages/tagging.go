@@ -94,6 +94,10 @@ func (s *Service) RunTag(ctx context.Context, id string, models []string, batchS
 	if s.deps.Tagger.Tag == nil || s.deps.Tagger.Cancel == nil {
 		return nil, fail(503, "tagger_unavailable", "打标服务未接入")
 	}
+	revision, e := s.imageRevision(ctx, id)
+	if e != nil {
+		return nil, e
+	}
 	inputs, e := s.Inputs(ctx, id, "export", nil)
 	if e != nil {
 		return nil, e
@@ -127,7 +131,7 @@ func (s *Service) RunTag(ctx context.Context, id string, models []string, batchS
 		cancel()
 		return nil, e
 	}
-	run, e := s.startRun(ctx, id, "tag", jobID, Row{"models": models, "total": len(paths), "skipped": len(inputs) - len(paths)})
+	run, e := s.startRun(ctx, id, "tag", jobID, Row{"models": models, "total": len(paths), "skipped": len(inputs) - len(paths)}, revision)
 	if e != nil {
 		cancel()
 		_ = s.deps.Tagger.Cancel(context.Background(), jobID)

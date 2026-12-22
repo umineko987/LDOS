@@ -269,7 +269,7 @@ func (s *Service) buildAuditItems(ctx context.Context, datasetID, stage string, 
 			continue
 		}
 		root, relative := text(source["root_path"]), text(m["relative_path"])
-		st, err := statInput(root, relative)
+		root, relative, st, err := s.effectiveInput(root, relative, m)
 		if err != nil {
 			continue
 		}
@@ -284,7 +284,7 @@ func (s *Service) buildAuditItems(ctx context.Context, datasetID, stage string, 
 		}
 		sha := strings.ToLower(text(m["content_sha256"]))
 		if len(sha) == 64 {
-			if _, hexErr := hex.DecodeString(sha); hexErr == nil && st.Size == number(m["size_bytes"]) && (st.Mtim.Sec*1e9+st.Mtim.Nsec) == number(m["modified_ns"]) {
+			if _, hexErr := hex.DecodeString(sha); hexErr == nil && st.Size == number(m["size_bytes"]) && (text(m["image_version_id"]) != "" || (st.Mtim.Sec*1e9+st.Mtim.Nsec) == number(m["modified_ns"])) {
 				item["sha256"] = sha
 			}
 		}

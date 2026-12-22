@@ -142,7 +142,7 @@ func (s *Service) Run(ctx context.Context, id, stage string, o RunOptions) (Row,
 	if !s.dedupEnabled() {
 		return nil, fail(409, "dedup_disabled", "去重功能未启用")
 	}
-	if s.deps.Reviews.Create == nil || s.deps.Reviews.Adopt == nil {
+	if (s.deps.Reviews.Create == nil && s.deps.Reviews.CreateVersioned == nil) || s.deps.Reviews.Adopt == nil {
 		return nil, fail(503, "reviews_unavailable", "审核服务未接入")
 	}
 	s.triage.Lock()
@@ -164,6 +164,10 @@ func (s *Service) Run(ctx context.Context, id, stage string, o RunOptions) (Row,
 	if e != nil {
 		return nil, e
 	}
+	revision, e := s.imageRevision(ctx, id)
+	if e != nil {
+		return nil, e
+	}
 	members, e := s.deps.StageInput(ctx, id, stage)
 	if e != nil {
 		return nil, e
@@ -176,13 +180,19 @@ func (s *Service) Run(ctx context.Context, id, stage string, o RunOptions) (Row,
 		ids = append(ids, text(r["asset_id"]))
 	}
 	s.reviewBinding.Lock()
-	review, e := s.deps.Reviews.Create(ctx, ids, Row{"preset_name": name, "options": opts})
+	var review Row
+	config := Row{"preset_name": name, "options": opts}
+	if create := s.deps.Reviews.CreateVersioned; create != nil {
+		review, e = create(ctx, members, config)
+	} else {
+		review, e = s.deps.Reviews.Create(ctx, ids, config)
+	}
 	if e != nil {
 		s.reviewBinding.Unlock()
 		return nil, e
 	}
 	rid := text(review["review_id"])
-	run, e := s.startRun(ctx, id, stage, rid, Row{"mode": stage, "preset_name": name, "options": opts, "input_count": len(members)})
+	run, e := s.startRun(ctx, id, stage, rid, Row{"mode": stage, "preset_name": name, "options": opts, "input_count": len(members)}, revision)
 	if e != nil {
 		s.reviewBinding.Unlock()
 		if s.deps.Reviews.Finish != nil {
@@ -336,6 +346,13 @@ func (s *Service) contextLocked(ctx context.Context, id, stage, runID string) (R
 	}
 	if text(run["status"]) != "succeeded" {
 		return nil, nil, &Error{Status: 409, Code: "stage_run_failed", Message: "最近一次运行没有成功", Details: Row{"run_id": run["run_id"], "error_code": run["error_code"]}}
+	}
+	stale, e := s.deps.Store.QueryRow(ctx, "SELECT 1 AS changed FROM dataset_image_heads WHERE dataset_id=? AND updated_at>? LIMIT 1", id, run["created_at"])
+	if e != nil {
+		return nil, nil, e
+	}
+	if stale != nil {
+		return nil, nil, fail(409, "image_version_changed", "图片版本已变化，请重新分析")
 	}
 	review, e := s.review(ctx, text(run["ref_id"]))
 	if e != nil {

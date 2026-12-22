@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"ldos/backend/internal/datasetimages"
 )
 
 // errSimulatedCrash is used only by package tests to stop before finalization.
@@ -394,6 +395,27 @@ func (s *Service) copyExportItem(ctx context.Context, dir *os.File, reader *expo
 		return changed
 	}
 	defer input.Close()
+	if version := str(item["image_version_id"]); version != "" {
+		pinned, err := s.deps.Store.QueryRow(ctx, `SELECT v.base_sha256,v.sha256 FROM dataset_image_versions v JOIN dataset_export_jobs j ON j.dataset_id=v.dataset_id WHERE j.id=? AND v.asset_id=? AND v.id=? AND v.base_content_version=?`, item["job_id"], assetID, version, item["expected_content_version"])
+		if err != nil {
+			return err
+		}
+		if pinned == nil || pinned["sha256"] != item["image_sha256"] {
+			return changed
+		}
+		h := sha256.New()
+		if _, err = copyContext(ctx, h, input); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != pinned["base_sha256"] {
+			return changed
+		}
+		input, e = datasetimages.OpenBlob(s.deps.Settings.EffectiveSettingsDir(), str(pinned["sha256"]))
+		if e != nil {
+			return changed
+		}
+		defer input.Close()
+	}
 	before, e := input.Stat()
 	if e != nil {
 		return e

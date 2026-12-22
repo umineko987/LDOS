@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/store"
 )
 
@@ -227,6 +228,12 @@ func (s *Service) summary(ctx context.Context, d Record, detail bool) (Record, e
 	if cover != "" {
 		d["cover_asset_id"] = cover
 		d["cover_thumbnail_url"] = ThumbnailURL(cover)
+		for _, m := range members {
+			if m["asset_id"] == cover && num(m["image_revision"]) > 0 {
+				d["cover_thumbnail_url"] = datasetimages.ThumbnailURL(id, m)
+				break
+			}
+		}
 	}
 	stages := f["stages"].([]Record)
 	outputs := []Record{}
@@ -263,7 +270,11 @@ func (s *Service) MemberRows(ctx context.Context, id string) ([]Record, error) {
 	if e := s.Require(ctx, id); e != nil {
 		return nil, e
 	}
-	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+" FROM gallery_assets a WHERE "+memberPredicate()+" ORDER BY a.sort_key,a.name,a.id", memberArgs(id)...)
+	members, e := s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+" FROM gallery_assets a WHERE "+memberPredicate()+" ORDER BY a.sort_key,a.name,a.id", memberArgs(id)...)
+	if e == nil {
+		e = datasetimages.Attach(ctx, s.deps.Store, id, members)
+	}
+	return members, e
 }
 func (s *Service) ListDecisions(ctx context.Context, id string, assetIDs ...[]string) ([]Record, error) {
 	qUser := "SELECT stage,asset_id,decision,reason,updated_at FROM dataset_decisions WHERE dataset_id=? AND stage!='review'"
@@ -329,6 +340,9 @@ func InputDigest(stage string, members []Record) string {
 	lines := make([]string, 0, len(members))
 	for _, m := range members {
 		line := fmt.Sprintf("%s:%d:%d", str(m["asset_id"]), num(m["size_bytes"]), num(m["modified_ns"]))
+		if num(m["image_revision"]) > 0 {
+			line += fmt.Sprintf(":image:%d:%s:%s", num(m["image_revision"]), str(m["image_version_id"]), str(m["content_sha256"]))
+		}
 		if stage == "export" {
 			for _, track := range []string{"txt", "prose"} {
 				line += fmt.Sprintf(":%s:%d:%d:%d:%d", str(m[track+"_state"]), num(m[track+"_size_bytes"]), num(m[track+"_modified_ns"]), num(m[track+"_version"]), num(m[track+"_overlay_version"]))
@@ -557,6 +571,9 @@ func (s *Service) MembersPage(ctx context.Context, id string, o MemberOptions) (
 		b, _ := json.Marshal(Record{"kind": "dataset-member", "sort_key": last["sort_key"], "name": last["name"], "id": last["asset_id"]})
 		cursor = base64.RawURLEncoding.EncodeToString(b)
 	}
+	if e = datasetimages.Attach(ctx, s.deps.Store, id, rows); e != nil {
+		return nil, e
+	}
 	ids := []string{}
 	for _, m := range rows {
 		ids = append(ids, str(m["asset_id"]))
@@ -588,6 +605,12 @@ func (s *Service) MembersPage(ctx context.Context, id string, o MemberOptions) (
 		})
 		item["decisions"] = d
 		item["thumbnail_url"] = ThumbnailURL(a)
+		if num(m["image_revision"]) > 0 {
+			item["image_revision"] = m["image_revision"]
+			item["image_version_id"] = m["image_version_id"]
+			item["image_conflict"] = m["image_conflict"] == true
+			item["thumbnail_url"] = datasetimages.ThumbnailURL(id, m)
+		}
 		items = append(items, item)
 	}
 	return Record{"items": items, "next_cursor": cursor, "total": total["total"], "limit": limit}, nil
@@ -907,4 +930,23 @@ func (s *Service) LatestStageRuns(ctx context.Context, id string) (map[string]Re
 		out[str(r["stage"])] = projectRun(r)
 	}
 	return out, nil
+}
+
+// ImageLibrary keeps membership checks identical for manual review, the
+// assistant, and normal dataset browsing.
+func (s *Service) ImageLibrary(source datasetimages.Source) *datasetimages.Library {
+	return &datasetimages.Library{Store: s.deps.Store, Source: source, SettingsDir: s.deps.Settings.EffectiveSettingsDir(), MembersTx: s.requireMembersTx, Changed: s.PublishUpdated, Member: s.RequireMember}
+}
+func (s *Service) RequireMember(ctx context.Context, id, asset string) error {
+	if e := s.Require(ctx, id); e != nil {
+		return e
+	}
+	row, e := s.deps.Store.QueryRow(ctx, "SELECT a.id FROM gallery_assets a WHERE "+memberPredicate()+" AND a.id=? AND a.lifecycle_state='active'", append(memberArgs(id), asset)...)
+	if e != nil {
+		return e
+	}
+	if row == nil {
+		return failure(404, "dataset_asset_not_member", "图片不在数据集中")
+	}
+	return nil
 }

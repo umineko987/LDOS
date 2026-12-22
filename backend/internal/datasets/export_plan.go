@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/gallerycatalog"
 )
 
@@ -155,6 +156,12 @@ func (s *Service) normalizeExport(d, raw Record) (Record, error) {
 		}
 	}
 	o := Record{"target_path": str(raw["target_path"]), "layout": layout, "repeats": repeats, "trigger_word": trigger, "folder_name": folder, "rename": rename, "include_captions": boolOption(raw, "include_captions", true), "pin_trigger": boolOption(raw, "pin_trigger", true), "tag_blacklist": blacklist, "underscore_to_space": boolOption(raw, "underscore_to_space", false), "include_metadata_jsonl": boolOption(raw, "include_metadata_jsonl", false)}
+	if imageSource := str(raw["image_source"]); imageSource != "" {
+		if imageSource != "effective" && imageSource != "original" {
+			return nil, validation()
+		}
+		o["image_source"] = imageSource
+	}
 	if o["include_captions"] == false {
 		o["include_metadata_jsonl"] = false
 	}
@@ -198,9 +205,9 @@ func (s *Service) PreviewExport(ctx context.Context, id string, options Record) 
 
 // exportInput returns the rows that can enter the copy manifest, including
 // the export stage's own exclusions. One query binds membership and decisions.
-func (s *Service) exportInput(ctx context.Context, id string) ([]Record, error) {
+func (s *Service) exportInput(ctx context.Context, id string, original ...bool) ([]Record, error) {
 	args := append(memberArgs(id), id, id)
-	return s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+", src.root_path FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE "+memberPredicate()+`
+	members, e := s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+", src.root_path FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE "+memberPredicate()+`
 		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id
 		AND d.stage IN ('collect','clean','dedup','tag','export') AND d.decision='exclude')
@@ -209,6 +216,10 @@ func (s *Service) exportInput(ctx context.Context, id string) ([]Record, error) 
 		AND f.asset_id=a.id AND f.recommended=0
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=s.dataset_id AND d.stage=s.stage AND d.asset_id=a.id))
 		ORDER BY a.sort_key,a.name,a.id`, args...)
+	if e == nil && (len(original) == 0 || !original[0]) {
+		e = datasetimages.Attach(ctx, s.deps.Store, id, members)
+	}
+	return members, e
 }
 
 func (s *Service) planExport(ctx context.Context, id string, raw Record) (*exportPlan, error) {
@@ -254,7 +265,7 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 	} else if !errors.Is(e, unix.ENOENT) {
 		return nil, e
 	}
-	selected, e := s.exportInput(ctx, id)
+	selected, e := s.exportInput(ctx, id, o["image_source"] == "original")
 	if e != nil {
 		return nil, e
 	}
@@ -316,6 +327,12 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 		}
 		ext := filepath.Ext(name)
 		stem := strings.TrimSuffix(name, ext)
+		if datasetimages.Private(m) {
+			if m["image_conflict"] == true {
+				return nil, failure(409, "image_original_changed", "原图已变化，请重新检查图片版本", Record{"asset_id": a})
+			}
+			ext = ".png"
+		}
 		if str(o["rename"]) == "sequential" {
 			stem = fmt.Sprintf("%0*d", width, index+1)
 			ext = strings.ToLower(ext)
@@ -333,6 +350,9 @@ func (s *Service) planExport(ctx context.Context, id string, raw Record) (*expor
 			p.collisions = append(p.collisions, Record{"asset_id": a, "name": name, "output_name": output})
 		}
 		item := Record{"asset_id": a, "source_id": m["source_id"], "name": name, "source_relative_path": m["relative_path"], "output_relative_path": output, "txt_source_relative_path": "", "txt_output_relative_path": "", "image_size_bytes": num(m["size_bytes"]), "expected_content_version": num(m["content_version"]), "expected_txt_version": num(m["txt_version"]), "image_sha256": str(m["content_sha256"]), "txt_sha256": "", "txt_size_bytes": int64(0)}
+		if datasetimages.Private(m) {
+			item["image_version_id"] = m["image_version_id"]
+		}
 		if sources[str(m["source_id"])] && o["include_captions"] == true {
 			unlock, err := s.lockSource(ctx, str(m["source_id"]))
 			if err != nil {

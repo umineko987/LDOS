@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ldos/backend/internal/activity"
+	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/modelservice"
 	"ldos/backend/internal/redaction"
@@ -302,6 +303,10 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 			p.skipped = append(p.skipped, Record{"asset_id": id, "reason": reason})
 			continue
 		}
+		if e = datasetimages.CheckSource(f, m); e != nil {
+			f.Close()
+			return nil, failure(409, "image_original_changed", "原图已变化，请检查采用版本")
+		}
 		f.Close()
 		var hash any
 		if h := text(m["content_sha256"]); h != "" {
@@ -316,6 +321,15 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 		// Pass the indexed snapshot paired with the hash, never a fresh stat of a possibly changed file.
 		size, sizeOK := m["size_bytes"].(int64)
 		mtime, timeOK := m["modified_ns"].(int64)
+		if datasetimages.Private(m) {
+			file, st, err := datasetimages.WorkerFile(s.deps.Settings.EffectiveSettingsDir(), m)
+			if err != nil {
+				return nil, failure(409, "image_version_missing", "无法读取已采用的图片版本")
+			}
+			item["path"] = file
+			mtime = st.ModTime().UnixNano()
+			timeOK = true
+		}
 		if sizeOK && timeOK {
 			item["size_bytes"], item["mtime_ns"] = size, mtime
 		}
@@ -328,7 +342,7 @@ func (s *Service) prepare(ctx context.Context, active *activeRun) (*prepared, er
 				item["site"] = prov.Site
 			}
 		}
-		if s.deps.Gallery.Thumbnail != nil {
+		if !datasetimages.Private(m) && s.deps.Gallery.Thumbnail != nil {
 			thumb, e := s.deps.Gallery.Thumbnail(id, mtime, 256)
 			if e == nil && thumb != "" && safePath(thumb) == nil && regularFile(thumb) {
 				item["thumbnail_path"] = thumb
@@ -446,6 +460,13 @@ func (s *Service) commit(ctx context.Context, active *activeRun, p *prepared) er
 			active.options["repr_id"] = actual
 			p.digest = Digest(p.inputs, active.options)
 		}
+	}
+	changed, err := s.deps.Store.QueryRow(ctx, "SELECT 1 AS changed FROM dataset_image_heads WHERE dataset_id=? AND updated_at>? LIMIT 1", active.dataset, active.started)
+	if err != nil {
+		return err
+	}
+	if changed != nil {
+		return failure(409, "image_version_changed", "图片版本已变化，请重新生成图谱")
 	}
 	previousCurrent := s.currentForLens(active.dataset, active.lens)
 	previousLatest := s.latestForLens(active.dataset, active.lens)

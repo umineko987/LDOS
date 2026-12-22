@@ -60,10 +60,11 @@ func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 // Callbacks take domain DTOs/maps so the composition root is the only peer importer.
 // Review Create/Adopt/Finish map to reviews.CreateGallery/AdoptGroup/FinishGallery.
 type ReviewCallbacks struct {
-	Create  func(context.Context, []string, Row) (Row, error)
-	Adopt   func(context.Context, string, string, []string, int64, bool) (Row, error)
-	Finish  func(context.Context, string) error
-	Presets func(context.Context) ([]Row, error)
+	CreateVersioned func(context.Context, []Row, Row) (Row, error)
+	Create          func(context.Context, []string, Row) (Row, error)
+	Adopt           func(context.Context, string, string, []string, int64, bool) (Row, error)
+	Finish          func(context.Context, string) error
+	Presets         func(context.Context) ([]Row, error)
 }
 
 // Tag starts inference with no caption writes. Completion can be synchronous;
@@ -271,7 +272,11 @@ func (s *Service) latest(ctx context.Context, id, stage string) (Row, error) {
 	r, e := s.deps.Store.QueryRow(ctx, "SELECT * FROM dataset_stage_runs WHERE dataset_id=? AND stage=? ORDER BY created_at DESC,rowid DESC LIMIT 1", id, stage)
 	return projectRun(r), e
 }
-func (s *Service) startRun(ctx context.Context, id, stage, ref string, stats Row) (Row, error) {
+func (s *Service) imageRevision(ctx context.Context, id string) (int64, error) {
+	r, e := s.deps.Store.QueryRow(ctx, "SELECT coalesce(sum(revision),0) AS rev FROM dataset_image_heads WHERE dataset_id=?", id)
+	return number(r["rev"]), e
+}
+func (s *Service) startRun(ctx context.Context, id, stage, ref string, stats Row, expected ...int64) (Row, error) {
 	digest, e := s.deps.StageInputDigest(ctx, id, stage)
 	if e != nil {
 		return nil, e
@@ -279,6 +284,15 @@ func (s *Service) startRun(ctx context.Context, id, stage, ref string, stats Row
 	rid := uuid.NewString()
 	t := now()
 	e = s.write(ctx, func(tx *sql.Tx) error {
+		if len(expected) > 0 {
+			var rev int64
+			if e := tx.QueryRowContext(ctx, "SELECT coalesce(sum(revision),0) FROM dataset_image_heads WHERE dataset_id=?", id).Scan(&rev); e != nil {
+				return e
+			}
+			if rev != expected[0] {
+				return fail(409, "image_version_changed", "输入图片版本已经变化，请重新发起分析")
+			}
+		}
 		if _, e := tx.ExecContext(ctx, "INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,ref_id,input_digest,stats_json,created_at,updated_at) VALUES(?,?,?,'running',?,?,?,?,?)", rid, id, stage, ref, digest, encode(stats), t, t); e != nil {
 			return e
 		}

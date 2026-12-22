@@ -88,6 +88,7 @@ func (o FilterOptions) EffectiveCompressionDedup() bool {
 	}
 	return o.BasicDedup
 }
+
 type FilterConfig struct {
 	PresetName string        `json:"preset_name"`
 	Options    FilterOptions `json:"options"`
@@ -106,19 +107,26 @@ type Selection struct {
 	Name              string `json:"name"`
 }
 type Snapshot struct {
-	AssetID           string   `json:"asset_id"`
-	SourceID          string   `json:"source_id"`
-	DirectoryID       string   `json:"directory_id"`
-	RelativePath      string   `json:"relative_path"`
-	ContentVersion    int64    `json:"content_version"`
-	TXTVersion        int64    `json:"txt_version"`
-	TXTRelativePath   string   `json:"txt_relative_path"`
-	TXTState          string   `json:"txt_state"`
-	RootPath          string   `json:"root_path"`
-	RootIdentity      []uint64 `json:"root_identity"`
-	SourceDisplayName string   `json:"source_display_name"`
-	DiskVersion       string   `json:"disk_version"`
-	TXTDiskVersion    string   `json:"txt_disk_version"`
+	AssetID           string       `json:"asset_id"`
+	SourceID          string       `json:"source_id"`
+	DirectoryID       string       `json:"directory_id"`
+	RelativePath      string       `json:"relative_path"`
+	ContentVersion    int64        `json:"content_version"`
+	TXTVersion        int64        `json:"txt_version"`
+	TXTRelativePath   string       `json:"txt_relative_path"`
+	TXTState          string       `json:"txt_state"`
+	RootPath          string       `json:"root_path"`
+	RootIdentity      []uint64     `json:"root_identity"`
+	SourceDisplayName string       `json:"source_display_name"`
+	DiskVersion       string       `json:"disk_version"`
+	TXTDiskVersion    string       `json:"txt_disk_version"`
+	Version           *VersionFile `json:"version,omitempty"`
+}
+type VersionFile struct {
+	Root        string   `json:"root"`
+	Identity    []uint64 `json:"identity"`
+	SHA256      string   `json:"sha256"`
+	DiskVersion string   `json:"disk_version"`
 }
 type WorkerInput struct {
 	BatchID      string        `json:"batch_id,omitempty"`

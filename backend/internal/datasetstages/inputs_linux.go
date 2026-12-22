@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"ldos/backend/internal/captions"
+	"ldos/backend/internal/datasetimages"
 )
 
 type TagInput struct {
@@ -111,7 +112,7 @@ func (s *Service) Inputs(ctx context.Context, id, stage string, ids []string) ([
 			continue
 		}
 		root, relative := text(source["root_path"]), text(r["relative_path"])
-		st, err := statInput(root, relative)
+		root, relative, st, err := s.effectiveInput(root, relative, r)
 		if err != nil {
 			v.Unavailable = "unsafe_source_path"
 			if errors.Is(err, unix.ENOENT) {
@@ -125,10 +126,26 @@ func (s *Service) Inputs(ctx context.Context, id, stage string, ids []string) ([
 		v.ModifiedNS = st.Mtim.Sec*1e9 + st.Mtim.Nsec
 		sha := text(r["content_sha256"])
 		_, hexerr := hex.DecodeString(sha)
-		if len(sha) == 64 && sha == strings.ToLower(sha) && hexerr == nil && v.Size == number(r["size_bytes"]) && v.ModifiedNS == number(r["modified_ns"]) {
+		if len(sha) == 64 && sha == strings.ToLower(sha) && hexerr == nil && v.Size == number(r["size_bytes"]) && (datasetimages.Private(r) || v.ModifiedNS == number(r["modified_ns"])) {
 			v.SHA256 = sha
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+func (s *Service) effectiveInput(root, relative string, m Row) (string, string, unix.Stat_t, error) {
+	st, e := statInput(root, relative)
+	if e != nil || !datasetimages.Private(m) {
+		return root, relative, st, e
+	}
+	if st.Size != number(m["original_size_bytes"]) || st.Mtim.Sec*1e9+st.Mtim.Nsec != number(m["modified_ns"]) {
+		return "", "", st, datasetimages.ErrSource
+	}
+	path, _, e := datasetimages.WorkerFile(s.deps.Settings.EffectiveSettingsDir(), m)
+	if e != nil {
+		return "", "", st, e
+	}
+	root, relative = filepath.Dir(path), filepath.Base(path)
+	st, e = statInput(root, relative)
+	return root, relative, st, e
 }

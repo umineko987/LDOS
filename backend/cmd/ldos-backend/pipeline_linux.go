@@ -140,7 +140,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 		},
 		ApplyCaptions: p.captions.ApplyTagger, Publish: publish, DatasetUpdated: b.datasets.PublishUpdated,
 		Reviews: datasetstages.ReviewCallbacks{
-			Create: func(ctx context.Context, ids []string, options map[string]any) (map[string]any, error) {
+			CreateVersioned: func(ctx context.Context, members []map[string]any, options map[string]any) (map[string]any, error) {
 				raw, err := json.Marshal(options)
 				if err != nil {
 					return nil, err
@@ -149,7 +149,7 @@ func (b *businessRuntime) newPipeline(jobs *activity.Registry, events *activity.
 				if err = json.Unmarshal(raw, &cfg); err != nil {
 					return nil, pipelinePeerError(err)
 				}
-				row, err := b.reviews.CreateDataset(ctx, ids, &cfg)
+				row, err := b.reviews.CreateVersioned(ctx, members, &cfg)
 				return row, pipelinePeerError(err)
 			},
 			Adopt: func(ctx context.Context, id, group string, keep []string, version int64, automatic bool) (map[string]any, error) {

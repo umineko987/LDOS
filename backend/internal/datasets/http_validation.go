@@ -66,7 +66,7 @@ func exportSchema() requestSchema {
 		stringRule("trigger_word", 0, 120, false, true), stringRule("folder_name", 0, 120, false, true), literalRule("rename", false, false, "none", "sequential"),
 		{name: "include_captions", kind: "bool"}, {name: "pin_trigger", kind: "bool"}, {name: "tag_blacklist", kind: "list", max: 500, item: &item},
 		{name: "underscore_to_space", kind: "bool"}, {name: "dry_run", kind: "bool"},
-		{name: "include_metadata_jsonl", kind: "bool"},
+		{name: "include_metadata_jsonl", kind: "bool"}, literalRule("image_source", false, false, "effective", "original"),
 	}
 	return requestSchema{fields: append(fields, captionOptions...)}
 }

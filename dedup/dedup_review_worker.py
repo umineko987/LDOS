@@ -544,6 +544,24 @@ def run_analysis(args: Any, started_at: float, stack: ExitStack) -> int:
                 reference_handles.append(handle)
                 continue
             original_path = path
+            version = image.get("version")
+            if version is not None:
+                # Keep the logical source path for grouping and manual decisions.
+                # Open the approved pixels from the separate, held private root.
+                digest = version["sha256"]
+                if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+                    raise ValueError("私有图片哈希无效")
+                key = ("private", version["root"])
+                private = roots.get(key)
+                if private is None:
+                    private = roots[key] = stack.enter_context(SafeSourceRoot(version["root"]))
+                if list(private.root_identity()) != version["identity"]:
+                    raise ValueError("私有图片目录已变化")
+                handle = stack.enter_context(private.open_binary(digest + ".png"))
+                if held_file_disk_version(handle) != version["disk_version"]:
+                    raise ValueError("私有图片已变化")
+                path = Path(version["root"]) / (digest + ".png")
+                original_path = original_path.with_suffix(".png")
             # Linux models open a held inode, not a mutable directory path.
             if os.name == "posix" and Path("/proc/self/fd").is_dir():
                 path = Path(f"/proc/self/fd/{handle.fileno()}")

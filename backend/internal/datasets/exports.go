@@ -252,7 +252,7 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 			if str(m["txt_output_relative_path"]) != "" {
 				has = 1
 			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO dataset_export_items(job_id,asset_id,source_id,output_relative_path,source_relative_path,txt_output_relative_path,txt_source_relative_path,has_txt,expected_content_version,expected_txt_version,image_size_bytes,txt_size_bytes,image_sha256,txt_sha256,copy_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')`, id, m["asset_id"], m["source_id"], m["output_relative_path"], m["source_relative_path"], m["txt_output_relative_path"], m["txt_source_relative_path"], has, m["expected_content_version"], m["expected_txt_version"], m["image_size_bytes"], m["txt_size_bytes"], m["image_sha256"], m["txt_sha256"])
+			_, e = tx.ExecContext(ctx, `INSERT INTO dataset_export_items(job_id,asset_id,source_id,output_relative_path,source_relative_path,txt_output_relative_path,txt_source_relative_path,has_txt,expected_content_version,expected_txt_version,image_size_bytes,txt_size_bytes,image_sha256,txt_sha256,image_version_id,copy_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')`, id, m["asset_id"], m["source_id"], m["output_relative_path"], m["source_relative_path"], m["txt_output_relative_path"], m["txt_source_relative_path"], has, m["expected_content_version"], m["expected_txt_version"], m["image_size_bytes"], m["txt_size_bytes"], m["image_sha256"], m["txt_sha256"], str(m["image_version_id"]))
 			if e != nil {
 				return e
 			}
