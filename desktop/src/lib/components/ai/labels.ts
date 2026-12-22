@@ -3,6 +3,17 @@ import { isApiError } from "#lib/api/errors.ts";
 import { apiErrorMessage } from "#lib/api/messages.ts";
 
 const notes = new Map<string, () => string>([
+  ["target_unavailable", m.ai_note_target_unavailable],
+  ["interrupted", m.ai_note_interrupted],
+  ["query_existing_task", m.ai_note_query_existing_task],
+  ["job_missing", m.ai_note_job_missing],
+  ["forbidden_tool", m.ai_note_forbidden_tool],
+  ["remote_failed", m.ai_note_remote_failed],
+  ["download_failed", m.ai_note_download_failed],
+  ["invalid_status", m.ai_note_invalid_status],
+  ["too_many_images", m.ai_note_too_many_images],
+  ["response_too_large", m.ai_note_response_too_large],
+  ["inspect_pending", m.ai_note_inspect_pending],
   ["invalid_parameter", m.ai_note_invalid_parameter],
   ["reenter_key", m.ai_note_reenter_key],
   ["provider_missing", m.ai_note_provider_missing],
@@ -128,6 +139,7 @@ const stages = new Map<string, () => string>([
   ["images", m.ai_stage_images],
 ]);
 const statuses = new Map<string, () => string>([
+  ["idle", m.ai_status_idle],
   ["planned", m.ai_status_planned],
   ["planning", m.ai_status_planning],
   ["waiting_approval", m.ai_status_waiting_approval],
@@ -140,6 +152,7 @@ const statuses = new Map<string, () => string>([
   ["cancelled", m.ai_status_cancelled],
   ["succeeded", m.ai_status_succeeded],
 ]);
+export function photoCount(count:number) { return count === 1 ? m.ai_one_photo() : m.ai_photo_count({count}); }
 export function toolLabel(tool: string) { return tools.get(tool)?.() ?? tool; }
 export function stageLabel(stage: string) { return stages.get(stage)?.() ?? stage; }
 export function statusLabel(status: string) { return statuses.get(status)?.() ?? status; }

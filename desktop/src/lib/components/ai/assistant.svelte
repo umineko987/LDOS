@@ -28,6 +28,7 @@
   let field = $state<HTMLTextAreaElement>();
   let log = $state<HTMLDivElement>();
   let last = "";
+  let lastPhase = "";
   let resizing = $state(false);
   let budgetOpen = $state(false);
   const scope = $derived.by(() => {
@@ -67,7 +68,14 @@
     void tail?.revision;
     const follow = untrack(() => last !== key || target.scrollHeight - target.scrollTop - target.clientHeight < 110);
     last = key;
-    if (follow) void tick().then(() => target.scrollTop = target.scrollHeight);
+    const phase = key + "/" + tail?.status + "/" + tail?.index;
+    const approval = phase !== lastPhase && tail?.status === "waiting_approval";
+    lastPhase = phase;
+    if (approval || follow) void tick().then(() => {
+      const current = approval && target.querySelector<HTMLElement>("article:last-child [aria-current='step']");
+      if (current) current.scrollIntoView({block:"start"});
+      else target.scrollTop = target.scrollHeight;
+    });
   });
 </script>
 
@@ -102,8 +110,8 @@
     <Button variant="ghost" class="m-3" onclick={() => a.history = false}>{m.ai_back()}</Button>
   {:else}
     <div class="min-h-0 flex-1 divide-y divide-line overflow-y-auto px-4" bind:this={log}>
-      {#each a.runs as run (run.id)}
-        <RunCard {run} />
+      {#each a.runs as run, i (run.id)}
+        <RunCard {run} latest={i===a.runs.length-1} />
       {:else}
         {#if !a.loading}
           <section class="py-7">

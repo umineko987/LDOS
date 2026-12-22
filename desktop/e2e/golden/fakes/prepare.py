@@ -71,6 +71,20 @@ def images(root: Path) -> None:
     scene(6, "red").save(root / "f.png")
 
 
+def marked_samples(root: Path) -> None:
+    # A transparent-overlay watermark with known before/after pixels. Keep it
+    # outside the gallery used by the existing golden pipeline.
+    marked = root / "marked"
+    marked.mkdir(parents=True, exist_ok=True)
+    for index in range(3):
+        clean = scene(index + 21, "blue", (512, 512))
+        clean.save(root / f"clean-{index}.png")
+        draw = ImageDraw.Draw(clean, "RGBA")
+        for y in (120, 250, 380):
+            draw.text((210, y), "LDOS SAMPLE", fill=(255, 255, 255, 170))
+        clean.save(marked / f"marked-{index}.png")
+
+
 def dedup_models(root: Path) -> None:
     checkpoints = root / "torch" / "hub" / "checkpoints"
     hub = root / "torch" / "hub" / "facebookresearch_dinov2_7764ea0f912e53c92e82eb78a2a1631e92725fc8"
@@ -100,5 +114,6 @@ def tagger_models(root: Path) -> None:
 
 if __name__ == "__main__":
     images(Path(sys.argv[1]))
+    marked_samples(Path(sys.argv[1]).parent)
     dedup_models(Path(sys.argv[2]))
     tagger_models(Path(sys.argv[3]))

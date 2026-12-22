@@ -14,7 +14,7 @@
   import { Button } from "#lib/components/ui/button/index.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { act, budget, complete, media, parseParameters, supports, maskNames, type Edit, type Mask, type Provider, type Run, type Schema, type Step, type Version } from "./model.ts";
-  import { errorMessage, note } from "./labels.ts";
+  import { errorMessage, note, photoCount } from "./labels.ts";
   import { autoMasks, regionStroke, type Tool, type Stroke } from "./mask.ts";
   import { useAssistant, type EditorContext } from "./state.svelte.ts";
   import ImageStage from "./image-stage.svelte";
@@ -72,7 +72,7 @@
   let overlay = $state(true);
   let masks = $state.raw<Record<string, Mask>>({...sourceMasks});
   let references = $state.raw<string[]>(start?.references ?? []);
-  let selected = $state.raw<string[]>(remaining?.length ? [...remaining] : detection ? Object.keys(sourceMasks) : [...limitedTo]);
+  let selected = $state.raw<string[]>(remaining?.length ? [...remaining] : detection ? limitedTo.filter(key => !!sourceMasks[key]) : [...limitedTo]);
   let id = $state(untrack(() => selected[0] ?? limitedTo[0] ?? ""));
   let ready = $state(false);
   const memberMap = $derived(new Map(members.map(v => [v.asset_id,v])));
@@ -350,7 +350,7 @@ async function submit(previewOnly=false) {
         {/if}
         <div class="flex items-center gap-2">
           <span class="mr-auto">{m.ai_sample()}</span>
-          {#each [1,2] as n}<label><input type="radio" bind:group={sample} value={n} />{m.ai_photo_count({count:n})}</label>{/each}
+          {#each [1,2] as n}<label><input type="radio" bind:group={sample} value={n} />{photoCount(n)}</label>{/each}
         </div>
         <label class="text-fg2"><input type="checkbox" bind:checked={check} data-testid="edit-qa" />{m.ai_check()}</label>
         {#if check}<p class="-mt-2 text-2xs leading-normal text-fg3">{m.ai_check_hint()}</p>{/if}

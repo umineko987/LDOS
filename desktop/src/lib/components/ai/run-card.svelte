@@ -7,13 +7,13 @@
   import { m } from "#lib/paraglide/messages.js";
   import { useAssistant } from "./state.svelte.ts";
   import { batchEnd, complete, live, media, money, type Run, type Schema } from "./model.ts";
-  import { note, statusLabel, stageLabel, toolLabel } from "./labels.ts";
+  import { note, statusLabel, stageLabel, toolLabel, photoCount } from "./labels.ts";
   import CandidateStrip from "./candidate-strip.svelte";
   import Budget from "./budget.svelte";
   import ToolResult from "./tool-result.svelte";
   import Trace from "./trace.svelte";
 
-  let { run }: { run: Run } = $props();
+  let { run, latest }: { run: Run; latest:boolean } = $props();
   const assistant = useAssistant();
   const step = $derived(run.steps[run.index]);
   const dataset = $derived(run.scope.dataset_id || "");
@@ -78,7 +78,7 @@
               {#if item.inspector}<div>{m.ai_qa_model()}{@render target(item.inspector)}</div>{/if}
               {#if current.length && !reviewing}
                 <div class="flex flex-wrap justify-between gap-1">
-                  <span>{m.ai_per_batch()} · {m.ai_photo_count({count: current.length})}</span>
+                  <span>{m.ai_per_batch()} · {photoCount(current.length)}</span>
                   <span>{m.ai_request_count({count: item.requests})}</span>
                 </div>
                 <div class="flex max-h-40 flex-wrap gap-1 overflow-auto">
@@ -98,7 +98,9 @@
               {#each item.warnings ?? [] as warning}<p class="text-2xs leading-relaxed text-warn">{note(warning)}</p>{/each}
             </div>
           {/if}
-          {#if item.preview}
+          {#if item.preview && included && !item.edit && ["export_run","tags_apply","tag_merge"].includes(item.tool)}
+            <ToolResult step={item} {dataset} preview />
+          {:else if item.preview}
             <details class="ai-disclosure ml-5" open={included && !item.edit}><summary>{m.ai_preview()}</summary>
               <pre class="ai-code">{JSON.stringify(item.preview, null, 2)}</pre>
               {#if item.edit}<pre class="ai-code">{JSON.stringify(item.single ?? item.edit, null, 2)}</pre>{/if}
@@ -123,7 +125,7 @@
       <h4 class="font-medium">{m.ai_fallback()}</h4>
       <p class="font-mono break-all">{proposal.parameter} · {JSON.stringify(proposal.before)} → {proposal.kind === "omit" ? m.ai_omitted() : JSON.stringify(proposal.after)}</p>
       <p class="text-warn">{note(proposal.impact)}</p>
-      <p class="text-fg2">{m.ai_requests_extra({count: step?.requests || 1})} {current.length ? m.ai_photo_count({count: current.length}) : ""}</p>
+      <p class="text-fg2">{m.ai_requests_extra({count: step?.requests || 1})} {current.length ? photoCount(current.length) : ""}</p>
       {#if step && ["omit","encoding","resize"].includes(proposal.kind)}
         <label><input type="checkbox" bind:checked={remember} />{m.ai_remember()}</label>
       {/if}
@@ -161,7 +163,7 @@
     <p role="alert" class="text-xs text-warn">{m.ai_retry_hint()}</p>
     <Button size="sm" variant="ghost" onclick={() => confirm = null}>{m.common_cancel()}</Button>
   {/if}
-  <div class="flex flex-wrap items-center gap-2">
+  <div class="flex flex-wrap items-center gap-2" class:action-dock={latest && (approving || reviewing || live(run))}>
     {#if live(run)}
       <Button disabled={assistant.busy} onclick={() => act(run,"pause")}><Pause />{m.ai_pause()}</Button>
     {:else if approving}
@@ -194,3 +196,7 @@
     {#if !complete(run)}<Button variant="ghost" disabled={assistant.busy} onclick={() => act(run,"cancel")} data-testid="ai-stop"><Square />{m.ai_stop()}</Button>{/if}
   </div>
 </article>
+
+<style>
+  .action-dock { position:sticky;bottom:0;z-index:2;background:var(--bg1);border-top:1px solid var(--line);padding-block:8px; }
+</style>

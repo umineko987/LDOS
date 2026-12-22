@@ -2,6 +2,7 @@
 // 取消的任务不提示；成功的任务在用户已经停在它的页面上、或页面声明了自己给反馈（LiveJobs.silence）时不提示。
 // 失败总是提示。
 
+import { kindLabel } from "#lib/components/jobs/labels.ts";
 import { toast } from "svelte-sonner";
 
 import { goto } from "$app/navigation";
@@ -44,8 +45,9 @@ export function createJobToasts({ isSilenced, openActivity, currentPath = curren
         description: job.message || undefined,
         action: link ? { label: m.activity_open(), onClick: () => void goto(`#${link}`) } : undefined,
       };
-      if (job.status === "failed") toast.error(m.activity_toast_failed({ title: job.title }), { ...options, duration: FAILURE_MS });
-      else toast.success(m.activity_toast_succeeded({ title: job.title }), options);
+      const title = job.kind.startsWith("captions.") || job.kind.startsWith("tagger.") ? kindLabel(job.kind,job.ref) : job.title;
+      if (job.status === "failed") toast.error(m.activity_toast_failed({ title }), { ...options, duration: FAILURE_MS });
+      else toast.success(m.activity_toast_succeeded({ title }), options);
     },
     summarize(count, failed) {
       const action = { label: m.activity_toast_view(), onClick: openActivity };
