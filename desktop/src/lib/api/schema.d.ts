@@ -21,6 +21,212 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find persisted plans by dataset or conversation */
+        get: operations["aiRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read plan, approvals and redacted request traces */
+        get: operations["aiTrace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/runs/{run_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve, revise, pause, query or stop a plan */
+        post: operations["aiAct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent conversations */
+        get: operations["aiSessions"];
+        put?: never;
+        /** Create an assistant session */
+        post: operations["aiNewSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read conversation history */
+        get: operations["aiSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a user message to the selected planner */
+        post: operations["aiSend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect tool schemas and approval requirements */
+        get: operations["aiTools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Versioned model capability presets */
+        get: operations["aiCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List sanitized model profiles */
+        get: operations["aiProviders"];
+        put?: never;
+        /** Save a versioned service profile */
+        post: operations["aiSave"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove the selected profile and its credential */
+        delete: operations["aiRemove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers/{provider_id}/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test model list access without sending images */
+        post: operations["aiDiscover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ai/providers/{provider_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview sanitized request fields locally */
+        post: operations["aiPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth": {
         parameters: {
             query?: never;
@@ -621,6 +827,40 @@ export interface paths {
         patch: operations["patch_dataset_api_v1_datasets__dataset_id__patch"];
         trace?: never;
     };
+    "/api/v1/datasets/{dataset_id}/assets/{asset_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a dataset-scoped image content */
+        get: operations["aiContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/assets/{asset_id}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a dataset-scoped image thumbnail */
+        get: operations["aiThumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/datasets/{dataset_id}/atlas": {
         parameters: {
             query?: never;
@@ -1070,6 +1310,59 @@ export interface paths {
         put?: never;
         /** Start Dataset Hashing */
         post: operations["start_dataset_hashing_api_v1_datasets__dataset_id__hashing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/image-edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List dataset edit runs */
+        get: operations["aiEdits"];
+        put?: never;
+        /** Prepare a manual edit for explicit approval */
+        post: operations["aiNewEdit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/image-edits/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate mask and preview the local crop */
+        post: operations["aiEditPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/datasets/{dataset_id}/image-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read image candidates, heads and adoption history */
+        get: operations["aiVersions"];
+        put?: never;
+        /** Adopt, reject, undo or restore private versions */
+        post: operations["aiDecide"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3031,6 +3324,478 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AIApproval */
+        AIApproval: {
+            created_at: number;
+            fingerprint: string;
+            revision: number;
+            run_id: string;
+            scope: {
+                [key: string]: unknown;
+            };
+        };
+        /** AIAttempt */
+        AIAttempt: {
+            asset_id: string;
+            created_at: number;
+            error_code: string;
+            id: string;
+            provider_id: string;
+            received: {
+                [key: string]: unknown;
+            };
+            remote_id: string;
+            requested: {
+                [key: string]: unknown;
+            };
+            revision: number;
+            run_id: string;
+            sent: {
+                [key: string]: unknown;
+            };
+            status: string;
+            step_index: number;
+            updated_at: number;
+        };
+        /** AIBudget */
+        AIBudget: {
+            max_cost?: number;
+            max_requests: number;
+            seconds: number;
+        };
+        /** AIDecided */
+        AIDecided: {
+            count: number;
+        };
+        /** AIDeleted */
+        AIDeleted: {
+            deleted: boolean;
+        };
+        /** AIDiscovery */
+        AIDiscovery: {
+            items: string[];
+        };
+        /** AIEdit */
+        AIEdit: {
+            /** @enum {string} */
+            action: "locate" | "edit" | "workflow";
+            all?: boolean;
+            check?: boolean;
+            /** @enum {string} */
+            encoding?: "json" | "multipart";
+            /** @enum {string} */
+            mask_mode?: "local" | "binary" | "alpha" | "markup";
+            /** @enum {string} */
+            mode?: "local" | "whole";
+            omit?: string[];
+            parameters?: {
+                [key: string]: unknown;
+            };
+            prompt?: string;
+            provider_id?: string;
+            references?: string[];
+            sample?: number;
+            selection?: components["schemas"]["AIMask"];
+            selections?: {
+                [key: string]: components["schemas"]["AIMask"];
+            };
+            vision_id?: string;
+        };
+        /** AIEditPreview */
+        AIEditPreview: {
+            asset_id: string;
+            edit: components["schemas"]["AIEdit"];
+        };
+        /** AIErrorEnvelope */
+        AIErrorEnvelope: {
+            error: components["schemas"]["AIServiceError"];
+        };
+        /** AIImageDecision */
+        AIImageDecision: {
+            acknowledge_risk?: boolean;
+            asset_id: string;
+            revision: number;
+            version_id: string;
+        };
+        /** AIImageDetail */
+        AIImageDetail: {
+            candidate_index?: number;
+            inspection_attempt?: string;
+            prompt: string;
+            provider: components["schemas"]["AITarget"];
+            quality: components["schemas"]["AIQuality"];
+            received: {
+                [key: string]: unknown;
+            };
+            requested: {
+                [key: string]: unknown;
+            };
+            retries?: number;
+            selection?: components["schemas"]["AIMask"];
+            sent: {
+                [key: string]: unknown;
+            };
+            vision?: {
+                [key: string]: unknown;
+            };
+            vision_pending?: boolean;
+        };
+        /** AIImageHistory */
+        AIImageHistory: {
+            asset_id: string;
+            created_at: number;
+            dataset_id: string;
+            previous_id: string;
+            revision: number;
+            version_id: string;
+        };
+        /** AIImageSnapshot */
+        AIImageSnapshot: {
+            asset_id: string;
+            content_version: number;
+            height: number;
+            original_sha256: string;
+            revision: number;
+            sha256: string;
+            source_id: string;
+            version_id: string;
+            width: number;
+        };
+        /** AIImageVersion */
+        AIImageVersion: {
+            asset_id: string;
+            attempt_id: string;
+            base_content_version: number;
+            base_revision: number;
+            base_sha256: string;
+            created_at: number;
+            current: boolean;
+            current_id: string;
+            dataset_id: string;
+            detail: components["schemas"]["AIImageDetail"];
+            height: number;
+            id: string;
+            parent_id: string;
+            revision: number;
+            run_id: string;
+            sha256: string;
+            size_bytes: number;
+            /** @enum {string} */
+            state: "accepted" | "rejected" | "candidate" | "risk";
+            width: number;
+        };
+        /** AIImageVersions */
+        AIImageVersions: {
+            history: components["schemas"]["AIImageHistory"][];
+            items: components["schemas"]["AIImageVersion"][];
+        };
+        /** AIManualEdit */
+        AIManualEdit: {
+            budget?: components["schemas"]["AIBudget"];
+            edit: components["schemas"]["AIEdit"];
+            scope: components["schemas"]["AIScope"];
+            session_id?: string;
+        };
+        /** AIMask */
+        AIMask: {
+            feather: number;
+            strokes: components["schemas"]["AIMaskStroke"][];
+        };
+        /** AIMaskPoint */
+        AIMaskPoint: {
+            x: number;
+            y: number;
+        };
+        /** AIMaskStroke */
+        AIMaskStroke: {
+            /** @enum {string} */
+            kind: "rect" | "brush" | "erase" | "invert";
+            points?: components["schemas"]["AIMaskPoint"][];
+            radius?: number;
+        };
+        /** AIMessage */
+        AIMessage: {
+            budget?: components["schemas"]["AIBudget"];
+            prompt: string;
+            provider_id?: string;
+            scope: components["schemas"]["AIScope"];
+        };
+        /** AIModel */
+        AIModel: {
+            defaults: {
+                [key: string]: unknown;
+            };
+            deprecated?: string;
+            /** @enum {string} */
+            family: "gpt" | "gemini" | "seedream" | "custom";
+            id: string;
+            mask: string;
+            max_inputs: number;
+            max_pixels: number;
+            parameters: string[];
+            /** @enum {string} */
+            protocol: "responses" | "chat" | "images_edits" | "images_generations" | "gemini_interactions" | "gemini_content" | "ark" | "byteplus" | "openrouter" | "async";
+            quality?: string[];
+            sizes: string[];
+        };
+        /** AIModels */
+        AIModels: {
+            items: components["schemas"]["AIModel"][];
+            revision: string;
+        };
+        /** AINewSession */
+        AINewSession: {
+            title?: string;
+        };
+        /** AIPoll */
+        AIPoll: {
+            failed: string;
+            id: string;
+            interval: number;
+            path: string;
+            result: string;
+            status: string;
+            success: string;
+        };
+        /** AIProblem */
+        AIProblem: {
+            code: string;
+            http?: number;
+            parameter?: string;
+            retry_after?: string;
+            uncertain?: boolean;
+        };
+        /** AIProposal */
+        AIProposal: {
+            after?: unknown;
+            before?: unknown;
+            impact: string;
+            kind: string;
+            parameter?: string;
+        };
+        /** AIProvider */
+        AIProvider: {
+            /** @enum {string} */
+            auth: "none" | "bearer" | "google" | "header";
+            base_url: string;
+            capabilities?: {
+                [key: string]: "verified" | "rejected" | "suspected_ignored" | "unknown" | "official";
+            };
+            concurrency: number;
+            /** @enum {string} */
+            currency: "USD" | "CNY" | "EUR";
+            /** @enum {string} */
+            encoding?: "json" | "multipart";
+            env?: string;
+            has_key: boolean;
+            header?: string;
+            id: string;
+            list_path?: string;
+            model: string;
+            name: string;
+            omit?: string[];
+            parameters: {
+                [key: string]: unknown;
+            };
+            path?: string;
+            poll?: components["schemas"]["AIPoll"];
+            preset: string;
+            /** @enum {string} */
+            protocol: "responses" | "chat" | "images_edits" | "images_generations" | "gemini_interactions" | "gemini_content" | "ark" | "byteplus" | "openrouter" | "async";
+            /** @enum {string} */
+            proxy: "direct" | "system";
+            result?: string;
+            revision: number;
+            roles: ("agent" | "vision" | "edit")[];
+            routing?: string[];
+            strict: boolean;
+            timeout: number;
+            tool_model?: string;
+            unit_price: number | null;
+        };
+        /** AIProviderUpdate */
+        AIProviderUpdate: {
+            clear_key?: boolean;
+            key?: string;
+            profile: components["schemas"]["AIProvider"];
+        };
+        /** AIProviders */
+        AIProviders: {
+            items: components["schemas"]["AIProvider"][];
+        };
+        /** AIQuality */
+        AIQuality: {
+            changed_pixels: number;
+            geometry: {
+                [key: string]: unknown;
+            };
+            mean_boundary_change: number;
+            mean_context_change: number;
+            outside_verified: boolean;
+            returned_height: number;
+            returned_width: number;
+            warnings: string[];
+        };
+        /** AIRegion */
+        AIRegion: {
+            confidence: number;
+            h: number;
+            /** @enum {string} */
+            kind: "watermark" | "signature" | "scene" | "speech" | "uncertain";
+            reason: string;
+            w: number;
+            x: number;
+            y: number;
+        };
+        /** AIRequestPreview */
+        AIRequestPreview: {
+            count?: number;
+            masked?: boolean;
+            parameters?: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            role: "agent" | "vision" | "edit";
+        };
+        /** AIRun */
+        AIRun: {
+            active_seconds: number;
+            answer: string;
+            approved_through: number;
+            budget: components["schemas"]["AIBudget"];
+            cost_unknown: boolean;
+            created_at: number;
+            currency?: string;
+            edit?: components["schemas"]["AIEdit"];
+            error?: components["schemas"]["AIProblem"];
+            fingerprint: string;
+            id: string;
+            index: number;
+            input_digest?: string;
+            /** @enum {string} */
+            kind: "manual" | "chat";
+            planner?: components["schemas"]["AITarget"];
+            prompt: string;
+            proposal?: components["schemas"]["AIProposal"];
+            review?: string;
+            revision: number;
+            scope: components["schemas"]["AIScope"];
+            session_id: string;
+            spent: number;
+            /** @enum {string} */
+            status: "planning" | "waiting_approval" | "running" | "paused" | "waiting_review" | "result_unknown" | "partial" | "failed" | "cancelled" | "succeeded";
+            steps: components["schemas"]["AIStep"][];
+            strict_disabled?: boolean;
+            updated_at: number;
+            used: number;
+        };
+        /** AIRunAction */
+        AIRunAction: {
+            /** @enum {string} */
+            action: "approve" | "configure" | "continue" | "retry" | "replan" | "fallback" | "pause" | "cancel" | "query";
+            budget?: components["schemas"]["AIBudget"];
+            edit?: components["schemas"]["AIEdit"];
+            fingerprint: string;
+            only_one?: boolean;
+            remember?: boolean;
+            revision: number;
+        };
+        /** AIRuns */
+        AIRuns: {
+            items: components["schemas"]["AIRun"][];
+        };
+        /** AIScope */
+        AIScope: {
+            asset_ids?: string[];
+            dataset_id?: string;
+            filter?: string;
+            stage?: string;
+            viewing_id?: string;
+        };
+        /** AIServiceError */
+        AIServiceError: {
+            code: string;
+            details: components["schemas"]["AIProblem"];
+            message: string;
+            request_id: string;
+        };
+        /** AISession */
+        AISession: {
+            created_at: number;
+            id: string;
+            status?: string | null;
+            title: string;
+            updated_at: number;
+        };
+        /** AISessions */
+        AISessions: {
+            items: components["schemas"]["AISession"][];
+        };
+        /** AIStep */
+        AIStep: {
+            args: {
+                [key: string]: unknown;
+            };
+            assets?: components["schemas"]["AIImageSnapshot"][];
+            cost?: number;
+            cursor: number;
+            edit?: components["schemas"]["AIEdit"];
+            inspecting?: string;
+            inspector?: components["schemas"]["AITarget"];
+            limit: number;
+            locations?: {
+                [key: string]: components["schemas"]["AIRegion"][];
+            };
+            output?: {
+                [key: string]: unknown;
+            };
+            pending_attempt?: string;
+            preview?: {
+                [key: string]: unknown;
+            };
+            references?: components["schemas"]["AIImageSnapshot"][];
+            remote_id?: string;
+            requests: number;
+            requires_approval: boolean;
+            retries?: number;
+            single?: components["schemas"]["AIEdit"];
+            status: string;
+            target?: components["schemas"]["AITarget"];
+            tool: string;
+            versions?: string[];
+            warnings?: string[];
+        };
+        /** AITarget */
+        AITarget: {
+            currency: string;
+            endpoint: string;
+            id: string;
+            model: string;
+            name: string;
+            preset: string;
+            /** @enum {string} */
+            protocol: "responses" | "chat" | "images_edits" | "images_generations" | "gemini_interactions" | "gemini_content" | "ark" | "byteplus" | "openrouter" | "async";
+            revision: number;
+            unit_price: number | null;
+        };
+        /** AITools */
+        AITools: {
+            items: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AITrace */
+        AITrace: {
+            approvals: components["schemas"]["AIApproval"][];
+            attempts: components["schemas"]["AIAttempt"][];
+            run: components["schemas"]["AIRun"];
+        };
+        /** AIVersionDecision */
+        AIVersionDecision: {
+            /** @enum {string} */
+            action: "adopt" | "reject" | "restore" | "undo";
+            items: components["schemas"]["AIImageDecision"][];
+        };
         /** AnchorRecommendation */
         AnchorRecommendation: {
             asset_id: string;
@@ -4771,6 +5536,8 @@ export interface components {
             hybrid_separator?: "newline" | "period";
             /** @enum {string} */
             hybrid_tags?: "full_cleaned" | "anchors_only";
+            /** @enum {string} */
+            image_source?: "effective" | "original";
             /** Include Captions */
             include_captions: boolean;
             include_metadata_jsonl?: boolean;
@@ -4877,6 +5644,8 @@ export interface components {
             hybrid_separator?: "newline" | "period";
             /** @enum {string} */
             hybrid_tags?: "full_cleaned" | "anchors_only";
+            /** @enum {string} */
+            image_source?: "effective" | "original";
             /**
              * Include Captions
              * @default true
@@ -5022,6 +5791,9 @@ export interface components {
             format: string;
             /** Height */
             height: number;
+            image_conflict?: boolean;
+            image_revision?: number;
+            image_version_id?: string;
             /**
              * Lifecycle State
              * @enum {string}
@@ -8984,6 +9756,453 @@ export interface operations {
             };
         };
     };
+    aiRuns: {
+        parameters: {
+            query?: {
+                session_id?: string;
+                dataset_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRuns"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiTrace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AITrace"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiAct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIRunAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRun"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AISessions"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiNewSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AINewSession"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AISession"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRuns"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiSend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRun"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiTools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AITools"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIModels"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProviders"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiSave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIProvider"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiRemove: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIDeleted"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiDiscover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIDiscovery"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIRequestPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
     auth_statuses_api_v1_auth_get: {
         parameters: {
             query?: {
@@ -10465,6 +11684,77 @@ export interface operations {
             };
         };
     };
+    aiContent: {
+        parameters: {
+            query?: {
+                version?: string;
+                rev?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiThumbnail: {
+        parameters: {
+            query?: {
+                version?: string;
+                rev?: number;
+                size?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_dataset_atlas_api_v1_datasets__dataset_id__atlas_get: {
         parameters: {
             query?: {
@@ -11570,6 +12860,176 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    aiEdits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRuns"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiNewEdit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIManualEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIRun"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiEditPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIEditPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIStep"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiVersions: {
+        parameters: {
+            query?: {
+                asset_id?: string;
+                run_id?: string;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIImageVersions"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
+                };
+            };
+        };
+    };
+    aiDecide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIVersionDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIDecided"];
+                };
+            };
+            /** @description Request rejected or suspended */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIErrorEnvelope"];
                 };
             };
         };

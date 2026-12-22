@@ -1,6 +1,1722 @@
 {
   "components": {
     "schemas": {
+      "AIApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "type": "number"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "run_id",
+          "revision",
+          "fingerprint",
+          "scope",
+          "created_at"
+        ],
+        "title": "AIApproval",
+        "type": "object"
+      },
+      "AIAttempt": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "received": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "remote_id": {
+            "type": "string"
+          },
+          "requested": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "sent": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step_index": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "step_index",
+          "asset_id",
+          "provider_id",
+          "revision",
+          "status",
+          "requested",
+          "sent",
+          "received",
+          "remote_id",
+          "error_code",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AIAttempt",
+        "type": "object"
+      },
+      "AIBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "max_cost": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "max_requests": {
+            "maximum": 20000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "seconds": {
+            "maximum": 86400,
+            "minimum": 5,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_requests",
+          "seconds"
+        ],
+        "title": "AIBudget",
+        "type": "object"
+      },
+      "AIDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "AIDecided",
+        "type": "object"
+      },
+      "AIDeleted": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "AIDeleted",
+        "type": "object"
+      },
+      "AIDiscovery": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AIDiscovery",
+        "type": "object"
+      },
+      "AIEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "locate",
+              "edit",
+              "workflow"
+            ],
+            "type": "string"
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "check": {
+            "type": "boolean"
+          },
+          "encoding": {
+            "enum": [
+              "json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "mask_mode": {
+            "enum": [
+              "local",
+              "binary",
+              "alpha",
+              "markup"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "local",
+              "whole"
+            ],
+            "type": "string"
+          },
+          "omit": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sample": {
+            "type": "integer"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/AIMask"
+          },
+          "selections": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AIMask"
+            },
+            "type": "object"
+          },
+          "vision_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "AIEdit",
+        "type": "object"
+      },
+      "AIEditPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/AIEdit"
+          }
+        },
+        "required": [
+          "asset_id",
+          "edit"
+        ],
+        "title": "AIEditPreview",
+        "type": "object"
+      },
+      "AIErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/AIServiceError"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "AIErrorEnvelope",
+        "type": "object"
+      },
+      "AIImageDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_risk": {
+            "type": "boolean"
+          },
+          "asset_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "version_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "version_id",
+          "revision"
+        ],
+        "title": "AIImageDecision",
+        "type": "object"
+      },
+      "AIImageDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_index": {
+            "type": "integer"
+          },
+          "inspection_attempt": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AITarget"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/AIQuality"
+          },
+          "received": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "requested": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "retries": {
+            "type": "integer"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/AIMask"
+          },
+          "sent": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "vision": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "vision_pending": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "quality",
+          "provider",
+          "prompt",
+          "requested",
+          "sent",
+          "received"
+        ],
+        "title": "AIImageDetail",
+        "type": "object"
+      },
+      "AIImageHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "previous_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "version_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "asset_id",
+          "revision",
+          "previous_id",
+          "version_id",
+          "created_at"
+        ],
+        "title": "AIImageHistory",
+        "type": "object"
+      },
+      "AIImageSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "content_version": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "original_sha256": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "version_id": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "source_id",
+          "version_id",
+          "revision",
+          "content_version",
+          "original_sha256",
+          "sha256",
+          "width",
+          "height"
+        ],
+        "title": "AIImageSnapshot",
+        "type": "object"
+      },
+      "AIImageVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "attempt_id": {
+            "type": "string"
+          },
+          "base_content_version": {
+            "type": "integer"
+          },
+          "base_revision": {
+            "type": "integer"
+          },
+          "base_sha256": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "current_id": {
+            "type": "string"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/AIImageDetail"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "accepted",
+              "rejected",
+              "candidate",
+              "risk"
+            ],
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "dataset_id",
+          "asset_id",
+          "run_id",
+          "attempt_id",
+          "parent_id",
+          "base_content_version",
+          "base_sha256",
+          "base_revision",
+          "sha256",
+          "size_bytes",
+          "width",
+          "height",
+          "state",
+          "detail",
+          "created_at",
+          "current_id",
+          "revision",
+          "current"
+        ],
+        "title": "AIImageVersion",
+        "type": "object"
+      },
+      "AIImageVersions": {
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/AIImageHistory"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AIImageVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "history"
+        ],
+        "title": "AIImageVersions",
+        "type": "object"
+      },
+      "AIManualEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/AIEdit"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AIScope"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "edit"
+        ],
+        "title": "AIManualEdit",
+        "type": "object"
+      },
+      "AIMask": {
+        "additionalProperties": false,
+        "properties": {
+          "feather": {
+            "maximum": 128,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "strokes": {
+            "items": {
+              "$ref": "#/components/schemas/AIMaskStroke"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "strokes",
+          "feather"
+        ],
+        "title": "AIMask",
+        "type": "object"
+      },
+      "AIMaskPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "AIMaskPoint",
+        "type": "object"
+      },
+      "AIMaskStroke": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "rect",
+              "brush",
+              "erase",
+              "invert"
+            ],
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/AIMaskPoint"
+            },
+            "type": "array"
+          },
+          "radius": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AIMaskStroke",
+        "type": "object"
+      },
+      "AIMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AIScope"
+          }
+        },
+        "required": [
+          "prompt",
+          "scope"
+        ],
+        "title": "AIMessage",
+        "type": "object"
+      },
+      "AIModel": {
+        "additionalProperties": false,
+        "properties": {
+          "defaults": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "deprecated": {
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "gpt",
+              "gemini",
+              "seedream",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mask": {
+            "type": "string"
+          },
+          "max_inputs": {
+            "type": "integer"
+          },
+          "max_pixels": {
+            "type": "integer"
+          },
+          "parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "protocol": {
+            "enum": [
+              "responses",
+              "chat",
+              "images_edits",
+              "images_generations",
+              "gemini_interactions",
+              "gemini_content",
+              "ark",
+              "byteplus",
+              "openrouter",
+              "async"
+            ],
+            "type": "string"
+          },
+          "quality": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sizes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "protocol",
+          "family",
+          "sizes",
+          "max_inputs",
+          "max_pixels",
+          "mask",
+          "defaults",
+          "parameters"
+        ],
+        "title": "AIModel",
+        "type": "object"
+      },
+      "AIModels": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AIModel"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "items"
+        ],
+        "title": "AIModels",
+        "type": "object"
+      },
+      "AINewSession": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        },
+        "title": "AINewSession",
+        "type": "object"
+      },
+      "AIPoll": {
+        "additionalProperties": false,
+        "properties": {
+          "failed": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "success": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "id",
+          "status",
+          "success",
+          "failed",
+          "result",
+          "interval"
+        ],
+        "title": "AIPoll",
+        "type": "object"
+      },
+      "AIProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "http": {
+            "type": "integer"
+          },
+          "parameter": {
+            "type": "string"
+          },
+          "retry_after": {
+            "type": "string"
+          },
+          "uncertain": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AIProblem",
+        "type": "object"
+      },
+      "AIProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {},
+          "before": {},
+          "impact": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "parameter": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "impact"
+        ],
+        "title": "AIProposal",
+        "type": "object"
+      },
+      "AIProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "enum": [
+              "none",
+              "bearer",
+              "google",
+              "header"
+            ],
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "capabilities": {
+            "additionalProperties": {
+              "enum": [
+                "verified",
+                "rejected",
+                "suspected_ignored",
+                "unknown",
+                "official"
+              ],
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "concurrency": {
+            "type": "integer"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "CNY",
+              "EUR"
+            ],
+            "type": "string"
+          },
+          "encoding": {
+            "enum": [
+              "json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "env": {
+            "type": "string"
+          },
+          "has_key": {
+            "type": "boolean"
+          },
+          "header": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "list_path": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "omit": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "path": {
+            "type": "string"
+          },
+          "poll": {
+            "$ref": "#/components/schemas/AIPoll"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "responses",
+              "chat",
+              "images_edits",
+              "images_generations",
+              "gemini_interactions",
+              "gemini_content",
+              "ark",
+              "byteplus",
+              "openrouter",
+              "async"
+            ],
+            "type": "string"
+          },
+          "proxy": {
+            "enum": [
+              "direct",
+              "system"
+            ],
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "roles": {
+            "items": {
+              "enum": [
+                "agent",
+                "vision",
+                "edit"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "routing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "strict": {
+            "type": "boolean"
+          },
+          "timeout": {
+            "type": "integer"
+          },
+          "tool_model": {
+            "type": "string"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "base_url",
+          "protocol",
+          "model",
+          "preset",
+          "auth",
+          "has_key",
+          "proxy",
+          "concurrency",
+          "timeout",
+          "unit_price",
+          "currency",
+          "parameters",
+          "strict",
+          "roles"
+        ],
+        "title": "AIProvider",
+        "type": "object"
+      },
+      "AIProviderUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "clear_key": {
+            "type": "boolean"
+          },
+          "key": {
+            "maxLength": 8192,
+            "type": "string",
+            "writeOnly": true
+          },
+          "profile": {
+            "$ref": "#/components/schemas/AIProvider"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "title": "AIProviderUpdate",
+        "type": "object"
+      },
+      "AIProviders": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AIProvider"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AIProviders",
+        "type": "object"
+      },
+      "AIQuality": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_pixels": {
+            "type": "integer"
+          },
+          "geometry": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "mean_boundary_change": {
+            "type": "number"
+          },
+          "mean_context_change": {
+            "type": "number"
+          },
+          "outside_verified": {
+            "type": "boolean"
+          },
+          "returned_height": {
+            "type": "integer"
+          },
+          "returned_width": {
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "geometry",
+          "returned_width",
+          "returned_height",
+          "changed_pixels",
+          "outside_verified",
+          "mean_context_change",
+          "mean_boundary_change",
+          "warnings"
+        ],
+        "title": "AIQuality",
+        "type": "object"
+      },
+      "AIRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "type": "number"
+          },
+          "h": {
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "watermark",
+              "signature",
+              "scene",
+              "speech",
+              "uncertain"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "w": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h",
+          "kind",
+          "confidence",
+          "reason"
+        ],
+        "title": "AIRegion",
+        "type": "object"
+      },
+      "AIRequestPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "masked": {
+            "type": "boolean"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "role": {
+            "enum": [
+              "agent",
+              "vision",
+              "edit"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "AIRequestPreview",
+        "type": "object"
+      },
+      "AIRun": {
+        "additionalProperties": false,
+        "properties": {
+          "active_seconds": {
+            "type": "number"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "approved_through": {
+            "type": "integer"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "cost_unknown": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/AIEdit"
+          },
+          "error": {
+            "$ref": "#/components/schemas/AIProblem"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "input_digest": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "manual",
+              "chat"
+            ],
+            "type": "string"
+          },
+          "planner": {
+            "$ref": "#/components/schemas/AITarget"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/AIProposal"
+          },
+          "review": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AIScope"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "spent": {
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "planning",
+              "waiting_approval",
+              "running",
+              "paused",
+              "waiting_review",
+              "result_unknown",
+              "partial",
+              "failed",
+              "cancelled",
+              "succeeded"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/AIStep"
+            },
+            "type": "array"
+          },
+          "strict_disabled": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "number"
+          },
+          "used": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "kind",
+          "status",
+          "revision",
+          "fingerprint",
+          "created_at",
+          "updated_at",
+          "prompt",
+          "answer",
+          "scope",
+          "budget",
+          "used",
+          "spent",
+          "cost_unknown",
+          "steps",
+          "index",
+          "approved_through",
+          "active_seconds"
+        ],
+        "title": "AIRun",
+        "type": "object"
+      },
+      "AIRunAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "approve",
+              "configure",
+              "continue",
+              "retry",
+              "replan",
+              "fallback",
+              "pause",
+              "cancel",
+              "query"
+            ],
+            "type": "string"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/AIBudget"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/AIEdit"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "only_one": {
+            "type": "boolean"
+          },
+          "remember": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "revision",
+          "fingerprint"
+        ],
+        "title": "AIRunAction",
+        "type": "object"
+      },
+      "AIRuns": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AIRun"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AIRuns",
+        "type": "object"
+      },
+      "AIScope": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "viewing_id": {
+            "type": "string"
+          }
+        },
+        "title": "AIScope",
+        "type": "object"
+      },
+      "AIServiceError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "details": {
+            "$ref": "#/components/schemas/AIProblem"
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id",
+          "details"
+        ],
+        "title": "AIServiceError",
+        "type": "object"
+      },
+      "AISession": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AISession",
+        "type": "object"
+      },
+      "AISessions": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AISession"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AISessions",
+        "type": "object"
+      },
+      "AIStep": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/AIImageSnapshot"
+            },
+            "type": "array"
+          },
+          "cost": {
+            "type": "number"
+          },
+          "cursor": {
+            "type": "integer"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/AIEdit"
+          },
+          "inspecting": {
+            "type": "string"
+          },
+          "inspector": {
+            "$ref": "#/components/schemas/AITarget"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "locations": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/AIRegion"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "output": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "pending_attempt": {
+            "type": "string"
+          },
+          "preview": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/AIImageSnapshot"
+            },
+            "type": "array"
+          },
+          "remote_id": {
+            "type": "string"
+          },
+          "requests": {
+            "type": "integer"
+          },
+          "requires_approval": {
+            "type": "boolean"
+          },
+          "retries": {
+            "type": "integer"
+          },
+          "single": {
+            "$ref": "#/components/schemas/AIEdit"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/AITarget"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "requires_approval",
+          "status",
+          "cursor",
+          "limit",
+          "requests"
+        ],
+        "title": "AIStep",
+        "type": "object"
+      },
+      "AITarget": {
+        "additionalProperties": false,
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "responses",
+              "chat",
+              "images_edits",
+              "images_generations",
+              "gemini_interactions",
+              "gemini_content",
+              "ark",
+              "byteplus",
+              "openrouter",
+              "async"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "model",
+          "preset",
+          "protocol",
+          "endpoint",
+          "unit_price",
+          "currency"
+        ],
+        "title": "AITarget",
+        "type": "object"
+      },
+      "AITools": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AITools",
+        "type": "object"
+      },
+      "AITrace": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals": {
+            "items": {
+              "$ref": "#/components/schemas/AIApproval"
+            },
+            "type": "array"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AIAttempt"
+            },
+            "type": "array"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AIRun"
+          }
+        },
+        "required": [
+          "run",
+          "approvals",
+          "attempts"
+        ],
+        "title": "AITrace",
+        "type": "object"
+      },
+      "AIVersionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "adopt",
+              "reject",
+              "restore",
+              "undo"
+            ],
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AIImageDecision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "items"
+        ],
+        "title": "AIVersionDecision",
+        "type": "object"
+      },
       "AnchorRecommendation": {
         "properties": {
           "asset_id": {
@@ -6073,6 +7789,13 @@
             ],
             "type": "string"
           },
+          "image_source": {
+            "enum": [
+              "effective",
+              "original"
+            ],
+            "type": "string"
+          },
           "include_captions": {
             "title": "Include Captions",
             "type": "boolean"
@@ -6380,6 +8103,13 @@
             "enum": [
               "full_cleaned",
               "anchors_only"
+            ],
+            "type": "string"
+          },
+          "image_source": {
+            "enum": [
+              "effective",
+              "original"
             ],
             "type": "string"
           },
@@ -6770,6 +8500,15 @@
             "minimum": 0.0,
             "title": "Height",
             "type": "integer"
+          },
+          "image_conflict": {
+            "type": "boolean"
+          },
+          "image_revision": {
+            "type": "integer"
+          },
+          "image_version_id": {
+            "type": "string"
           },
           "lifecycle_state": {
             "enum": [
@@ -20267,6 +22006,541 @@
         "summary": "Root"
       }
     },
+    "/api/v1/agent/runs": {
+      "get": {
+        "operationId": "aiRuns",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dataset_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRuns"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Find persisted plans by dataset or conversation"
+      }
+    },
+    "/api/v1/agent/runs/{run_id}": {
+      "get": {
+        "operationId": "aiTrace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AITrace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Read plan, approvals and redacted request traces"
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/actions": {
+      "post": {
+        "operationId": "aiAct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIRunAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Approve, revise, pause, query or stop a plan"
+      }
+    },
+    "/api/v1/agent/sessions": {
+      "get": {
+        "operationId": "aiSessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AISessions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "List recent conversations"
+      },
+      "post": {
+        "operationId": "aiNewSession",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AINewSession"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AISession"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Create an assistant session"
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}": {
+      "get": {
+        "operationId": "aiSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRuns"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Read conversation history"
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/messages": {
+      "post": {
+        "operationId": "aiSend",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Send a user message to the selected planner"
+      }
+    },
+    "/api/v1/agent/tools": {
+      "get": {
+        "operationId": "aiTools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AITools"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Inspect tool schemas and approval requirements"
+      }
+    },
+    "/api/v1/ai/models": {
+      "get": {
+        "operationId": "aiCatalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIModels"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Versioned model capability presets"
+      }
+    },
+    "/api/v1/ai/providers": {
+      "get": {
+        "operationId": "aiProviders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProviders"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "List sanitized model profiles"
+      },
+      "post": {
+        "operationId": "aiSave",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIProviderUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIProvider"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Save a versioned service profile"
+      }
+    },
+    "/api/v1/ai/providers/{provider_id}": {
+      "delete": {
+        "operationId": "aiRemove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Remove the selected profile and its credential"
+      }
+    },
+    "/api/v1/ai/providers/{provider_id}/discover": {
+      "post": {
+        "operationId": "aiDiscover",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDiscovery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Test model list access without sending images"
+      }
+    },
+    "/api/v1/ai/providers/{provider_id}/preview": {
+      "post": {
+        "operationId": "aiPreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIRequestPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Preview sanitized request fields locally"
+      }
+    },
     "/api/v1/auth": {
       "get": {
         "operationId": "auth_statuses_api_v1_auth_get",
@@ -22832,6 +25106,140 @@
         "summary": "Patch Dataset"
       }
     },
+    "/api/v1/datasets/{dataset_id}/assets/{asset_id}/content": {
+      "get": {
+        "operationId": "aiContent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "rev",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Read a dataset-scoped image content"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/assets/{asset_id}/thumbnail": {
+      "get": {
+        "operationId": "aiThumbnail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "rev",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Read a dataset-scoped image thumbnail"
+      }
+    },
     "/api/v1/datasets/{dataset_id}/atlas": {
       "get": {
         "operationId": "get_dataset_atlas_api_v1_datasets__dataset_id__atlas_get",
@@ -24552,6 +26960,238 @@
           }
         },
         "summary": "Start Dataset Hashing"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/image-edits": {
+      "get": {
+        "operationId": "aiEdits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRuns"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "List dataset edit runs"
+      },
+      "post": {
+        "operationId": "aiNewEdit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIManualEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Prepare a manual edit for explicit approval"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/image-edits/preview": {
+      "post": {
+        "operationId": "aiEditPreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIEditPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIStep"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Validate mask and preview the local crop"
+      }
+    },
+    "/api/v1/datasets/{dataset_id}/image-versions": {
+      "get": {
+        "operationId": "aiVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asset_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIImageVersions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Read image candidates, heads and adoption history"
+      },
+      "post": {
+        "operationId": "aiDecide",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIVersionDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDecided"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request rejected or suspended"
+          }
+        },
+        "summary": "Adopt, reject, undo or restore private versions"
       }
     },
     "/api/v1/datasets/{dataset_id}/members": {
