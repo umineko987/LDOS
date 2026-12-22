@@ -2,6 +2,7 @@ package datasetstages
 
 import (
 	"context"
+	"ldos/backend/internal/datasetimages"
 	"path"
 	"slices"
 	"strings"
@@ -101,6 +102,10 @@ func (s *Service) DedupGroups(ctx context.Context, id string, o PageOptions) (Ro
 	if e != nil {
 		return nil, e
 	}
+	heads, e := s.versionedThumbnails(ctx, id)
+	if e != nil {
+		return nil, e
+	}
 	items := []Row{}
 	for _, g := range selected {
 		rows, e := s.deps.Store.QueryRows(ctx, "SELECT i.*,"+assetColumns+" FROM gallery_review_images i LEFT JOIN gallery_assets a ON a.id=i.id WHERE i.review_id=? AND i.group_id=? ORDER BY i.ordinal", rid, g["id"])
@@ -111,6 +116,9 @@ func (s *Service) DedupGroups(ctx context.Context, id string, o PageOptions) (Ro
 		suggested := []string{}
 		for _, r := range rows {
 			m := member(rid, r, decisions)
+			if url := heads[text(m["asset_id"])]; url != "" {
+				m["thumbnail_url"] = url
+			}
 			members = append(members, m)
 			if truth(m["recommended"]) {
 				suggested = append(suggested, text(m["asset_id"]))
@@ -157,6 +165,10 @@ func (s *Service) CleanItems(ctx context.Context, id string, o PageOptions) (Row
 	if e != nil {
 		return nil, e
 	}
+	heads, e := s.versionedThumbnails(ctx, id)
+	if e != nil {
+		return nil, e
+	}
 	items := []Row{}
 	for _, r := range rows {
 		if o.State == "pending" && truth(r["decided"]) || o.State == "decided" && !truth(r["decided"]) {
@@ -167,6 +179,9 @@ func (s *Service) CleanItems(ctx context.Context, id string, o PageOptions) (Row
 			continue
 		}
 		m := member(rid, r, decisions)
+		if url := heads[text(m["asset_id"])]; url != "" {
+			m["thumbnail_url"] = url
+		}
 		m["group_id"] = r["group_id"]
 		m["group_kind"] = r["kind"]
 		m["automatic"] = strings.HasPrefix(text(r["kind"]), "auto_")
@@ -177,4 +192,16 @@ func (s *Service) CleanItems(ctx context.Context, id string, o PageOptions) (Row
 	total := len(items)
 	items = items[min(o.Offset, total):min(o.Offset+o.Limit, total)]
 	return Row{"run_id": run["run_id"], "review_id": rid, "total": total, "offset": o.Offset, "limit": o.Limit, "items": items}, nil
+}
+
+func (s *Service) versionedThumbnails(ctx context.Context, id string) (map[string]string, error) {
+	rows, e := s.deps.Store.QueryRows(ctx, "SELECT asset_id,revision AS image_revision FROM dataset_image_heads WHERE dataset_id=?", id)
+	if e != nil {
+		return nil, e
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		out[text(r["asset_id"])] = datasetimages.ThumbnailURL(id, r)
+	}
+	return out, nil
 }

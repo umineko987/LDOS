@@ -323,3 +323,24 @@ func (s *Service) finishJob(id string, failed bool) {
 		s.deps.Jobs.Finish(id, activity.FinishOptions{Status: status})
 	}
 }
+
+// DatasetTags projects the same private overlay as the tag studio, including
+// selected members that may be outside the final export stage. The dataset
+// caller has already resolved the scoped membership before requesting tags.
+func (s *Service) DatasetTags(ctx context.Context, id string, assets []string) ([]Row, error) {
+	if _, e := s.dataset(ctx, id); e != nil {
+		return nil, e
+	}
+	owner := captionOwner{id: id}
+	entries, e := s.readForOwner(ctx, owner, assets)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]Row, 0, len(assets))
+	for _, aid := range assets {
+		if v, ok := entries[aid]; ok {
+			out = append(out, owner.entryProjection(v))
+		}
+	}
+	return out, nil
+}
