@@ -4,7 +4,9 @@ import { mockApi } from "./fixtures/api";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { FakeExports, fakeDesktopHost, hostCalls } from "./fixtures/exports";
+import { FakeGalleryStudio } from "./fixtures/gallery-studio";
 import { job, mockJobs, sseBody } from "./fixtures/jobs";
+import { FakeLibrary } from "./fixtures/library";
 import { expect, test } from "./fixtures/test";
 
 async function setup(page: Page, prepare?: (exports: FakeExports) => void, config?: Record<string, unknown>) {
@@ -14,10 +16,11 @@ async function setup(page: Page, prepare?: (exports: FakeExports) => void, confi
   const exports = new FakeExports(datasets, id);
   prepare?.(exports);
   await exports.install(page);
-  return { id, exports };
+  return { id, exports, datasets };
 }
 
 test("kohya 布局：选目录、预览计划、开始导出，完成后在文件管理器中打开", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await fakeDesktopHost(page, { directory: "/home/me/train" });
   const { id, exports } = await setup(page);
   await page.goto(`/#/datasets/${id}/export`);
@@ -27,6 +30,7 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
   await expect(page.getByTestId("export-trigger")).toHaveValue("alice");
   await expect(page.getByTestId("export-issue")).toHaveText("先选导出目录。");
   await expect(page.getByTestId("export-preview")).toBeDisabled();
+  await expect(page.getByTestId("export-copy-hint")).toContainText("独立副本");
 
   await page.getByTestId("export-pick").click();
   await expect(page.getByTestId("export-target")).toHaveValue("/home/me/train");
@@ -37,12 +41,17 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
 
   // 预览不是必需的，也不会写文件；它列出文件树和标注样例。
   await expect(page.getByTestId("export-start")).toBeEnabled();
+  await page.getByTestId("export-history").scrollIntoViewIfNeeded();
   await page.getByTestId("export-preview").click();
   const plan = page.getByTestId("export-plan");
   await expect(plan.getByTestId("export-plan-output")).toHaveText("/home/me/train/12_alice");
   await expect(plan.getByTestId("export-plan-stats")).toContainText("6 张图 · 6 个标注");
   await expect(plan.getByTestId("export-plan-caption")).toHaveText("alice, 1girl, solo");
   await expect(plan.getByTestId("export-plan-tree")).toContainText("12_alice/0001.png");
+  await expect(plan.getByTestId("export-plan-output")).toBeInViewport({ ratio: 1 });
+  await expect(plan.getByTestId("export-plan-stats")).toBeInViewport({ ratio: 1 });
+  await expect(plan.getByTestId("export-plan-caption")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("export-preflight")).toBeVisible();
   expect(exports.requests.at(-1)).toMatchObject({
     dry_run: true,
     target_path: "/home/me/train",
@@ -69,8 +78,10 @@ test("kohya 布局：选目录、预览计划、开始导出，完成后在文�
   // 进度：先是 4 / 6，再到完成。
   const current = page.getByTestId("export-current");
   await expect(current.getByTestId("export-progress-count")).toHaveText("4 / 6", { timeout: 10_000 });
+  await expect(current.getByTestId("export-progress-count")).toBeInViewport({ ratio: 1 });
   await expect(current).toHaveAttribute("data-status", "succeeded", { timeout: 10_000 });
   await expect(current.getByTestId("export-status")).toHaveText("完成");
+  await expect(current.getByTestId("export-reveal")).toBeInViewport({ ratio: 1 });
 
   await current.getByTestId("export-reveal").click();
   await expect.poll(() => hostCalls(page)).toContainEqual({ command: "Host.RevealInFileManager", args: ["/home/me/train/12_alice"] });
@@ -194,6 +205,155 @@ test("从采集直接去导出，不跑中间阶段也不预览", async ({ page 
   expect(exports.requests).toEqual([expect.objectContaining({ dry_run: false, target_path: "/home/me/train" })]);
 });
 
+test("直接导出发现自动排除图重新纳入时只打开预览，清单变化后必须再次确认", async ({ page }) => {
+  const { id, exports } = await setup(page);
+  const [first, second, third] = exports.plan({ target_path: "/out" }).items;
+  exports.reintroduced = [
+    { ...first!, stages: ["clean"] },
+    { ...second!, stages: ["clean", "dedup"] },
+  ];
+  await page.goto(`/#/datasets/${id}/export`);
+  await page.getByTestId("export-target").fill("/out");
+  await expect(page.getByTestId("export-preflight")).not.toHaveAttribute("data-status", "loading");
+  const start = page.getByTestId("export-start");
+  const review = page.getByTestId("export-reintroduced");
+  const approve = review.getByRole("checkbox");
+  await start.click();
+  await expect(review).toContainText("2 张曾被自动排除");
+  await expect(review.locator("li")).toHaveCount(2);
+  await expect(review).toContainText(first!.name);
+  await expect(review).toContainText(second!.source_relative_path);
+  await expect(review).toContainText("清洗 · 去重");
+  await expect(start).toBeDisabled();
+  expect(exports.requests.map(({ dry_run }) => dry_run)).toEqual([false, true]);
+  expect(exports.requests[0]?.preview_token).toBeUndefined();
+  expect(exports.records).toHaveLength(0);
+
+  await approve.click();
+  await expect(start).toBeEnabled();
+  // 后端变化未推送，数量不变，但实际重新纳入的图片已经不同。
+  exports.reintroduced[0] = { ...third!, stages: ["dedup"] };
+  await start.click();
+  await expect(review).toContainText(third!.name);
+  await expect(review).not.toContainText(first!.name);
+  await expect(approve).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  expect(exports.records).toHaveLength(0);
+  expect(exports.requests.map(({ dry_run }) => dry_run)).toEqual([false, true, false, true]);
+  expect(exports.requests[2]?.preview_token).toBeTruthy();
+  await approve.click();
+  await start.click();
+  await expect(page.getByTestId("export-current")).toBeVisible();
+  expect(exports.requests.at(-1)?.preview_token).not.toBe(exports.requests[2]?.preview_token);
+  expect(exports.records).toHaveLength(1);
+});
+
+test("预览中的重新纳入确认不跨选项、预览和图片版本复用", async ({ page }) => {
+  const { id, exports } = await setup(page);
+  exports.reintroduced = [{ ...exports.plan({ target_path: "/out" }).items[0]!, stages: ["clean"] }];
+  const changed = Promise.withResolvers<void>();
+  await page.route((url) => url.pathname === "/api/v1/events", async (route) => {
+    await changed.promise;
+    await route.fulfill({ contentType: "text/event-stream", body: sseBody([
+      { event: "dataset.updated", id: "e-1", data: { dataset_id: id, reason: "image_adopt" } },
+    ]) });
+  }, { times: 1 });
+  await page.goto(`/#/datasets/${id}/export`);
+  await page.getByTestId("export-target").fill("/out");
+  await expect(page.getByTestId("export-preflight")).not.toHaveAttribute("data-status", "loading");
+  const start = page.getByTestId("export-start");
+  const preview = page.getByTestId("export-preview");
+  const approve = page.getByTestId("export-approve-reintroduced");
+  const original = page.getByTestId("export-original-images");
+  await preview.click();
+  await expect(approve).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  await approve.click();
+  await expect(start).toBeEnabled();
+  await original.click();
+  await expect(approve).toBeDisabled();
+  await expect(approve).not.toBeChecked();
+  await original.click();
+  await expect(approve).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  await approve.click();
+  await preview.click();
+  await expect(approve).not.toBeChecked();
+  await approve.click();
+  await expect(start).toBeEnabled();
+  changed.resolve();
+  await expect(page.getByTestId("export-plan")).toHaveAttribute("data-stale", "true");
+  await expect(approve).not.toBeChecked();
+  await start.click();
+  await expect(approve).toBeEnabled();
+  await expect(approve).not.toBeChecked();
+  await expect(start).toBeDisabled();
+  expect(exports.records).toHaveLength(0);
+  expect(exports.requests.map(({ dry_run }) => dry_run)).toEqual([true, true, false, true]);
+  expect(exports.requests[2]?.preview_token).toBeUndefined();
+});
+
+test("重新纳入清单可核对文件树样例以外的图片", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "多页", trigger_word: "alice", members: 101 });
+  await datasets.install(page);
+  const exports = new FakeExports(datasets, id);
+  exports.reintroduced = datasets.datasets.get(id)!.members.map(({ asset_id, name, relative_path }) => ({
+    asset_id, name, source_relative_path: relative_path, stages: ["dedup"],
+  }));
+  await exports.install(page);
+  await page.goto(`/#/datasets/${id}/export`);
+  await page.getByTestId("export-target").fill("/out");
+  await page.getByTestId("export-preview").click();
+  const review = page.getByTestId("export-reintroduced");
+  await expect(review).toContainText("101 张曾被自动排除");
+  const next = review.getByRole("button", { name: "下一页" });
+  await next.click();
+  await next.click();
+  await expect(review).toContainText("多页-101.png");
+  await expect(page.getByTestId("export-plan-tree")).not.toContainText("多页-101.png");
+  await expect(next).toBeDisabled();
+  await expect(page.getByTestId("export-start")).toBeDisabled();
+  exports.reintroduced = exports.reintroduced.slice(0, 1);
+  await page.getByTestId("export-preview").click();
+  await expect(review.locator("li")).toHaveCount(1);
+  await expect(review.locator("li")).toContainText("多页-001.png");
+  await expect(next).toHaveCount(0);
+});
+
+for (const { title, history, draft } of [
+  { title: "无历史时清空", history: [], draft: "" },
+  { title: "恢复进入页面时的历史默认值", history: ["old", "previous"], draft: "" },
+  { title: "保留导出页手动输入", history: ["old"], draft: "local-only" },
+]) {
+  test(`撤销首次工作室黑名单后${title}`, async ({ page }) => {
+    const { id, exports, datasets } = await setup(page, (fake) => {
+      if (history.length) fake.add({ body: { target_path: "/out", tag_blacklist: history }, status: "succeeded" });
+    }, { tag_blacklist: ["watermark"] });
+    const reset = Promise.withResolvers<void>();
+    await page.route((url) => url.pathname === "/api/v1/events", async (route) => {
+      await reset.promise;
+      await route.fulfill({ contentType: "text/event-stream", body: sseBody([
+        { event: "dataset.updated", id: "e-1", data: { dataset_id: id, reason: "updated" } },
+      ]) });
+    }, { times: 1 });
+    await page.goto(`/#/datasets/${id}/export`);
+    await page.getByTestId("export-caption-options").click();
+    const field = page.getByTestId("export-blacklist");
+    await expect(field).toHaveValue("watermark");
+    if (!history.length) await page.getByTestId("export-target").fill("/out");
+    if (draft) await field.fill(draft);
+    const dataset = datasets.datasets.get(id)!;
+    delete dataset.config.tag_blacklist;
+    dataset.trigger_word = "refreshed";
+    reset.resolve();
+    await expect(page.getByTestId("dataset-trigger")).toHaveText("refreshed");
+    await expect(field).toHaveValue(draft || history.join(", "));
+    await page.getByTestId("export-preview").click();
+    await expect.poll(() => exports.requests.at(-1)?.tag_blacklist).toEqual(draft ? [draft] : history);
+  });
+}
+
 test("黑名单默认取标签工作室存的，手动改过以后照用户的", async ({ page }) => {
   const { id, exports } = await setup(page, undefined, { tag_blacklist: ["watermark", "text"] });
   await page.goto(`/#/datasets/${id}/export`);
@@ -304,10 +464,54 @@ test("D03 同名成品分别指向自己的目录，历史记录缺少定位时�
   const links = page.getByTestId("export-review-copy");
   await expect(links).toHaveCount(3);
   expect(await links.evaluateAll((items) => items.map((item) => item.getAttribute("href")))).toEqual([
-    "#/library/parent/review?directory=actual-child",
-    "#/library/source-2/review?directory=root-2",
-    "#/library/source-1/review?directory=root-1",
+    "#/library/parent/review?directory=actual-child&export=exp3",
+    "#/library/source-2/review?directory=root-2&export=exp2",
+    "#/library/source-1/review?directory=root-1&export=exp1",
   ]);
+});
+
+test("回到进行中的导出：完成后保留输入和检查位置，审查前重新核实副本目录", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "训练集", rootPath: "/out", tree: { "10_alice": 6, "old/10_alice": 1, old: 0 } });
+  await library.install(page);
+  await new FakeGalleryStudio(library).install(page);
+  const { id, exports } = await setup(page, (fake) => {
+    fake.step = 0;
+    for (let i = 0; i < 8; i++) fake.add({ body: { target_path: `/history/${i}` }, status: "succeeded" });
+    fake.add({ body: { target_path: "/out" }, status: "running" });
+  });
+  const record = exports.records[0]!;
+  await mockApi(page, "get", "/api/v1/exports/{export_id}", () => ({ body: record }));
+  await page.goto(`/#/datasets/${id}/export`);
+  const current = page.getByTestId("export-current");
+  await expect(current).toHaveAttribute("data-status", "running");
+  const last = page.getByTestId("export-record").last();
+  await last.scrollIntoViewIfNeeded();
+  const target = page.getByTestId("export-target");
+  await expect(target).toHaveValue("/out");
+  await target.fill("/out/next");
+  record.gallery_location = { source_id: source.sourceId, directory_id: source.directories["10_alice"]! };
+  exports.step = 6;
+  await expect(current).toHaveAttribute("data-status", "succeeded", { timeout: 10_000 });
+  await expect(current.getByTestId("export-output")).toHaveText("/out/10_alice");
+  await expect(current.getByTestId("export-result-stats")).toContainText("6 张图");
+  await expect(current.getByTestId("export-review-copy")).toBeInViewport({ ratio: 1 });
+  await expect(last).toBeInViewport();
+  await expect(target).toHaveValue("/out/next");
+  await expect(target).toBeFocused();
+
+  await current.getByTestId("export-review-copy").click();
+  const scope = page.getByTestId("studio-gallery-edit-scope");
+  await expect(scope).toHaveText("正在直接编辑导出副本");
+  await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "6");
+
+  // 同一来源同名文件夹，地址中的导出 ID 不能证明它也是副本。
+  const verified = page.waitForResponse((res) => res.url().endsWith(`/exports/${record.export_id}`));
+  await page.goto(`/#/library/${source.sourceId}/review?directory=${source.directories["old/10_alice"]}&export=${record.export_id}`);
+  await (await verified).finished();
+  await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "1");
+  await expect(scope).toHaveText("正在直接编辑当前来源文件");
 });
 
 test("D04 看过体检后，采集 X 排除和恢复都实际发送请求", async ({ page }) => {
@@ -373,7 +577,7 @@ test("D05 成员与标注变化后旧预览过期，仍可直接按当前成员�
   await expect(plan).toHaveAttribute("data-stale", "true");
   await preview.click();
   await expect(plan.getByTestId("export-plan-stats")).toContainText("3 张图");
-  dataset.excluded.add(assetId);
+  dataset.members[0]!.decisions.push({ stage: "collect", decision: "exclude", reason: "", origin: "user" });
   gates[2]!.resolve();
   await expect(page.locator('[data-stage="export"] [data-count]')).toHaveText("2");
   await expect(plan).toHaveAttribute("data-stale", "true");

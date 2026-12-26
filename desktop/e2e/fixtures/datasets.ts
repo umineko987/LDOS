@@ -21,6 +21,10 @@ type Root = Schemas["DatasetRootResponse"];
 const STAGES: readonly Stage[] = ["collect", "clean", "dedup", "tag", "export"];
 const TIME = 1_760_000_000;
 
+function entersStage(member: Member, index: number) {
+  return !member.decisions.some((row) => row.decision === "exclude" && STAGES.indexOf(row.stage) < index);
+}
+
 /** 1×1 的灰色 PNG，缩略图和原图都用它。 */
 export const PIXEL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -37,8 +41,6 @@ interface FakeDataset {
   readonly roots: Root[];
   members: Member[];
   config: Record<string, unknown>;
-  /** 采集段被排除的 asset_id。 */
-  readonly excluded: Set<string>;
 }
 
 export interface FakeDatasetInit {
@@ -79,7 +81,6 @@ export class FakeDatasets {
       roots: [],
       members: [],
       config: { ...init.config },
-      excluded: new Set(),
     });
     if (init.members) this.attachFolder(dataset_id, `/data/${init.name}`, init.members);
     return dataset_id;
@@ -128,16 +129,27 @@ export class FakeDatasets {
     return root;
   }
 
+  kept(id: string): Member[] {
+    return this.require(id).members.filter((member) => entersStage(member, STAGES.length));
+  }
+
   funnel(id: string): Schemas["DatasetFunnelResponse"] {
     const dataset = this.require(id);
     let input = dataset.members.length;
-    const stages = STAGES.map((stage): Schemas["DatasetFunnelStageResponse"] => {
-      const excluded = stage === "collect" ? dataset.excluded.size : 0;
+    const stages = STAGES.map((stage, index): Schemas["DatasetFunnelStageResponse"] => {
+      let excluded = 0;
+      let approved = 0;
+      for (const member of dataset.members) {
+        if (!member.decisions.length || !entersStage(member, index)) continue;
+        const decision = member.decisions.find((item) => item.stage === stage)?.decision;
+        if (decision === "exclude") excluded++;
+        if (decision === "approve") approved++;
+      }
       const row = {
         stage,
         input,
         excluded,
-        approved: 0,
+        approved,
         output: input - excluded,
         status: "idle" as const,
         stale: false,
@@ -179,12 +191,6 @@ export class FakeDatasets {
     const dataset = this.datasets.get(id);
     if (!dataset) throw new Error(`没有数据集 ${id}`);
     return dataset;
-  }
-
-  private member(dataset: FakeDataset, member: Member): Member {
-    return dataset.excluded.has(member.asset_id)
-      ? { ...member, decisions: [{ stage: "collect", decision: "exclude", reason: "" }] }
-      : member;
   }
 
   /** 注册全部数据集相关接口；在 `page.goto()` 之前调用。 */
@@ -249,18 +255,22 @@ export class FakeDatasets {
       const dataset = this.datasets.get(idOf(request));
       if (!dataset) return missing();
       const params = new URL(request.url()).searchParams;
+      const stage = params.get("stage") as Stage | null;
+      const index = stage ? STAGES.indexOf(stage) : 0;
       const decision = params.get("decision");
       const query = (params.get("query") ?? "").toLowerCase();
       const offset = Number(params.get("cursor") ?? 0);
       const limit = Number(params.get("limit") ?? 200);
       const matches = dataset.members.filter((member) => {
-        const excluded = dataset.excluded.has(member.asset_id);
-        if (decision === "excluded" && !excluded) return false;
-        if ((decision === "undecided" || decision === "approved" || decision === "kept") && excluded) return false;
-        if (decision === "approved") return false;
+        if (!entersStage(member, index)) return false;
+        const current = member.decisions.find((item) => item.stage === stage)?.decision;
+        if (decision === "excluded" && current !== "exclude") return false;
+        if (decision === "kept" && current === "exclude") return false;
+        if (decision === "undecided" && current) return false;
+        if (decision === "approved" && current !== "approve") return false;
         return !query || member.name.toLowerCase().includes(query);
       });
-      const items = matches.slice(offset, offset + limit).map((member) => this.member(dataset, member));
+      const items = matches.slice(offset, offset + limit);
       const next = offset + limit < matches.length ? String(offset + limit) : null;
       return { body: { items, total: matches.length, limit, next_cursor: next } };
     });
@@ -269,12 +279,19 @@ export class FakeDatasets {
       if (!dataset) return missing();
       const body = request.postDataJSON() as Schemas["DatasetDecisionRequest"];
       this.decisions.push(body);
-      for (const assetId of body.asset_ids) {
-        if (body.decision === "exclude") dataset.excluded.add(assetId);
-        else dataset.excluded.delete(assetId);
+      const targets = new Set(body.asset_ids);
+      let updated = 0;
+      for (const member of dataset.members) {
+        if (!targets.has(member.asset_id)) continue;
+        const index = member.decisions.findIndex((item) => item.stage === body.stage);
+        if (index !== -1) member.decisions.splice(index, 1);
+        if (body.decision !== "clear") {
+          member.decisions.push({ stage: body.stage, decision: body.decision, reason: body.reason ?? "", origin: "user" });
+        }
+        if (index !== -1 || body.decision !== "clear") updated++;
       }
-      dataset.updated_at += 1;
-      return { body: { funnel: this.funnel(dataset.dataset_id), updated: body.asset_ids.length } };
+      if (updated) dataset.updated_at += 1;
+      return { body: { funnel: this.funnel(dataset.dataset_id), updated } };
     });
 
     await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/hashing", (request) => {

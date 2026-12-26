@@ -9,6 +9,7 @@ const localChromium = process.platform === "linux" && existsSync("/usr/bin/chrom
   ? "/usr/bin/chromium"
   : undefined;
 const executablePath = configuredExecutable || localChromium;
+const production = process.env.LDOS_GOLDEN_DIST === "1";
 
 export default defineConfig({
   testDir: "./e2e/golden",
@@ -39,9 +40,11 @@ export default defineConfig({
     launchOptions: executablePath ? { executablePath } : {},
   },
   webServer: {
-    command: "npx vite dev",
+    // Keep the origin allowed by golden/setup.ts. Never let a running Vite
+    // dev server substitute for the built files in a production check.
+    command: production ? "node scripts/serve-dist.mjs 1420" : "npx vite dev",
     url: "http://localhost:1420",
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !production && !process.env.CI,
     timeout: 60_000,
   },
 });

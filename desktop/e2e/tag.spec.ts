@@ -4,7 +4,7 @@ import { errorEnvelope, mockApi } from "./fixtures/api";
 import { mockAtlasImages, readyAtlas } from "./fixtures/atlas";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
-import { job, mockJobs } from "./fixtures/jobs";
+import { job, mockJobs, sseBody } from "./fixtures/jobs";
 import { FakeTagger, WD_MODEL } from "./fixtures/tagger";
 import { expect, test } from "./fixtures/test";
 
@@ -40,6 +40,40 @@ function changed(page: Page) {
 function frequencyRow(page: Page, tag: string) {
   return page.getByTestId("tag-frequency").locator(`[data-tag="${tag}"]`);
 }
+
+test("首次打标先生成候选，再预览，不自动写入标注", async ({ page }) => {
+  for (let index = 0; index < TOTAL; index += 1) tagger.unscored.add(assetId(index));
+  await page.goto("/#/datasets/ds1/tag");
+  const run = page.getByTestId("tag-run");
+  const preview = page.getByTestId("tag-write");
+  await expect(run).toHaveClass(/\bbg-gold\b/);
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByTestId("tag-no-changes")).toHaveCount(0);
+  await run.click();
+  await expect.poll(() => tagger.runs.length).toBe(1);
+
+  // FakeTagger 没有完成事件。重新进入时，页面也应依据当前候选，而非本次任务或写入历史。
+  await page.reload();
+  await expect(page.getByTestId("tag-run-hint")).toContainText("只生成候选标签，不会自动写入标注");
+  await expect(page.getByTestId("tag-preview-status")).toContainText("预计改动 9 张");
+  await expect(preview).toHaveClass(/\bbg-gold\b/);
+  await expect(preview).toBeEnabled();
+  expect(captions.requests).toEqual([]);
+});
+
+test("合并估算为零仍允许用快捷键核对实际改动", async ({ page }) => {
+  for (let index = 0; index < TOTAL; index += 1) {
+    captions.set(assetId(index), "sks, 1girl, solo, hat");
+    captions.previous.set(assetId(index), ["1girl", "solo", "hat"]);
+  }
+  await page.goto("/#/datasets/ds1/tag");
+  await expect(page.getByTestId("tag-preview-status")).toContainText("预计改动 0 张");
+  await expect(page.getByTestId("tag-write")).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  // 只有后端知道 hat 是之前的模型写入的，低于阈值的 3 张会移除它。
+  await expect(page.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "3");
+  await expect(page.getByTestId("tag-write-apply")).toBeEnabled();
+});
 
 test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销", async ({ page }) => {
   await page.goto("/#/datasets/ds1/tag");
@@ -83,6 +117,7 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
   // 写完重新拉 caption：按同样的阈值已经没有要改的了。
   await expect(changed(page)).toHaveAttribute("data-count", "0");
   await expect(page.getByTestId("tag-no-changes")).toBeVisible();
+  await expect(page.getByTestId("tag-preview-status")).toContainText("预计改动 0 张");
   const next = page.getByRole("link", { name: "进入图谱" });
   await expect(next).toHaveAttribute("href", /#\/datasets\/ds1\/atlas$/);
 
@@ -93,20 +128,90 @@ test("拖阈值实时更新频率和改动数，预览后写入，toast 撤销",
   await expect(next).toHaveCount(0);
 });
 
-test("确认框说明预览不冻结，反馈以实际写入数为准", async ({ page }) => {
+test("预览后样例以外的标注版本改变，整批停止并重新预览，确认后才写入", async ({ page }) => {
   await page.goto("/#/datasets/ds1/tag");
   await page.getByTestId("tag-write").click();
   const dialog = page.getByTestId("tag-write-dialog");
+  const confirm = dialog.getByTestId("tag-write-apply");
   await expect(dialog).toContainText("仅写入本数据集的私有标注层");
-  await expect(dialog).toContainText("冲突项将自动跳过且不覆盖");
   await expect(dialog.getByTestId("tag-write-stats")).toHaveText("预览时，12 张中预计改动 9 张");
   captions.set(assetId(11), "sks, 1girl, solo, hat");
-  await dialog.getByRole("button", { name: "确认写入" }).click();
-  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张标注");
-  expect(captions.requests.filter((request) => request.path === "from-tagger").map((request) => request.body)).toMatchObject([
-    { dry_run: true },
-    { dry_run: false },
+  await confirm.click();
+  await expect(dialog).toContainText("尚未写入");
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "8");
+  expect(captions.batches).toHaveLength(0);
+  expect(captions.tags(assetId(3))).not.toContain("hat");
+  expect(captions.requests.map(({ body }) => body)).toMatchObject([
+    { dry_run: true, expected_versions: { [assetId(11)]: "v1" } },
+    { dry_run: false, preview_token: expect.any(String) },
+    { dry_run: true, expected_versions: { [assetId(11)]: "v2" } },
   ]);
+  await confirm.click();
+  await expect(page.locator("[data-sonner-toast]")).toContainText("已写入 8 张标注");
+  expect(captions.tags(assetId(3))).toContain("hat");
+  expect(captions.requests.at(-1)?.body).toMatchObject({ dry_run: false, expected_versions: { [assetId(11)]: "v2" } });
+});
+
+test("部分打标预览打开时推理完成，旧确认失效，重新核对新增图片", async ({ page }) => {
+  const last = assetId(11);
+  tagger.unscored.add(last);
+  const active = job({ id: "tagger:partial", kind: "tagger.tag", ref: { dataset_id: "ds1" }, current: 11, total: TOTAL });
+  await mockJobs(page, [active]);
+  const done = Promise.withResolvers<void>();
+  await page.route((url) => url.pathname === "/api/v1/events", async (route) => {
+    await done.promise;
+    const finished = { ...active, current: TOTAL, status: "succeeded", updated_at: active.updated_at + 1, finished_at: active.updated_at + 1 };
+    await route.fulfill({ contentType: "text/event-stream", body: sseBody([{ event: "job.updated", id: "e-1", data: { job: finished } }]) });
+  }, { times: 1 });
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-write").click();
+  const dialog = page.getByTestId("tag-write-dialog");
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "8");
+  await expect(dialog).toContainText("跳过 1 张");
+  tagger.unscored.delete(last);
+  tagger.score(last, { hat: 0.99 });
+  done.resolve();
+  await expect(dialog.getByRole("alert")).toContainText("请重新预览");
+  await expect(dialog.getByTestId("tag-write-apply")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "重新预览" }).click();
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "9");
+  expect(captions.requests.map(({ body }) => body)).toMatchObject([{ dry_run: true }, { dry_run: true }]);
+  await dialog.getByTestId("tag-write-apply").click();
+  await expect(dialog).toBeHidden();
+  expect(captions.tags(last)).toContain("hat");
+});
+
+test("没有推送时分数变化也不能套用旧确认，即使改动张数相同", async ({ page }) => {
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-write").click();
+  const dialog = page.getByTestId("tag-write-dialog");
+  const samples = dialog.getByTestId("tag-write-samples");
+  await expect(samples).toContainText("hat");
+  tagger.score(assetId(3), { smile: 0.95 });
+  await dialog.getByTestId("tag-write-apply").click();
+  await expect(samples).toContainText("smile");
+  await expect(dialog.getByTestId("tag-write-stats")).toHaveAttribute("data-changes", "9");
+  expect(captions.batches).toHaveLength(0);
+  expect(captions.requests.map(({ body }) => body)).toMatchObject([{ dry_run: true }, { dry_run: false }, { dry_run: true }]);
+  await dialog.getByTestId("tag-write-apply").click();
+  await expect(dialog).toBeHidden();
+  expect(captions.tags(assetId(3))).toContain("smile");
+  expect(captions.tags(assetId(3))).not.toContain("hat");
+});
+
+test("预览缺少令牌时不能写入，重新预览后可恢复", async ({ page }) => {
+  await page.route("**/captions/from-tagger", (route) => route.fulfill({ json: {
+    dataset_id: "ds1", dry_run: true, batch_id: null, samples: [], conflicts: [], skipped: [], failed: [],
+    stats: { total: 12, changed: 9, new: 0, unchanged: 3, skipped: 0, conflicts: 0, written: 0, failed: 0 },
+  } }), { times: 1 });
+  await page.goto("/#/datasets/ds1/tag");
+  await page.getByTestId("tag-write").click();
+  const dialog = page.getByTestId("tag-write-dialog");
+  await expect(dialog.getByRole("alert")).toContainText("无法确认本次写入范围");
+  await expect(dialog.getByTestId("tag-write-apply")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "重新预览" }).click();
+  await expect(dialog.getByTestId("tag-write-apply")).toBeEnabled();
+  expect(captions.requests.map(({ body }) => body)).toMatchObject([{ dry_run: true }]);
 });
 
 test("阶段停止请求只带本页显示的推理任务 ID", async ({ page }) => {
@@ -153,6 +258,9 @@ test("待打标的图先开始打标；写入方式和类别影响预览", async
   await expect(page.getByTestId("tag-interrupted")).toContainText("上次打标时应用退出了");
   // 没分数的 4 张里有 3 张本来会加 hat：现在只算 i ≥ 4 的 8 张。
   await expect(changed(page)).toHaveAttribute("data-count", "8");
+  await expect(page.getByTestId("tag-run")).toHaveClass(/\bbg-gold\b/);
+  await expect(page.getByTestId("tag-write")).toBeEnabled();
+  await expect(page.getByTestId("tag-write")).not.toHaveClass(/\bbg-gold\b/);
 
   await page.getByRole("button", { name: "开始打标", exact: true }).click();
   await expect.poll(() => tagger.runs).toEqual([{ models: [WD_MODEL.key] }]);
@@ -228,6 +336,53 @@ async function mockPrivateCaptions(page: Page) {
     })),
   });
 }
+
+test("工作室区分私有编辑与两轨原盘写回，跳过不等于一致，反馈按实际结果", async ({ page }) => {
+  await mockPrivateCaptions(page);
+  const applied: unknown[] = [];
+  await mockApi(page, "post", "/api/v1/datasets/{dataset_id}/captions/sync-to-gallery", (request) => {
+    const track = new URL(request.url()).searchParams.get("track") ?? "tags";
+    const { dry_run, preview_token } = request.postDataJSON();
+    if (!dry_run) applied.push({ track, preview_token });
+    const changed = track === "prose" ? 2 : 0;
+    const created = track === "prose" ? 1 : 0;
+    return { body: {
+      dataset_id: "ds1", dry_run, preview_token: `preview-${track}`, samples: [],
+      target_directories: dry_run && track === "prose" ? ["/pictures/A", "/pictures/B"] : [],
+      stats: {
+        total: TOTAL, overlay: TOTAL, changed, new: created, skipped: 1, unchanged: TOTAL - changed - created - 1,
+        written: dry_run ? 0 : 1, conflicts: dry_run ? 0 : 1, failed: dry_run ? 0 : 1,
+      },
+      skipped: [{ asset_id: assetId(0), reason: "pair_conflict" }],
+      conflicts: dry_run ? [] : [{ asset_id: assetId(1), reason: "version_conflict" }],
+      failed: dry_run ? [] : [{ asset_id: assetId(2), reason: "io_error" }],
+    } };
+  });
+  await page.goto("/#/datasets/ds1/tag");
+  const views = page.getByTestId("tag-view-mode");
+  const sync = page.getByTestId("tag-sync-gallery");
+  const dialog = page.getByTestId("tag-sync-gallery-dialog");
+  const confirm = dialog.getByTestId("tag-sync-gallery-confirm");
+  await views.getByRole("button", { name: "标签工作室" }).click();
+  await expect(page.getByTestId("tag-edit-scope")).toContainText("只保存到本数据集，不改原盘");
+  await sync.click();
+  await expect(dialog).toContainText("同名 .txt 文件，不改 .caption 描述");
+  await expect(dialog.getByTestId("tag-sync-gallery-stats")).toContainText("跳过 1 份");
+  await expect(confirm).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await views.getByRole("button", { name: "自然语言" }).click();
+  await expect(page.getByTestId("tag-edit-scope")).toBeVisible();
+  await sync.click();
+  await expect(dialog).toContainText("同名 .caption 文件，不改 .txt 标签");
+  await expect(dialog).toContainText("预计覆盖 2 个 .caption 文件，新建 1 个");
+  await expect(dialog.getByTestId("tag-sync-directories").locator("li")).toHaveText(["/pictures/A", "/pictures/B"]);
+  await expect(dialog).toContainText("冲突的文件会跳过");
+  await confirm.click();
+  await expect(page.locator("[data-sonner-toast]")).toContainText("原盘 .caption 文件：已写回 1 个，跳过 1 个，冲突 1 个，失败 1 个");
+  expect(applied).toEqual([{ track: "prose", preview_token: "preview-prose" }]);
+});
 
 test("写回复核保留跨页选择，预览过期则清空，未勾选的文件不提交", async ({ page }) => {
   await mockPrivateCaptions(page);

@@ -10,6 +10,7 @@
 // 标签规则用前端的移植（src/lib/domain/captions.ts），它和后端 caption_tags.py 一致。
 // 版本号每次写入加一；带 expected_version / expected_versions 的写入对不上时报冲突。
 
+import { createHash } from "node:crypto";
 import type { Page, Request } from "@playwright/test";
 
 import type { components } from "../../src/lib/api/schema";
@@ -93,11 +94,11 @@ export class FakeCaptions {
     return entry;
   }
 
-  /** 数据集打标输入：采集段没排除的成员。 */
+  /** 标注列表只包含保留至导出的图片。 */
   private inputs(datasetId: string) {
     const dataset = this.datasets.datasets.get(datasetId);
     if (!dataset) return null;
-    return { dataset, members: dataset.members.filter((member) => !dataset.excluded.has(member.asset_id)) };
+    return { dataset, members: this.datasets.kept(datasetId) };
   }
 
   private versionOf(entry: Entry): string {
@@ -256,33 +257,41 @@ export class FakeCaptions {
       const trigger = inputs.dataset.trigger_word;
       const mode = (body.mode ?? "merge") as CaptionMode;
       const assetIds = body.asset_ids ?? inputs.members.map((member) => member.asset_id);
-      return {
-        body: this.write(
-          id,
-          assetIds,
-          (assetId, entry) => {
-            const composed = tagger?.compose(assetId, body) ?? null;
-            if (composed === null) return null;
-            return mergeTaggerTags(entry.tags, composed, { previous: this.previous.get(assetId) ?? null, mode, triggerWord: trigger });
+      const { dry_run, sample_limit, preview_token, ...policy } = body;
+      const token = createHash("sha256").update(JSON.stringify([
+        id, trigger, policy, this.generation, assetIds, tagger?.candidates(id, assetIds, body.models, 0.01),
+      ])).digest("hex");
+      if (!dry_run && token !== preview_token) {
+        return { status: 409, body: errorEnvelope("tagger_preview_changed", "打标预览已过期") };
+      }
+      const result = this.write(
+        id,
+        assetIds,
+        (assetId, entry) => {
+          const composed = tagger?.compose(assetId, body) ?? null;
+          if (composed === null) return null;
+          return mergeTaggerTags(entry.tags, composed, { previous: this.previous.get(assetId) ?? null, mode, triggerWord: trigger });
+        },
+        {
+          dryRun: dry_run === true,
+          expected: body.expected_versions,
+          kind: "from_tagger",
+          params: {
+            models: body.models,
+            thresholds: body.thresholds ?? {},
+            categories: body.categories ?? [],
+            keep_underscores: body.keep_underscores === true,
+            escape_parens: body.escape_parens === true,
           },
-          {
-            dryRun: body.dry_run === true,
-            kind: "from_tagger",
-            params: {
-              models: body.models,
-              thresholds: body.thresholds ?? {},
-              categories: body.categories ?? [],
-              keep_underscores: body.keep_underscores === true,
-              escape_parens: body.escape_parens === true,
-            },
-            sampleLimit: body.sample_limit ?? 20,
-          },
-          (assetId) => {
-            const composed = tagger?.compose(assetId, body);
-            if (composed) this.previous.set(assetId, composed);
-          },
-        ),
-      };
+          sampleLimit: sample_limit ?? 20,
+        },
+        (assetId) => {
+          const composed = tagger?.compose(assetId, body);
+          if (composed) this.previous.set(assetId, composed);
+        },
+      );
+      if (dry_run) result.preview_token = token;
+      return { body: result };
     });
 
     await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/caption-batches", (request) => {

@@ -145,6 +145,18 @@ jobs:
         working-directory: desktop
         run: npm test
 
+      - name: Run desktop workflow regressions in Chromium
+        working-directory: desktop
+        env:
+          LDOS_E2E_DEV_ONLY: "1"
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e -- --project=dev \
+            e2e/library.spec.ts e2e/tag.spec.ts e2e/export.spec.ts \
+            e2e/inspection-navigation.spec.ts e2e/workbench.spec.ts \
+            e2e/darkroom.spec.ts e2e/text-tools.spec.ts \
+            e2e/dataset-studio.spec.ts e2e/studio.spec.ts e2e/tutorial.spec.ts
+
       - name: Build native desktop and backend artifacts
         working-directory: desktop
         run: npm run build

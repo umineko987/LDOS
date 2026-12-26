@@ -55,8 +55,16 @@ test("建数据集、导入、清洗、去重、打标、导出，导出目录�
   await page.goto("/");
   await expect(page.getByTestId("dataset-empty")).toBeVisible();
 
-  // 新建数据集，直接进采集段。
-  await page.keyboard.press("n");
+  // 首次启动先用样图练习，最后进入真正的新建表单。
+  const tutorial = page.getByTestId("dataset-tutorial");
+  await tutorial.getByTestId("deck-card").nth(1).click();
+  await tutorial.getByRole("button", { name: "给保留的图打标" }).click();
+  await tutorial.getByRole("slider").press("End");
+  await tutorial.getByRole("slider").press("ArrowLeft");
+  await tutorial.getByRole("slider").press("ArrowLeft");
+  await tutorial.getByRole("button", { name: "写入样例并预览导出" }).click();
+  await expect(tutorial.getByTestId("tutorial-caption")).toHaveText("sailboat");
+  await tutorial.getByRole("button", { name: "新建数据集" }).click();
   const dialog = page.getByTestId("dataset-dialog");
   await expect(dialog.getByLabel("名称")).toBeFocused();
   await page.keyboard.type("黄金路径");

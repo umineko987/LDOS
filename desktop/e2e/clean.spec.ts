@@ -72,7 +72,7 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   await expect(card(page, 3)).toHaveAttribute("data-kept", "true");
   await page.keyboard.press("Enter");
 
-  await expect(page.getByText("保留 2 张 · 剔除 2 张")).toBeVisible();
+  await expect(page.getByText("保留 2 张 · 排除 2 张")).toBeVisible();
   expect(triage.applies.at(-1)?.body.groups).toEqual([
     { group_id: "clean:a2-002", keep: [] },
     { group_id: "clean:a2-005", keep: [] },
@@ -81,8 +81,10 @@ test("按默认勾选运行清洗，标记的图逐批确认：留下两张、�
   ]);
   await expect(removed(page)).toHaveText("−2");
   await expect(page.getByTestId("clean-done")).toBeVisible();
+  await expect(page.getByTestId("clean-done")).toContainText("保留 22 张，已排除 2 张");
+  await expect(page.getByTestId("clean-adopt")).toBeDisabled();
   await expect(page.getByTestId("clean-progress")).toHaveText("标记 4 张 · 待定 0 张");
-  await expect(card(page, 0).getByTestId("deck-card-verdict")).toHaveText("已剔除");
+  await expect(card(page, 0).getByTestId("deck-card-verdict")).toHaveText("已排除");
 
   // 用 Toast 上的撤销按钮撤回。
   await page.getByRole("button", { name: "撤销" }).last().click();

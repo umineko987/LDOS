@@ -16,6 +16,8 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await backend.install(page);
   await page.goto("/");
   await expect(page.getByTestId("dataset-empty")).toBeVisible();
+  await page.getByRole("button", { name: "跳过教程" }).click();
+  await expect(page.getByTestId("dataset-tutorial")).toHaveCount(0);
 
   // N 打开新建对话框，焦点在名称上。
   await page.keyboard.press("n");

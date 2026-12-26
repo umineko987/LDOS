@@ -254,7 +254,40 @@ export class FakeLibrary {
     await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", (request) => {
       const id = segment(request, 5);
       this.record(request);
-      if (!this.sources.delete(id)) return notFound("source");
+      const source = this.sources.get(id);
+      if (!source) return notFound("source");
+      const trashed = this.trashed().filter((operation) =>
+        operation.asset_ids.some((assetId) => this.assets.get(assetId)?.source_id === id),
+      );
+      const details = () => {
+        const ids = trashed.map((operation) => operation.operation_id).sort();
+        const items = trashed.flatMap((operation) => operation.asset_ids.map((assetId) => this.assets.get(assetId)).filter(Boolean));
+        const mixed_sources = trashed.some((operation) =>
+          new Set(operation.asset_ids.map((assetId) => this.assets.get(assetId)?.source_id).filter(Boolean)).size > 1,
+        );
+        return {
+          trash_batch_count: trashed.length,
+          trash_item_count: items.length,
+          trash_snapshot: ids.join("|"),
+          mixed_sources,
+        };
+      };
+      const params = new URL(request.url()).searchParams;
+      const action = params.get("trash_action");
+      if (trashed.length && !action) {
+        return { status: 409, body: errorEnvelope("source_has_trashed_items", "未处理", details()) };
+      }
+      if (action) {
+        const current = details();
+        if (params.get("trash_snapshot") !== current.trash_snapshot || current.mixed_sources) {
+          return { status: 409, body: errorEnvelope("source_has_trashed_items", "回收区已变化", current) };
+        }
+        for (const operation of trashed) {
+          operation.state = action === "restore" ? "restored" : "purged";
+          if (action === "restore") this.setLifecycle(operation.asset_ids, "active");
+        }
+      }
+      this.sources.delete(id);
       return { body: { source_id: id, removed: true as const } };
     });
 
@@ -337,11 +370,8 @@ export class FakeLibrary {
     };
     await mockApi(page, "post", "/api/v1/gallery/file-operations/{operation_id}/undo", (request) => restore(request, 5));
     await mockApi(page, "post", "/api/v1/gallery/trash/{operation_id}/restore", (request) => restore(request, 5));
-    await mockApi(page, "get", "/api/v1/gallery/trash", () => ({
-      body: {
-        operations: this.trashed()
-          .reverse()
-          .map((operation) => {
+    await mockApi(page, "get", "/api/v1/gallery/trash", (request) => {
+      const entries = this.trashed().reverse().map((operation) => {
             const items = operation.asset_ids.map((id) => this.assets.get(id)).filter((item): item is Asset => Boolean(item));
             const sample_names = items.slice(0, 5).map((item) => item.relative_path);
             const source_names = [
@@ -352,21 +382,21 @@ export class FakeLibrary {
               ),
             ];
             const source_paths = source_names.map((name) => `/pictures/${name}`);
-            return {
-              operation_id: operation.operation_id,
-              created_at: operation.created_at,
-              item_count: operation.asset_ids.length,
-              has_txt_count: operation.txt_paths.length,
-              disk_usage_bytes: operation.asset_ids.length * 120_000,
-              item_error_count: 0,
-              sample_names,
-              source_names,
-              source_paths,
-            };
-          }),
-        next_cursor: null,
-      },
-    }));
+        return {
+          operation_id: operation.operation_id,
+          created_at: operation.created_at,
+          item_count: operation.asset_ids.length,
+          has_txt_count: operation.txt_paths.length,
+          disk_usage_bytes: operation.asset_ids.length * 120_000,
+          item_error_count: 0,
+          sample_names,
+          source_names,
+          source_paths,
+        };
+      });
+      const page = this.page(entries, request, "cursor");
+      return { body: { operations: page.items, next_cursor: page.next } };
+    });
     await mockApi(page, "delete", "/api/v1/gallery/trash/{operation_id}", (request) => {
       this.record(request);
       const operation = this.trashed().find((item) => item.operation_id === segment(request, 5));
@@ -376,8 +406,13 @@ export class FakeLibrary {
       return { body: { operation_id: operation.operation_id, kind: "purge" as const, item_count: count, has_txt_count: operation.txt_paths.length, status: "committed" as const } };
     });
     await mockApi(page, "delete", "/api/v1/gallery/trash", (request) => {
-      this.record(request);
+      const body = this.record(request) as { operation_ids: string[] };
       const operations = this.trashed();
+      const currentIds = [...operations.map((operation) => operation.operation_id)].sort();
+      const confirmedIds = [...new Set(body.operation_ids ?? [])].sort();
+      if (currentIds.length !== confirmedIds.length || currentIds.some((id, index) => id !== confirmedIds[index])) {
+        return { status: 409, body: errorEnvelope("trash_changed", "回收区已变化") };
+      }
       for (const operation of operations) operation.state = "purged";
       return {
         body: { purged_operations: operations.length, purged_items: operations.reduce((sum, item) => sum + item.asset_ids.length, 0) },

@@ -67,12 +67,13 @@ test("运行去重，键盘比对一组并采用，漏斗减少，撤销后恢�
   await page.keyboard.press("Enter");
 
   await expect(page.getByTestId("dedup-counter")).toHaveText("第 2 / 2 组");
-  await expect(page.getByText("保留 2 张 · 剔除 1 张")).toBeVisible();
+  await expect(page.getByText("保留 2 张 · 排除 1 张")).toBeVisible();
   expect(triage.applies).toEqual([
     { stage: "dedup", body: { run_id: expect.any(String), groups: [{ group_id: "g1", keep: ["a2-001", "a2-002"] }] } },
   ]);
   await expect(removed(page)).toHaveText("−2");
   await expect(page.getByTestId("dedup-progress")).toHaveText("已决定 1 / 2 组");
+  await expect(page.getByTestId("dedup-view")).toContainText("待对比 1");
 
   // Z 撤销刚才那批：后端恢复，漏斗回到 −1。
   await page.keyboard.press("z");
@@ -166,8 +167,33 @@ test("同组连续恢复两张，不撤掉先恢复的图", async ({ page }) => 
   expect(triage.removed("dedup").size).toBe(0);
 });
 
+test("禁用 SSCD 时只提示可安装的相似模型，无权重也能仅检查相同像素", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "角色 A", members: 24 });
+  await datasets.install(page);
+  const triage = new FakeTriage(datasets, id, { dedup: [] });
+  await triage.install(page);
+  await mockApi(page, "get", "/api/v1/config", {
+    ...DIAGNOSTICS_CONFIG,
+    dedup: { ...DIAGNOSTICS_CONFIG.dedup, sscd_enabled: false, dino_enabled: true },
+  });
+  await mockModelsBackend(page, { models: () => TRIAGE_MODELS.map((item) => ({ ...item, installed_bytes: 0, status: "missing" })) });
+  await page.goto(`/#/datasets/${id}/dedup`);
+  await expect(page.locator("[data-gate-model]")).toHaveCount(1);
+  await expect(page.locator("[data-gate-model]")).toHaveAttribute("data-gate-model", "dino");
+  await expect(page.getByTestId("dedup-checks")).toHaveText("本次检查：相同像素");
+  await page.getByTestId("dedup-opt-exact").click();
+  await expect(page.getByTestId("triage-run")).toBeDisabled();
+  await page.getByTestId("dedup-opt-exact").click();
+  await page.getByTestId("triage-run").click();
+  await expect(page.getByTestId("dedup-none")).toBeVisible();
+  expect(triage.runs).toEqual([
+    { stage: "dedup", body: { options: { exact_dedup: true, compression_dedup: false, similarity_groups: false } } },
+  ]);
+});
+
 for (const [model, warning] of [
-  ["sscd", "严格压缩差异检查需要它"],
+  ["sscd", "SSCD 未就绪，跳过压缩和转格式检测"],
   ["dino", "DINOv2 未就绪，本次不请求相似分组"],
 ] as const) {
   test(`开始去重前说明缺少 ${model} 的影响`, async ({ page }) => {

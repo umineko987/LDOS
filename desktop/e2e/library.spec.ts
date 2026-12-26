@@ -215,6 +215,85 @@ test("回收 2 张 → 撤销；再回收 2 张 → 从回收区恢复", async (
   await expect(page.getByTestId("library-source-count")).toHaveText("5 张图片");
 });
 
+test("清空回收区以所有分页的预览 ID 确认，内容变化后必须重新预览确认", async ({ page }) => {
+  const next = Promise.withResolvers<void>();
+  const approved: string[][] = [];
+  let purgeCalls = 0;
+  await mockApi(page, "delete", "/api/v1/gallery/trash", (request) => {
+    const { operation_ids } = request.postDataJSON() as { operation_ids: string[] };
+    approved.push(operation_ids);
+    purgeCalls += 1;
+    return purgeCalls === 1
+      ? { status: 409, body: { error: { code: "trash_changed", message: "回收区已变化" } } }
+      : { body: { purged_operations: operation_ids.length, purged_items: 4 } };
+  });
+  await mockApi(page, "get", "/api/v1/gallery/trash", async (request) => {
+    const second = new URL(request.url()).searchParams.get("cursor") === "more";
+    if (second) await next.promise;
+    return { body: {
+      operations: [{
+        operation_id: second ? "second" : "first", item_count: second ? 3 : 1, has_txt_count: 0,
+        item_error_count: 0, disk_usage_bytes: 0, created_at: 1, source_paths: [second ? "/images/B" : "/images/A"],
+      }],
+      next_cursor: second ? null : "more",
+    } };
+  });
+  await page.goto("/#/library/trash");
+  await page.getByTestId("library-trash-empty").click();
+  const submit = page.getByTestId("library-trash-confirm-submit");
+  await expect(submit).toBeDisabled();
+  next.resolve();
+  const impact = page.getByTestId("library-trash-impact");
+  await expect(impact).toContainText("2 组，共 4 项");
+  await expect(impact.locator("li")).toHaveText(["/images/A", "/images/B"]);
+  await expect(submit).toBeEnabled();
+
+  await submit.click();
+  await expect(page.getByTestId("library-trash-confirm")).toHaveCount(0);
+  await expect(page.locator("[data-sonner-toast]", { hasText: "确认删除前回收区已变化" })).toBeVisible();
+  expect(approved).toEqual([["first", "second"]]);
+
+  await page.getByTestId("library-trash-empty").click();
+  await expect(page.getByTestId("library-trash-impact")).toContainText("2 组，共 4 项");
+  const refreshedSubmit = page.getByTestId("library-trash-confirm-submit");
+  await expect(refreshedSubmit).toBeEnabled();
+  await refreshedSubmit.click();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已清空回收区，永久删除 4 项" })).toBeVisible();
+  expect(approved).toEqual([["first", "second"], ["first", "second"]]);
+});
+
+test("trash_changed 且无剩余批次时关闭确认并刷新为空状态", async ({ page }) => {
+  let hasTrash = true;
+  let deleteAttempts = 0;
+  await mockApi(page, "get", "/api/v1/gallery/trash", () => ({
+    body: {
+      operations: hasTrash ? [{
+        operation_id: "last-batch",
+        created_at: 1,
+        item_count: 1,
+        has_txt_count: 0,
+        disk_usage_bytes: 0,
+        item_error_count: 0,
+        source_paths: ["/pictures/last"],
+      }] : [],
+      next_cursor: null,
+    },
+  }));
+  await mockApi(page, "delete", "/api/v1/gallery/trash", (request) => {
+    expect(request.postDataJSON()).toEqual({ operation_ids: ["last-batch"] });
+    deleteAttempts += 1;
+    hasTrash = false;
+    return { status: 409, body: { error: { code: "trash_changed", message: "回收区已变化" } } };
+  });
+  await page.goto("/#/library/trash");
+  await page.getByTestId("library-trash-empty").click();
+  await page.getByTestId("library-trash-confirm-submit").click();
+  await expect(page.getByTestId("library-trash-confirm")).toHaveCount(0);
+  await expect(page.getByTestId("library-trash-none")).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "本次确认已关闭" })).toBeVisible();
+  expect(deleteAttempts).toBe(1);
+});
+
 test("回收区永久删除和清空都要确认", async ({ page }) => {
   const library = new FakeLibrary();
   const source = library.addSource({ name: "角色图", tree: { "": 6 } });
@@ -232,6 +311,8 @@ test("回收区永久删除和清空都要确认", async ({ page }) => {
   await expect(rows).toHaveCount(3);
   await rows.first().getByTestId("library-trash-purge").click();
   const confirm = page.getByTestId("library-trash-confirm");
+  await expect(confirm.getByTestId("library-trash-impact")).toContainText("/pictures/角色图");
+  await expect(confirm).toContainText("无法恢复");
   await expect(confirm).toContainText("永久删除这 1 项？");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(rows).toHaveCount(3);
@@ -241,6 +322,7 @@ test("回收区永久删除和清空都要确认", async ({ page }) => {
 
   await page.getByTestId("library-trash-empty").click();
   await expect(confirm).toContainText("清空回收区？");
+  await expect(confirm.getByTestId("library-trash-impact")).toContainText("2 组，共 2 项");
   await confirm.getByTestId("library-trash-confirm-submit").click();
   await expect(page.locator("[data-sonner-toast]", { hasText: "永久删除 2 项" })).toBeVisible();
   await expect(page.getByTestId("library-trash-none")).toBeVisible();
@@ -420,6 +502,143 @@ test("浏览器模式下输入路径添加文件夹，导入后显示扫描中",
   });
 });
 
+test("单个混合来源回收批次的永久删除确认逐一展示全部路径和总项数", async ({ page }) => {
+  await mockApi(page, "get", "/api/v1/gallery/trash", () => ({
+    body: {
+      operations: [{
+        operation_id: "mixed-batch",
+        created_at: 1,
+        item_count: 3,
+        has_txt_count: 0,
+        disk_usage_bytes: 0,
+        item_error_count: 0,
+        source_paths: ["/pictures/source-A", "/pictures/source-B"],
+      }],
+      next_cursor: null,
+    },
+  }));
+  await page.goto("/#/library/trash");
+  const row = page.locator('[data-operation="mixed-batch"]');
+  await row.getByTestId("library-trash-purge").click();
+  const confirmation = page.getByTestId("library-trash-confirm");
+  await expect(confirmation.getByTestId("library-trash-impact")).toContainText("1 组，共 3 项");
+  await expect(confirmation.getByTestId("library-trash-confirm-paths").locator("li"))
+    .toHaveText(["/pictures/source-A", "/pictures/source-B"]);
+  await confirmation.getByRole("button", { name: "取消" }).click();
+});
+
+test("移出来源按接口返回的回收批次和项数确认，不用默认数代替", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "素材", tree: { "": 4 } });
+  await library.install(page);
+  await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", () => ({
+    status: 409,
+    body: {
+      error: {
+        code: "source_has_trashed_items",
+        message: "未处理",
+        details: { trash_batch_count: 3, trash_item_count: 7, trash_snapshot: "snapshot-a", mixed_sources: false },
+      },
+    },
+  }));
+  await page.goto("/#/library");
+  await page.locator(`[data-source="${source.sourceId}"]`).getByTestId("library-remove").click();
+  const dialog = page.getByTestId("library-remove-dialog");
+  await dialog.getByTestId("library-remove-confirm").click();
+  await expect(dialog).toContainText("3 组，共 7 项");
+  await expect(dialog).toContainText("永久删除后无法撤销");
+  await expect(dialog.getByTestId("library-remove-trash-restore")).toBeEnabled();
+});
+
+test("注销快照过期后发现 A+B 混合批次，必须改到回收区处理", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "素材", tree: { "": 4 } });
+  await library.install(page);
+  await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", (request) => {
+    const params = new URL(request.url()).searchParams;
+    const details = params.has("trash_action")
+      ? { trash_batch_count: 2, trash_item_count: 5, trash_snapshot: "snapshot-mixed", mixed_sources: true }
+      : { trash_batch_count: 1, trash_item_count: 2, trash_snapshot: "snapshot-a", mixed_sources: false };
+    return {
+      status: 409,
+      body: { error: { code: "source_has_trashed_items", message: "未处理", details } },
+    };
+  });
+  await page.goto("/#/library");
+  await page.locator(`[data-source="${source.sourceId}"]`).getByTestId("library-remove").click();
+  const dialog = page.getByTestId("library-remove-dialog");
+  await dialog.getByTestId("library-remove-confirm").click();
+  await dialog.getByTestId("library-remove-trash-restore").click();
+  await expect(dialog).toContainText("涉及多个来源");
+  await expect(dialog).toContainText(/2 组.*共 5 项/);
+  await expect(dialog.getByTestId("library-remove-trash-restore")).toHaveCount(0);
+  await expect(dialog.getByTestId("library-remove-trash-purge")).toHaveCount(0);
+  await dialog.getByTestId("library-remove-trash-open").click();
+  await expect(page).toHaveURL(/library\/trash$/);
+});
+
+test("来源注销收到 trash_changed 时关闭旧确认并要求重新发起移出", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "素材", tree: { "": 1 } });
+  let deleteAttempts = 0;
+  await library.install(page);
+  await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", () => {
+    deleteAttempts += 1;
+    return deleteAttempts === 1
+      ? { status: 409, body: { error: { code: "trash_changed", message: "回收区已变化" } } }
+      : { body: { source_id: source.sourceId, removed: true as const } };
+  });
+  await page.goto("/#/library");
+  const row = page.locator(`[data-source="${source.sourceId}"]`);
+  await row.getByTestId("library-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-remove-dialog")).toHaveCount(0);
+  await expect(page.locator("[data-sonner-toast]", { hasText: "回收区已变化，本次确认已关闭" })).toBeVisible();
+  await row.getByTestId("library-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已移出「素材」" })).toBeVisible();
+  expect(deleteAttempts).toBe(2);
+});
+
+test("来源注销的过期回收快照必须再次确认更新后的预览", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "素材", tree: { "": 4 } });
+  const snapshots: string[] = [];
+  await library.install(page);
+  await mockApi(page, "delete", "/api/v1/gallery/sources/{source_id}", (request) => {
+    const snapshot = new URL(request.url()).searchParams.get("trash_snapshot");
+    if (!snapshot) {
+      return {
+        status: 409,
+        body: {
+          error: { code: "source_has_trashed_items", message: "未处理", details: { trash_batch_count: 1, trash_item_count: 2, trash_snapshot: "snapshot-1", mixed_sources: false } },
+        },
+      };
+    }
+    snapshots.push(snapshot);
+    if (snapshot === "snapshot-1") {
+      return {
+        status: 409,
+        body: {
+          error: { code: "source_has_trashed_items", message: "回收区已变化", details: { trash_batch_count: 2, trash_item_count: 5, trash_snapshot: "snapshot-2", mixed_sources: false } },
+        },
+      };
+    }
+    return { body: { source_id: source.sourceId, removed: true as const } };
+  });
+  await page.goto("/#/library");
+  await page.locator(`[data-source="${source.sourceId}"]`).getByTestId("library-remove").click();
+  const dialog = page.getByTestId("library-remove-dialog");
+  await dialog.getByTestId("library-remove-confirm").click();
+  await dialog.getByTestId("library-remove-trash-restore").click();
+  await expect(dialog).toContainText("回收区发生变化");
+  await expect(dialog).toContainText(/2 组.*共 5 项/);
+  expect(snapshots).toEqual(["snapshot-1"]);
+  await dialog.getByTestId("library-remove-trash-restore").click();
+  await expect(page.locator("[data-sonner-toast]", { hasText: "已移出「素材」" })).toBeVisible();
+  expect(snapshots).toEqual(["snapshot-1", "snapshot-2"]);
+});
+
 test("离线来源可以重新关联，移出来源要确认", async ({ page }) => {
   const library = new FakeLibrary();
   const offline = library.addSource({ name: "旧硬盘", availability: "offline", tree: { "": 1 } });
@@ -444,6 +663,7 @@ test("离线来源可以重新关联，移出来源要确认", async ({ page }) 
   await row.getByTestId("library-remove").click();
   const confirm = page.getByTestId("library-remove-dialog");
   await expect(confirm).toContainText("把「旧硬盘」移出图库？");
+  await expect(confirm).toContainText("/mnt/new-disk/pictures");
   // 导入的文件夹不能连文件一起删。
   await expect(confirm.getByRole("checkbox")).toHaveCount(0);
   await confirm.getByTestId("library-remove-confirm").click();

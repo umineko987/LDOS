@@ -157,6 +157,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       ...process.env,
       GDL_BACKEND_PARENT_PIPE: "1",
       LDOS_DESKTOP_ORIGIN: DEV_ORIGIN,
+      LDOS_DARKROOM_DIR: join(root, "darkroom-copies"),
       no_proxy: local,
       NO_PROXY: local,
     },

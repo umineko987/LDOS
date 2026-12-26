@@ -49,6 +49,8 @@ test("来源内查询、全选、预览并写入批量标签，toast 可撤销",
   await page.goto(review());
   await expect(count(page)).toHaveAttribute("data-count", String(TOTAL));
   await expect(page.getByTestId("studio-gallery-scope")).toContainText("图库实拍");
+  await expect(page.getByTestId("studio-gallery-edit-scope")).toHaveText("正在直接编辑当前来源文件");
+  await expect(page.getByTestId("studio-gallery-scope")).toContainText("保存标签会写入同名 .txt 文件。移入回收区会移动图片和关联标注。");
   const frequency = page.getByTestId("studio-frequency");
   await expect(frequency.locator('[data-tag="hat"]')).toHaveAttribute("data-count", String(WITH_HAT));
 
@@ -264,6 +266,9 @@ test("图库子目录仅清理当前描述，预览后仍按原版本写入", as
   });
   await page.goto(review() + "?directory=" + folder);
   await page.getByTestId("studio-track").locator('[data-value="prose"]').click();
+  await expect(page.getByTestId("studio-gallery-edit-scope")).toHaveText("正在直接编辑当前来源文件");
+  await expect(page.getByTestId("studio-gallery-scope")).not.toContainText("保存标签会写入同名 .txt 文件");
+  await expect(page.getByTestId("prose-studio")).toContainText("保存会直接改写此来源的 .caption 文件");
   await expect(page.getByTestId("prose-import")).toHaveCount(0);
   await expect(page.getByTestId("prose-tags")).toHaveText(WITH_HAT_TEXT);
   await page.getByTestId("prose-batch").click();

@@ -4,7 +4,7 @@
 
 ```sh
 npm run test:e2e                      # 两个项目都跑
-npx playwright test --project dev     # 只跑开发服务器上的用例
+LDOS_E2E_DEV_ONLY=1 npm run test:e2e  # 只启动开发服务器并运行 dev 项目
 npx playwright test e2e/gfx.spec.ts   # 单个文件
 npm run test:e2e:ui                   # 交互式调试
 ```
@@ -23,6 +23,8 @@ Linux 上有 `/usr/bin/chromium` 时直接用它；别的路径用 `LDOS_CHROMIU
 | `dist` | `*.dist.spec.ts` | `npm run build:web` 后用 `node scripts/serve-dist.mjs 1421` 提供静态文件 | 同一文件的 `production` 策略 |
 
 本地会复用已经在跑的服务（`reuseExistingServer`），CI 上每次重新起。
+
+`--project=dev` 只筛选用例，默认仍会启动 `dist` 服务并构建静态产物。`LDOS_E2E_DEV_ONLY=1` 同时跳过 `dist` 项目和服务，适合复现 [CI 的桌面工作流回归](../../.github/workflows/ci.yml)；具体文件以该任务的 `npm run test:e2e` 命令为准。验证生产 CSP 时不要设置此变量。
 
 ## 自动生效的夹具（`fixtures/test.ts`）
 
@@ -61,7 +63,7 @@ const connections = await mockEvents(page, [                      // 第一次�
 ]);
 ```
 
-- 模拟的流是有限的：发完就断开，客户端按退避（约 1s、2s、4s……）重连，并带上收到的最后一个事件 id。
+- 模拟的流发完就断开，客户端按退避策略重连（前三次约为 1、2、4 秒），并带上收到的最后一个事件 id。
   `mockEvents()` 返回每次连接的 URL，可以检查 `last_event_id`。用例中途再调一次 `mockEvents()`，下一次重连就拿到新的事件。
 - `job()` 生成一条运行中的任务，按需覆盖字段；`CRAWL_BATCH`、`CRAWL_TASKS`、`DOWNLOAD_TASKS`、`TASK_LOGS` 等是批次页和任务页的样例响应。
 
@@ -96,12 +98,51 @@ npm run build:backend   # 在 desktop/ 下构建当前源码；测试不会自�
 no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1 npm run test:e2e:golden
 ```
 
-- `golden/setup.ts`（globalSetup）在系统临时目录里建数据目录、配置和 8 张生成的 PNG（含像素相同和缩小的近重复），
-  在空闲回环端口上启动 `backend/build/ldos-backend --config <临时配置>`。测试不使用真实数据目录，不访问外部站点，也不需要 HF token。
+- `golden/setup.ts`（globalSetup）在系统临时目录里创建配置和测试图库。流水线用 8 张合成 PNG，其他用例另备样图，避免共享推理缓存。
+  测试在空闲回环端口上启动 `backend/build/ldos-backend --config <临时配置>`。测试不使用真实数据目录，不访问外部站点，也不需要 HF token。
 - 页面按桌面模式连后端：用例模拟 MyGo 宿主，`Host.RuntimeMetadata` 返回真实后端的 `apiOrigin`，选目录按队列返回素材和导出目录。
-- 模型是替身（`golden/fakes/`）：去重和打标跑真实的 worker / CLI 和后端流水线，只把推理换成按像素判断——
+- 去重和打标运行真实的 worker、CLI 和后端流水线，推理由 `golden/fakes/` 里的替身按像素判断。
   完成度过滤按灰度 / 近白判黑白和草稿，WD 打标按底色给 `*_theme`。模型文件是占位，探测脚本直接报可用。
 - 测试结束时会关闭后端并删除临时目录。调试时设置 `LDOS_GOLDEN_KEEP=1` 可保留现场，日志在该目录的 `backend.log`。
+
+要核对本地编译的实际静态产物，可在 `desktop/` 先运行 `npm run build`，再执行以下命令。它使用生产 CSP 和同一套隔离后端。请确保 1420 端口空闲，测试不会复用开发服务器。
+
+```sh
+LDOS_GOLDEN_DIST=1 no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1 npm run test:e2e:golden
+```
+
+## 本机体检、文字工具与修图暗房
+
+[用户指南](../../docs/assistant.md)对应两组测试。以下命令在 `desktop/` 执行。第一组使用模拟接口，第二组需要按上文准备真实后端。
+
+```sh
+LDOS_E2E_DEV_ONLY=1 npx playwright test e2e/tutorial.spec.ts e2e/workbench.spec.ts e2e/inspection-navigation.spec.ts e2e/text-tools.spec.ts e2e/darkroom.spec.ts
+npm run test:e2e:golden -- ai.golden.ts studio-tools.golden.ts darkroom.golden.ts
+```
+
+### 模拟接口
+
+- [tutorial.spec.ts](tutorial.spec.ts) 验证首次启动、跳过、重看、三步练习和新建数据集，练习只操作内置样图。
+- [workbench.spec.ts](workbench.spec.ts) 验证离线体检、功能直达、双卡设置、登录退出、偏好和五站点补采。定位写回或导出控件不应触发写入。
+- [inspection-navigation.spec.ts](inspection-navigation.spec.ts) 检查排除和撤销是否只影响体检结果中的匹配图片，以及返回后能否恢复选中项、滚动位置和逐张校对游标。
+- [text-tools.spec.ts](text-tools.spec.ts) 检查整集审计按完整标签删词、改写范围、单项拒答与整批停止、仅重试失败项，以及取消重新分析后保留上次建议。
+- [darkroom.spec.ts](darkroom.spec.ts) 检查逐张校对和右键多选入口、窄窗口裁切、无观察服务时单轮处理、拒答保留选区、中途停止及蒙版外校验失败时禁止采用。
+
+### 真实后端与本机服务替身
+
+- [ai.golden.ts](golden/ai.golden.ts) 验证服务设置、本机体检、单张局部修图、审片、采用与撤销。
+- [studio-tools.golden.ts](golden/studio-tools.golden.ts) 检查实际发送的词频或单条描述和偏好，验证图片数据没有外发。再检查黑名单、私有标签删除、三条试跑、逐条差异、冲突跳过和整批撤销。
+- [darkroom.golden.ts](golden/darkroom.golden.ts) 检查裁切像素、外部副本写入与清理、自动定位和两轮复查、版本恢复，以及原盘和另一份数据集的隔离。外部编辑器由测试宿主模拟。
+- [pipeline.golden.ts](golden/pipeline.golden.ts) 覆盖导出与原盘写回保护。运行完整的 `npm run test:e2e:golden` 可同时包含这条流水线。
+
+### 桌面与线上人工核对
+
+自动化不消耗真实账号额度。请使用隔离配置、测试账号和不含隐私的样图。
+
+1. 在桌面端选择外部编辑器，保存到同一个临时 PNG。切回暗房，核对最新保存、差异、采用和恢复原图，再检查图库原图。
+2. 在 **设置 → AI 服务** 登录 ChatGPT，检查浏览器回跳、可用模型和用量入口。已有其他服务时仍可登录，退出后该账号不可调用。
+3. 添加本机模型服务和有消费上限的兼容 API，检查模型列表、默认服务和偏好开关。更改服务地址时应要求重新填写已保存的密钥。
+4. 仅在同意发送图片和相关费用后，使用一张样图检查生成和观察服务、轮数、总请求上限及估价。失败时确认没有切换计费来源，成功后对比采用版和原图。
 
 ## CSP 检查
 

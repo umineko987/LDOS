@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
-import { errorEnvelope } from "./fixtures/api";
+import { errorEnvelope, mockApi } from "./fixtures/api";
+import { mockAtlasImages, readyAtlas } from "./fixtures/atlas";
 import { FakeCaptions } from "./fixtures/captions";
 import { FakeDatasets } from "./fixtures/datasets";
 import { FakeExports } from "./fixtures/exports";
@@ -339,7 +340,7 @@ test("数据集标签工作室黑名单持久化到 config 并与导出页同步
   const watermarkRow = page.getByTestId("studio-frequency").locator('[data-tag="watermark"]');
   await watermarkRow.getByRole("button", { name: "把 watermark 加进黑名单" }).click();
   await expect(page.getByTestId("studio-blacklist")).toContainText("watermark");
-  await expect.poll(() => patchBodies.at(-1)).toEqual({ config: { tag_blacklist: ["watermark"] } });
+  await expect.poll(() => patchBodies.at(-1)).toEqual({ config: { tag_blacklist: ["watermark"] }, expected_config: {} });
 
   // 跳到导出页：黑名单自动同步自 dataset.config.tag_blacklist。
   await page.getByTestId("tag-studio-atlas").click();
@@ -352,6 +353,65 @@ test("数据集标签工作室黑名单持久化到 config 并与导出页同步
   await page.getByTestId("export-preview").click();
   await expect(page.getByTestId("export-plan")).toBeVisible();
   expect(exports.requests.at(-1)).toMatchObject({ dry_run: true, tag_blacklist: ["watermark"] });
+});
+
+test("筛选后的别名替换只写入频次行原文命中的图片", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "Alias", members: 3 });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  captions.set(assetId(0), "solo, gray hair");
+  captions.set(assetId(1), "solo, gray_hair");
+  captions.set(assetId(2), "hat, gray hair");
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").locator('[data-value="studio"]').click();
+  await page.getByTestId("studio-query").fill("solo");
+  await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "2");
+  await page.getByTestId("studio-freq-mode").locator('[data-value="distill"]').click();
+  const replace = page.locator('[data-distill-tag="gray hair"]').getByTestId("studio-hygiene-replace-alias");
+  await expect(replace).toContainText("1 张");
+  await replace.click();
+  await expect.poll(() => captions.tags(assetId(0))).toContain("grey_hair");
+  expect(captions.requests[0]?.body).toMatchObject({
+    asset_ids: [assetId(0)], expected_versions: { [assetId(0)]: "v1" },
+    ops: [{ op: "replace", from: "gray hair", to: "grey_hair" }],
+  });
+  expect(captions.tags(assetId(1))).toContain("gray_hair");
+  expect(captions.tags(assetId(2))).toContain("gray hair");
+});
+
+test("同簇补标只列出当前筛选中的漏标图", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "Repair", members: 5 });
+  await datasets.install(page);
+  const atlas = readyAtlas();
+  atlas.items = atlas.items!.slice(0, 5).map((item, i) => ({ ...item, asset_id: assetId(i), cluster: 0 }));
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/atlas", atlas);
+  await mockAtlasImages(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  for (let i = 0; i < 5; i++) {
+    captions.set(assetId(i), i < 3 ? "solo, hat" : i === 3 ? "solo" : "smile");
+    tagger.score(assetId(i), { hat: i < 3 ? 0.9 : 0.31 });
+  }
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").locator('[data-value="studio"]').click();
+  await page.getByTestId("studio-query").fill("solo");
+  await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "4");
+  await page.getByTestId("studio-distill-open").click();
+  await page.locator('[data-repair-tag="hat"]').click();
+  const candidates = page.getByTestId("studio-repair-list").locator("[data-repair-asset]");
+  await expect(candidates).toHaveCount(1);
+  await expect(candidates).toHaveAttribute("data-repair-asset", assetId(3));
+  await page.getByTestId("studio-repair-confirm").click();
+  await expect(page.getByTestId("studio-repair-dialog")).toBeHidden();
+  expect(captions.tags(assetId(3))).toContain("hat");
+  expect(captions.tags(assetId(4))).not.toContain("hat");
 });
 
 test("特征提纯视图：保护触发词、支持一键黑名单与批量从标注移除", async ({ page }) => {
@@ -369,7 +429,8 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
 
   await page.goto(`/#/datasets/${id}/tag`);
   await page.getByTestId("tag-view-mode").getByRole("button", { name: "标签工作室" }).click();
-  await expect(page.getByTestId("studio-distill-open")).toBeVisible();
+  await page.getByTestId("studio-query").fill("smile");
+  await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "2");
   await page.getByTestId("studio-distill-open").click();
 
   const pane = page.getByTestId("studio-distill-pane");
@@ -387,12 +448,16 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   await page.getByTestId("studio-distill-remove").click();
   const opDialog = page.getByTestId("studio-op-dialog");
   await expect(opDialog).toBeVisible();
-  await expect(opDialog.getByTestId("studio-op-tags")).toHaveValue("watermark");
-  await expect(opDialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", "4");
+  await expect(opDialog.getByTestId("studio-op-tags")).toHaveText("watermark");
+  await expect(opDialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", "2");
   await opDialog.getByTestId("studio-op-apply").click();
   await expect(opDialog).toBeHidden();
   expect(captions.tags(assetId(0))).not.toContain("watermark");
   expect(captions.tags(assetId(0))).toContain("custom emblem");
+  expect(captions.tags(assetId(2))).toContain("watermark");
+  for (const request of captions.requests) {
+    expect(request.body).toMatchObject({ asset_ids: [assetId(0), assetId(1)] });
+  }
 
   // 仅选建议后，一键将剩余建议标签加入黑名单。
   await page.getByTestId("studio-distill-reset").click();

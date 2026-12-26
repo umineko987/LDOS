@@ -11,6 +11,9 @@ const executablePath = configuredExecutable || localChromium;
 const DEV_URL = "http://localhost:1420";
 const DIST_URL = "http://localhost:1421";
 
+// --project filters tests, not the web servers Playwright starts.
+const devOnly = process.env.LDOS_E2E_DEV_ONLY === "1";
+
 export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results",
@@ -41,7 +44,7 @@ export default defineConfig({
     // 开发服务器：每个文档响应都补上 devCsp（见 fixtures/test.ts）。
     { name: "dev", testIgnore: /\.dist\.spec\.ts$/, use: { baseURL: DEV_URL } },
     // 构建产物：serve-dist 带生产 CSP 头。
-    { name: "dist", testMatch: /\.dist\.spec\.ts$/, use: { baseURL: DIST_URL } },
+    ...(devOnly ? [] : [{ name: "dist", testMatch: /\.dist\.spec\.ts$/, use: { baseURL: DIST_URL } }]),
   ],
   webServer: [
     {
@@ -50,11 +53,11 @@ export default defineConfig({
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
-    {
+    ...(devOnly ? [] : [{
       command: "npm run build:web && node scripts/serve-dist.mjs 1421",
       url: DIST_URL,
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
-    },
+    }]),
   ],
 });

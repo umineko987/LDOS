@@ -71,6 +71,17 @@ def images(root: Path) -> None:
     scene(6, "red").save(root / "f.png")
 
 
+def guided_samples(root: Path) -> None:
+    # The tagger's real content cache spans datasets. Do not pre-score any of
+    # the images used by the independent, cold-start pipeline test.
+    root.mkdir(parents=True, exist_ok=True)
+    red = scene(41, "red")
+    red.save(root / "red.png", compress_level=1)
+    red.save(root / "red_copy.png", compress_level=9)
+    scene(42, "green").save(root / "green.png")
+    scene(43, "blue").save(root / "blue.png")
+
+
 def marked_samples(root: Path) -> None:
     # A transparent-overlay watermark with known before/after pixels. Keep it
     # outside the gallery used by the existing golden pipeline.
@@ -115,5 +126,6 @@ def tagger_models(root: Path) -> None:
 if __name__ == "__main__":
     images(Path(sys.argv[1]))
     marked_samples(Path(sys.argv[1]).parent)
+    guided_samples(Path(sys.argv[1]).parent / "guided-import")
     dedup_models(Path(sys.argv[2]))
     tagger_models(Path(sys.argv[3]))

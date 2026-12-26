@@ -148,7 +148,7 @@ export class FakeTagger {
       const params = new URL(request.url()).searchParams;
       const keys = (params.get("models") ?? "").split(",").filter(Boolean);
       const floor = Number(params.get("floor") ?? 0.01);
-      const assetIds = dataset.members.filter((member) => !dataset.excluded.has(member.asset_id)).map((member) => member.asset_id);
+      const assetIds = datasets.kept(id).map((member) => member.asset_id);
       const etag = `"cand-${this.generation}-${keys.join(",")}-${assetIds.length}"`;
       if (request.headers()["if-none-match"] === etag) return { status: 304, headers: { ETag: etag } };
       return { body: this.candidates(id, assetIds, keys, floor), headers: { ETag: etag } };

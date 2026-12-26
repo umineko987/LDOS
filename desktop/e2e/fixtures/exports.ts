@@ -9,6 +9,7 @@
 //
 // 开始之后每读一次列表，进行中的导出前进 `step` 张，到头就成功（页面进行中时 2 秒轮询一次）。
 
+import { createHash } from "node:crypto";
 import type { Page, Request } from "@playwright/test";
 
 import type { DatasetExport as ExportRecord } from "../../src/lib/api/queries/exports.ts";
@@ -61,6 +62,7 @@ export class FakeExports {
   readonly records: ExportRecord[] = [];
   /** 收到的导出请求（预览和开始都算），按顺序。 */
   readonly requests: ExportRequest[] = [];
+  reintroduced: ExportPlan["reintroduced"] = [];
   /** 目标目录里已经有的文件夹名。 */
   readonly existing = new Set<string>();
   step = 4;
@@ -77,14 +79,14 @@ export class FakeExports {
     return dataset;
   }
 
-  plan(body: ExportRequest): ExportPlan {
+  plan({ dry_run: _dry, preview_token: _token, ...body }: ExportRequest): ExportPlan {
     const dataset = this.dataset();
     const layout = body.layout ?? "kohya";
     const repeats = body.repeats ?? 10;
     const trigger = body.trigger_word ?? dataset.trigger_word;
     const folder = layout === "kohya" ? `${repeats}_${body.folder_name || trigger}` : body.folder_name || dataset.name;
     const captions = body.include_captions ?? true;
-    const items = dataset.members.filter((member) => !dataset.excluded.has(member.asset_id)).map((member, index) => {
+    const items = this.datasets.kept(this.datasetId).map((member, index) => {
       const stem = body.rename === "sequential" ? String(index + 1).padStart(4, "0") : member.name.replace(/\.[^.]+$/, "");
       return {
         asset_id: member.asset_id,
@@ -112,8 +114,11 @@ export class FakeExports {
       total_bytes: imageBytes + txtBytes,
       blockers: [],
       collisions: [],
+      preview_token: createHash("sha256").update(JSON.stringify([this.datasetId, body, items, this.reintroduced])).digest("hex"),
+      reintroduced_count: this.reintroduced.length,
+      reintroduced: this.reintroduced,
       collision_count: 0,
-      items,
+      items: items.length > 100 ? items.slice(0, 100) : items,
       options: {
         target_path: body.target_path,
         layout,
@@ -193,6 +198,9 @@ export class FakeExports {
       this.requests.push(body);
       const plan = this.plan(body);
       if (body.dry_run) return { body: { dry_run: true, plan, job: null } };
+      if ((plan.reintroduced_count || body.preview_token) && body.preview_token !== plan.preview_token) {
+        return { status: 409, body: errorEnvelope("approval_expired", "请核对最新导出计划") };
+      }
       if (plan.target_exists) return { status: 409, body: errorEnvelope("export_target_exists", "目标文件夹已存在") };
       const record = this.add({ body, status: "running" });
       return { status: 202, body: { dry_run: false, plan: null, job: { ...record } } };
