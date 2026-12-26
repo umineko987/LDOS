@@ -46,7 +46,9 @@ On **Dedup**, check the **Checking** summary before starting:
 
 - **Exact dedup** keeps one copy of images with identical pixels. No model needed.
 - **Compression auto-dedup** uses SSCD to choose between recompressed or converted copies. Restore exclusions from either automatic check under **Automatic**.
-- **Visual similarity groups** uses DINOv2 to find similar poses and compositions. Use number keys to toggle keepers, Space to inspect the original and Enter to confirm a group.
+- **Visual similarity groups** uses DINOv2 to find similar poses and compositions. You can keep more than one image.
+
+When reviewing groups in Clean or Dedup, images marked for exclusion stay at full brightness. Look for **Keep** or **Exclude** below each image. Press its number key to switch, or **Space** to inspect the original. Check the counts on the button at the bottom, then press **Enter** to confirm just this group. Press **Z** to undo.
 
 ![Side-by-side review of two sizes of an image](screenshots/compare.webp)
 
@@ -60,7 +62,12 @@ In **Tag**, choose a suitable model. WD ViT v3 is a starting point for illustrat
 
 Adjust thresholds, check tag frequencies and estimated changes, then select **Preview write**. Use **Merge** to preserve manual tags. Review the differences and choose **Confirm write**. This updates only the current dataset. If scores, images or captions change, LDOS won’t write from the old preview. Review the updated preview or select **Preview again** when prompted, then confirm.
 
-You can edit dataset captions in **Tag Studio** or **Natural language** without a model. In the frequency pane, **Organize** edits matching images in the current results, regardless of grid selection. To restore images manually excluded during tagging, press **Ctrl+I** and choose **Manually excluded · Tag**.
+You can edit tags in **Tag Studio** or write descriptions in **Natural language** without a model.
+
+- **One by one**: Choose a thumbnail below the main image, then check and edit that image’s tags on the right.
+- **Grid**: To change just a few images, select them and choose **Edit selected images**. With nothing selected, **Edit all results** covers every image matching your filters. [Organize](assistant.en.md#ai-tag-audit) in the frequency pane uses tag matches instead of your selection.
+
+To restore images manually excluded during tagging, press **Ctrl+I** and choose **Manually excluded · Tag**.
 
 For the optional [text tools](assistant.en.md#text-tools), set up **Text AI** in **Settings → AI services**. **AI tag audit · full dataset** ignores studio filters. Open **Natural language → AI rewrite** to revise existing descriptions. Both tools send text only. Review suggestions before applying them. Undo a batch in **Batch history**.
 
@@ -76,16 +83,18 @@ Cropping, accepting an edit or undoing it can bring back images automatically ex
 
 **Separate files** writes tags to `.txt` and descriptions to `.caption`. An image without a description needs no description file. Choose **Images only** to omit captions.
 
-Select **Preview plan**. Check the destination, image and caption counts, samples and conflicts, then select **Start export**. If the destination already exists, choose another name or parent folder. When the job on the right finishes, open the output folder and spot-check a few pairs. For example, look for `sample-01.txt` next to a tagged `sample-01.jpg`.
+The **Planned destination** and sample images on the right give you a first look. Select **Preview plan** to check the destination, image and caption counts, samples and conflicts. If the destination already exists, select **Change folder name** or choose another parent folder, then **Refresh preview**. When the plan looks right, select **Start export**.
+
+When the job on the right finishes, open the output folder and spot-check a few pairs. For example, look for `sample-01.txt` next to a tagged `sample-01.jpg`.
 
 ![Completed job with controls to copy the path, review the copy and open the folder. Local paths are redacted.](screenshots/export.webp)
 
-**Review exported copy** edits the output folder directly. If the button is missing, check the job for library registration or scan warnings and inspect the files in your file manager before exporting again.
+After you select **Review exported copy**, caption edits go directly to the output folder, not back to the dataset. If the button is missing, check the job for library registration or scan warnings and inspect the files in your file manager before exporting again.
 
 ## File safety
 
 - **Excluding** images is reversible. **Removing from a dataset** only unlinks them. **Deleting a dataset** removes its selections, private annotations and run history, but leaves the library and exports intact.
 - **Writing back to disk** changes the library. You don’t need it to export. Check the folders, file extensions, and the number of files to create or overwrite. LDOS lists files separately if their contents or paths changed, or if their original version is unknown. It skips them by default. Compare both versions and check only the files you want to write. If the preview expires, review and select them again. Dataset undo cannot reverse writes to disk.
-- **Editing in the library** modifies the actual caption files in the selected source. Other datasets reading those files may see the changes.
+- Check the destination before a batch edit. **Private dataset captions** affect only this dataset. Undo them in its history. **Source files on disk** and **Exported copy** change caption files in the folder shown. Undo those edits in the corresponding source’s history. Other datasets reading those files may see the changes.
 - **Move files to trash** moves images and associated captions on disk. Restore batches to their original locations, or permanently delete them. Emptying the trash cannot be undone. If the contents change before confirmation, the dialog closes. Review the refreshed batches and original locations before trying again.
 - Removing a library source keeps files by default. If a trash batch spans multiple sources, choose **Review in Trash**. Check all sources in each batch and restore or permanently delete it before removing the source. Opting to delete a whole download folder also deletes unindexed files inside it.

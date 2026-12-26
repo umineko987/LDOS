@@ -6,7 +6,9 @@
 
 ## Local inspection
 
-Press **Ctrl+I** or choose **Local inspection** in the sidebar. Checks run on your computer without a model. Outside a dataset, the panel shows active datasets and running jobs.
+Press **Ctrl+I** or select the stethoscope in the sidebar to open **Local inspection**. Checks run on your computer without a model. Outside a dataset, the panel shows active datasets and running jobs.
+
+The sidebar defaults to icons in Collect, Clean, Dedup, Tag, Atlas and library review. Press **Ctrl+B** to expand or collapse it. Your choice stays in effect as you move between these pages. When you leave them, for example to open Online Collect or Export, the sidebar returns to your usual setting.
 
 Imported 12 images and only 10 remain? Compare the input and output counts at each stage. Select **Automatically excluded** or **Manually excluded** to review decisions. Even after leaving Tag Studio, you can open **Manually excluded · Tag**, check thumbnails and paths, and select **Restore** for individual images. Recheck stages marked stale.
 
@@ -18,7 +20,7 @@ Choose **Collect more** in Atlas to edit the keywords and choose a site. A finis
 
 ## Set up services
 
-In **Settings → AI services**, choose a default for each task. Skip setup if you only need to crop images or use a desktop editor.
+**Settings** opens to **Preferences**. Select **AI services** and choose a default for each task. Skip setup if you only need to crop images or use a desktop editor.
 
 - **Text AI** handles tag audits and caption rewrites. Select **Continue with ChatGPT**, sign in through the browser and choose an available model. You can also add OpenAI, OpenRouter or a compatible API, or connect to Ollama or LM Studio running on your computer. Supply the address and key when requested. Enter a model ID or refresh the list and choose a model. A key is optional for loopback addresses.
 - **Image refinement AI** generates candidates in the Darkroom. Choose a service and model that support image editing, such as OpenAI Images, Gemini or a compatible image API. ChatGPT sign-in alone cannot generate edits. A model with vision can help locate areas and inspect the results.
@@ -37,7 +39,9 @@ Both tools work inside a dataset and **send text only**. Without a text model, y
 
 ### AI tag audit
 
-**Organize** uses the current search or inspection results, not the grid selection. Replacement, merging, removal and exclusion apply only to images matching the exact tag shown. Missing-tag suggestions also stay within those results. If two images have `sketch` but inspection shows one, excluding it affects only that image. Press **Z** to undo.
+In **One by one**, **Organize** on the right edits only the current image. To work by tag frequency, select **Tag frequency** in the toolbar to open the frequency pane.
+
+**Organize** in the frequency pane uses the current search or inspection results, not the grid selection. Replacement, merging, removal and exclusion apply only to images matching the exact tag shown. Missing-tag suggestions also stay within those results. If two images have `sketch` but inspection shows one, excluding it affects only that image. Press **Z** to undo.
 
 1. In the frequency pane of **Tag Studio**, select **AI tag audit · full dataset**. The audit ignores filters and selection. Check the training goal and add any instructions, for example “Bind the fox ears and hairpin to the trigger. Keep clothing tags.”
 2. Check the scope and select **Analyze tags**. One request includes tag counts, the training goal, instructions and enabled preferences. Counts cover images remaining for export. The frequency list excludes the trigger and includes up to 400 of the most frequent tags, subject to a 32 KiB limit.
