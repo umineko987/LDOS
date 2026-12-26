@@ -164,7 +164,7 @@ test("改写按服务端策略停批，计费不明或连接中断时也不继�
   await expect(ui("rewrite-summary")).toContainText("改动 1 · 无变化 0 · 失败 3");
 });
 
-test("窄窗口从体检直达工具，泄漏词仅随命中项发出", async ({ page }) => {
+test("窄窗口从查找功能打开改写工具，泄漏词仅随命中项发出", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 700 });
   const ui = await setup(page);
   const calls: Schema["AIRewriteRequest"][] = [];
@@ -172,9 +172,11 @@ test("窄窗口从体检直达工具，泄漏词仅随命中项发出", async ({
     calls.push(request.postDataJSON());
     return { body: { text: "Kept scene." } };
   });
-  await page.keyboard.press("Control+i");
-  await ui("ai-open-rewrite").click();
+  await page.keyboard.press("Control+k");
+  await ui("command-palette").getByRole("combobox").fill("rewrite");
+  await ui("command-palette").getByRole("option", { name: /批量改写/ }).click();
   await expect(ui("rewrite-dialog")).toBeVisible();
+  expect(calls).toEqual([]);
   await ui("rewrite-preset").selectOption("leakage");
   await ui("rewrite-run").click();
   await expect(ui("rewrite-summary")).toContainText("改动 7");

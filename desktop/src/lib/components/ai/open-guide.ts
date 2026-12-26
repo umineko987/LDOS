@@ -1,19 +1,19 @@
 import { tick } from "svelte";
 import { goto } from "$app/navigation";
+import { prefs } from "#lib/prefs/prefs.svelte.ts";
 import { controls, guideRoute, isDestination, type Destination } from "./guide.ts";
 import type { WorkspaceState } from "./workspace.svelte.ts";
 
 // Only these locally mapped controls receive focus. Never execute a generated
 // selector, URL or DOM action. Wait for data-dependent controls to mount.
-export type ExportFocus = "trigger" | "target";
-function locate(to: Destination, field?: ExportFocus) {
-  const key = to === "export" && field ? (field === "trigger" ? "export-trigger" : "export-pick") : controls[to];
+function locate(to: Destination) {
+  const key = controls[to];
   if (!key) return;
   const url = location.href;
   const focus = () => {
     if (location.href !== url) return true;
     const el = document.querySelector<HTMLElement>(`[data-testid="${key}"]`);
-    if (!el || document.querySelector('[data-testid="inspection-drawer"]')) return false;
+    if (!el || document.querySelector('[data-testid="inspection-drawer"], [data-testid="command-palette"]')) return false;
     // A collapsed section still owns its input. Reveal disclosure ancestors
     // without toggling checkboxes or changing the export form.
     for (let ancestor = el.parentElement; ancestor; ancestor = ancestor.parentElement) {
@@ -23,7 +23,7 @@ function locate(to: Destination, field?: ExportFocus) {
     if (el.tabIndex < 0 && !el.hasAttribute("tabindex")) el.tabIndex = -1;
     el.scrollIntoView({ block: "center", behavior: "instant" });
     el.focus({ preventScroll: true });
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!prefs.reducedMotion) {
       el.animate(
         [
           { outline: "2px solid var(--gold)", outlineOffset: "3px" },
@@ -46,7 +46,6 @@ export async function openGuide(
   to: Destination,
   dataset?: string,
   ids?: string[],
-  field?: ExportFocus,
   automatic = false,
 ) {
   if (!isDestination(to)) return;
@@ -60,12 +59,10 @@ export async function openGuide(
       (ids?.length && (to === "clean" || to === "dedup")))
   ) {
     a.request = { dataset, to, ids: ids?.slice(), automatic };
-  } else if (to === "jobs" && ids?.length) {
-    a.request = { dataset: "", to, ids: [ids[0]!] };
   }
   const target = guideRoute(to, dataset);
   await tick();
   if (!stays && location.hash !== target) await goto(target);
   await tick();
-  requestAnimationFrame(() => locate(to, field));
+  requestAnimationFrame(() => locate(to));
 }

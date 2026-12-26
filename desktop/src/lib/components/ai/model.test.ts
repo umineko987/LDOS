@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createApi } from "#lib/api/client.ts";
 import { media, usable, type Provider, type Version } from "./model.ts";
-import { controls, guideRoute, isDestination, searchGuides } from "./guide.ts";
+import { controls, featureIndex, findFeatures, guideRoute, isDestination } from "./guide.ts";
+import { m } from "#lib/paraglide/messages.js";
 import { bulkSelection, eligible, point } from "./mask.ts";
 
 describe("Local inspection and tool navigation", () => {
@@ -14,10 +15,46 @@ describe("Local inspection and tool navigation", () => {
     expect(guideRoute("ai")).toBe("#/settings/ai");
     expect(isDestination("__proto__")).toBe(false);
     expect(isDestination("https://example.com")).toBe(false);
-    expect(searchGuides("黑名单", true)).toContain("blacklist");
-    expect(searchGuides("阈值", false)).toEqual([]);
-    expect(searchGuides("write back", true)).toContain("writeback");
-    expect(searchGuides("settings ai", false)).toContain("ai");
+    expect(guideRoute("language")).toBe("#/settings/preferences");
+  });
+  it("keeps dataset controls out of global results and combines terms across languages and locations", () => {
+    const opened: string[] = [];
+    const global = featureIndex([{
+      id: "nav.settings.ai", scope: "global", label: m.ai_services, group: m.nav_settings,
+      run: () => { opened.push("ai"); },
+    }], false, (to) => opened.push(to));
+    expect(findFeatures(global, "  ")).toEqual([]);
+    expect(findFeatures(global, "阈值")).toEqual([]);
+    expect(findFeatures(global, "write back")).toEqual([]);
+    findFeatures(global, "settings ai")[0]!.command.run();
+    findFeatures(global, "偏好 English")[0]!.command.run();
+    const dataset = featureIndex([], true, (to) => opened.push(to));
+    for (const query of ["黑名单", "  WRITE   back ", "打标 threshold"]) {
+      findFeatures(dataset, query)[0]!.command.run();
+    }
+    expect(opened).toEqual(["ai", "language", "blacklist", "writeback", "thresholds"]);
+  });
+  it("merges aliases into the active action without losing its keyboard shortcut", () => {
+    const opened: string[] = [];
+    const index = featureIndex([{
+      id: "home.create", scope: "page", keys: "n", label: m.home_key_create, group: m.keys_group_dataset,
+      run: () => { opened.push("dialog"); },
+    }], false, (to) => opened.push(to));
+    const create = findFeatures(index, "创建");
+    expect(create).toHaveLength(1);
+    expect(create[0]!.command.keys).toBe("n");
+    create[0]!.command.run();
+    expect(opened).toEqual(["dialog"]);
+  });
+  it("prefers the exact page name in either language to starting an export", () => {
+    const opened: string[] = [];
+    const index = featureIndex([{
+      id: "export.start", scope: "page", label: m.export_start, group: m.stage_export,
+      run: () => { opened.push("started"); },
+    }], true, (to) => opened.push(to));
+    findFeatures(index, "导出")[0]!.command.run();
+    findFeatures(index, "Export")[0]!.command.run();
+    expect(opened).toEqual(["export", "export"]);
   });
   it("requires a usable model and authorization regardless of vendor", () => {
     const local = { model: "small", needs_key: false, has_key: false } as Provider;

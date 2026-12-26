@@ -78,7 +78,7 @@ const DATASET_STAGE: Readonly<Record<string, string>> = {
 const REVIEW_STAGES: ReadonlySet<string> = new Set(["clean", "dedup"]);
 
 /**
- * 活动抽屉和 toast 里「打开」的目标路径（不带 `#`）。没有合适页面时返回 null。
+ * 任务速览和 toast 里「打开」的目标路径（不带 `#`）。没有合适页面时返回 null。
  * 按 kind 判断：captions.* 的 ref 里也有 batch_id，但那是 caption 批次，不是采集批次。
  */
 export function jobLink(job: Job): string | null {

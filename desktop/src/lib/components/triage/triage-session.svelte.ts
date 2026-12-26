@@ -94,6 +94,16 @@ export class TriageSession {
     return this.pending > 0 || this.undoing;
   }
 
+  get canUndo(): boolean {
+    return !this.undoing && (this.state.history.length > 0 || (this.pending === 0 && this.#options.serverUndoDepth() > 0));
+  }
+
+  /** 最后一组也可能回到之前跳过的待定组；筛选后只看当前列表。 */
+  get advances(): boolean {
+    const { group, groups, decided } = this.state;
+    return group + 1 < groups.length || groups.some((item, i) => i !== group && !decided.has(item.id));
+  }
+
   dispatch(action: TriageAction): void {
     this.state = triageReducer(this.state, action);
   }
@@ -183,7 +193,7 @@ export class TriageSession {
 
   /** Z：最近一步是本地编辑就地撤销；是定夺就请求后端撤销那一批；本地没有历史时撤后端最近一批。 */
   undo(): void {
-    if (this.undoing) return;
+    if (!this.canUndo) return;
     const top = lastEntry(this.state);
     if (top?.kind === "edit") {
       this.dispatch({ type: "undo" });
@@ -193,7 +203,7 @@ export class TriageSession {
       void this.undoEntry(top.id);
       return;
     }
-    if (this.pending === 0 && this.#options.serverUndoDepth() > 0) void this.#undoServer();
+    void this.#undoServer();
   }
 
   /** 撤销某一步（Toast 上的“撤销”）：只有它还是最近一步时才撤。 */

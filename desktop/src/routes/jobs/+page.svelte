@@ -1,7 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { toast } from "svelte-sonner";
-  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
+  import { afterNavigate } from "$app/navigation";
   import CrawlBatches from "#lib/components/jobs/crawl-batches.svelte";
   import DownloadTasks from "#lib/components/jobs/download-tasks.svelte";
   import JobRow from "#lib/components/jobs/job-row.svelte";
@@ -9,6 +7,7 @@
   import Segmented from "#lib/components/segmented.svelte";
   import PageHeader from "#lib/components/shell/page-header.svelte";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
+  import { useBindings } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 任务页：实时任务（外壳的任务表）、采集批次历史、下载任务历史。
@@ -18,23 +17,20 @@
   const now = useNow();
   let tab = $state<Tab>("live");
 
-  const workspace = useWorkspace();
-  $effect(() => {
-    const req = workspace.request;
-    if (req?.to !== "jobs" || !req.ids?.length) return;
-    tab = "live";
-    workspace.request = null;
-    const id = req.ids[0];
-    void tick().then(() => {
-      // A job ID is only ever a data value, never a selector.
-      const row = [...document.querySelectorAll<HTMLElement>('[data-testid="jobs-live"] [data-job]')]
-        .find(el => el.dataset.job === id);
-      if (!row) { toast.info(m.ai_target_unavailable()); return; }
-      row.tabIndex = -1;
-      row.focus({ preventScroll:true });
-      row.scrollIntoView({block:"center"});
-    });
-  });
+  // 任务页已有完整记录，Ctrl+J 直接回到记录而不叠加速览。
+  useBindings("page", () => [{
+    id: "jobs.live",
+    keys: "mod+j",
+    label: m.jobs_tab_live,
+    group: m.nav_jobs,
+    run: () => {
+      tab = "live";
+      document.querySelector<HTMLButtonElement>('[data-testid="jobs-tabs"] [data-value="live"]')?.focus();
+    },
+  }]);
+
+  // 从任务汇总通知或侧栏重新进入本页时，也回到任务记录。
+  afterNavigate(() => { tab = "live"; });
 
   const TABS: readonly { value: Tab; label: string }[] = [
     { value: "live", label: m.jobs_tab_live() },

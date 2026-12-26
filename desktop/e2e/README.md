@@ -111,7 +111,7 @@ no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1 npm run test:e
 LDOS_GOLDEN_DIST=1 no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1 npm run test:e2e:golden
 ```
 
-## 本机体检、文字工具与修图暗房
+## 图片检查、文字工具与修图暗房
 
 [用户指南](../../docs/assistant.md)对应两组测试。以下命令在 `desktop/` 执行。第一组使用模拟接口，第二组需要按上文准备真实后端。
 
@@ -123,14 +123,14 @@ npm run test:e2e:golden -- ai.golden.ts studio-tools.golden.ts darkroom.golden.t
 ### 模拟接口
 
 - [tutorial.spec.ts](tutorial.spec.ts) 验证首次启动、跳过、重看、三步练习和新建数据集，练习只操作内置样图。
-- [workbench.spec.ts](workbench.spec.ts) 验证离线体检、功能直达、双卡设置、登录退出、偏好和五站点补采。定位写回或导出控件不应触发写入。
-- [inspection-navigation.spec.ts](inspection-navigation.spec.ts) 检查排除和撤销是否只影响体检结果中的匹配图片，以及返回后能否恢复选中项、滚动位置和逐张校对游标。
+- [workbench.spec.ts](workbench.spec.ts) 验证图片检查、功能搜索、双卡设置、登录退出、偏好和五站点补采。定位写回或导出控件不应触发写入。
+- [inspection-navigation.spec.ts](inspection-navigation.spec.ts) 检查排除和撤销是否只影响图片检查结果中的匹配图片，以及返回后能否恢复选中项、滚动位置和逐张校对游标。
 - [text-tools.spec.ts](text-tools.spec.ts) 检查整集审计按完整标签删词、改写范围、单项拒答与整批停止、仅重试失败项，以及取消重新分析后保留上次建议。
 - [darkroom.spec.ts](darkroom.spec.ts) 检查逐张校对和右键多选入口、窄窗口裁切、无观察服务时单轮处理、拒答保留选区、中途停止及蒙版外校验失败时禁止采用。
 
 ### 真实后端与本机服务替身
 
-- [ai.golden.ts](golden/ai.golden.ts) 验证服务设置、本机体检、单张局部修图、审片、采用与撤销。
+- [ai.golden.ts](golden/ai.golden.ts) 验证服务设置、图片检查、单张局部修图、审片、采用与撤销。
 - [studio-tools.golden.ts](golden/studio-tools.golden.ts) 检查实际发送的词频或单条描述和偏好，验证图片数据没有外发。再检查黑名单、私有标签删除、三条试跑、逐条差异、冲突跳过和整批撤销。
 - [darkroom.golden.ts](golden/darkroom.golden.ts) 检查裁切像素、外部副本写入与清理、自动定位和两轮复查、版本恢复，以及原盘和另一份数据集的隔离。外部编辑器由测试宿主模拟。
 - [pipeline.golden.ts](golden/pipeline.golden.ts) 覆盖导出与原盘写回保护。运行完整的 `npm run test:e2e:golden` 可同时包含这条流水线。

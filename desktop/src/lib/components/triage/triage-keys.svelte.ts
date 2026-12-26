@@ -3,7 +3,7 @@
 
 import { toast } from "svelte-sonner";
 
-import { canToggle, currentGroup, type TriageState } from "#lib/keys/triage.ts";
+import { canToggle, currentGroup, groupStatus, type TriageState } from "#lib/keys/triage.ts";
 import { useBindings } from "#lib/keys/bindings.svelte.ts";
 import type { KeyBinding, KeyboardEventLike, Text } from "#lib/keys/keymap.ts";
 import { m } from "#lib/paraglide/messages.js";
@@ -36,22 +36,46 @@ export function toggleAt(session: TriageSession, index: number): void {
 
 export function useTriageKeys(session: TriageSession, options: TriageKeyOptions): void {
   const { prefix, group } = options;
-  const ready = () => options.enabled() && !session.undoing;
-  const hasGroup = () => ready() && currentGroup(session.state) !== undefined;
+  const current = $derived(currentGroup(session.state));
+  const count = $derived(current?.items.length ?? 0);
+  const status = $derived(current && groupStatus(session.state, current.id));
+  const hasGroup = () => options.enabled() && !session.undoing && current !== undefined;
   useBindings("page", () => [
     {
       id: `${prefix}.toggle`,
-      keys: TOGGLE_KEYS,
+      keys: TOGGLE_KEYS.slice(0, count),
       label: m.triage_key_toggle,
       group,
       when: hasGroup,
       run: (event?: KeyboardEventLike) => toggleAt(session, Number(event?.key ?? "1") - 1),
     },
-    { id: `${prefix}.focus.prev`, keys: ["arrowleft", "k"], label: m.triage_key_focus_prev, group, when: hasGroup, run: () => session.dispatch({ type: "focus", delta: -1 }) },
-    { id: `${prefix}.focus.next`, keys: ["arrowright", "j"], label: m.triage_key_focus_next, group, when: hasGroup, run: () => session.dispatch({ type: "focus", delta: 1 }) },
-    { id: `${prefix}.adopt`, keys: "enter", label: m.triage_key_adopt, group, when: hasGroup, run: () => session.adopt() },
-    { id: `${prefix}.group.prev`, keys: "shift+enter", label: m.triage_key_group_prev, group, when: hasGroup, run: () => session.dispatch({ type: "move", delta: -1 }) },
-    { id: `${prefix}.undo`, keys: "z", label: m.triage_key_undo, group, when: ready, run: () => session.undo() },
+    // 边界上仍消费按键，避免 Shift+Enter 意外激活焦点按钮；速查只列能执行的方向。
+    {
+      id: `${prefix}.focus.prev`, keys: ["arrowleft", "k"], label: m.triage_key_focus_prev, group, when: hasGroup,
+      get sheet() { return session.state.item > 0; },
+      run: () => session.dispatch({ type: "focus", delta: -1 }),
+    },
+    {
+      id: `${prefix}.focus.next`, keys: ["arrowright", "j"], label: m.triage_key_focus_next, group, when: hasGroup,
+      get sheet() { return session.state.item + 1 < count; },
+      run: () => session.dispatch({ type: "focus", delta: 1 }),
+    },
+    {
+      id: `${prefix}.adopt`, keys: "enter", group, when: hasGroup,
+      label: () => {
+        if (status === "decided") return m.triage_next_group();
+        if (session.advances) return m.triage_key_adopt();
+        return status === "changed" ? m.triage_update() : m.triage_confirm_group();
+      },
+      get sheet() { return status !== "decided" || session.advances; },
+      run: () => session.adopt(),
+    },
+    {
+      id: `${prefix}.group.prev`, keys: "shift+enter", label: m.triage_key_group_prev, group, when: hasGroup,
+      get sheet() { return session.state.group > 0; },
+      run: () => session.dispatch({ type: "move", delta: -1 }),
+    },
+    { id: `${prefix}.undo`, keys: "z", label: m.triage_key_undo, group, when: () => options.enabled() && session.canUndo, run: () => session.undo() },
     ...(options.onpreview
       ? [{ id: `${prefix}.preview`, keys: "space", label: m.triage_key_preview, group, when: hasGroup, run: options.onpreview }]
       : []),

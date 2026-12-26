@@ -1170,6 +1170,7 @@
   const canRun = () => viewState !== "running" && viewState !== "loading" && viewState !== "unavailable";
   const mapReady = () => hasMap && workspaceMode === "map";
   const reviewReady = () => hasMap && workspaceMode === "review" && activeQueue !== null && activeQueue.indices.length > 0;
+  const needsSelection = () => selectedIds.size ? undefined : m.keys_select_image();
   const group = m.atlas_title;
   const swatch = (cluster: number) => rgbCss(CLUSTER_PALETTE[clusterColorIndex(cluster, CLUSTER_PALETTE.length)]!);
 
@@ -1215,7 +1216,8 @@
         const list = selection.live.length ? selection.live : selection.removed;
         if (list.length) openViewer(list, list[0]!);
       },
-      when: () => mapReady() && selectedIds.size > 0,
+      when: mapReady,
+      blockedBy: needsSelection,
     },
     {
       id: "atlas.remove",
@@ -1223,7 +1225,8 @@
       label: m.atlas_key_remove,
       group,
       run: removeSelected,
-      when: () => mapReady() && selection.live.length > 0 && !busy,
+      when: () => mapReady() && !busy && (!selectedIds.size || selection.live.length > 0),
+      blockedBy: needsSelection,
     },
     // 审查工作台快捷键
     { id: "atlas.review.prev", keys: ["arrowleft", "h"], label: m.viewer_prev, group, run: () => stepReviewFocus(-1), when: reviewReady },
@@ -1304,7 +1307,8 @@
       label: m.atlas_key_tag,
       group,
       run: () => void (tagOpen = true),
-      when: () => activeActionIndices.length > 0 && !activeQueue?.removedMode,
+      when: () => !activeQueue?.removedMode && (activeActionIndices.length > 0 || (mapReady() && !selectedIds.size)),
+      blockedBy: () => mapReady() ? needsSelection() : undefined,
     },
     {
       id: "atlas.run",

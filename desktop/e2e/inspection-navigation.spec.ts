@@ -5,7 +5,7 @@ import { FakeDatasets } from "./fixtures/datasets";
 import { FakeTagger } from "./fixtures/tagger";
 import { expect, test } from "./fixtures/test";
 
-test("体检只显示一张低分辨率图时，排除和撤销都不触及同标签的另一张图", async ({ page }) => {
+test("图片检查只显示一张低分辨率图时，排除和撤销都不触及同标签的另一张图", async ({ page }) => {
   const datasets = new FakeDatasets();
   const dataset = datasets.add({ name: "Scope", members: 2 });
   const [low, normal] = ["a2-001", "a2-002"] as const;
@@ -19,7 +19,6 @@ test("体检只显示一张低分辨率图时，排除和撤销都不触及同�
   const tagger = new FakeTagger();
   await tagger.install(page, datasets);
   await captions.install(page, tagger);
-  await mockApi(page, "get", "/api/v1/ai/services", { items: [] });
   await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/inspection", {
     member_count: 2, output_count: 2, sizes_known: 2, tags_read: 2,
     atlas_status: "unavailable", atlas_lens: "style", score_coverage_known: false,
@@ -34,7 +33,11 @@ test("体检只显示一张低分辨率图时，排除和撤销都不触及同�
   const selected = ui("virtual-grid").locator('[data-index="0"]');
   await selected.click();
   await expect(selected).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("Control+i");
+  const checks = ui("dataset-header").locator('[data-nav="inspection"]');
+  await expect(checks).toHaveAccessibleName("图片检查");
+  await expect(checks).toHaveAttribute("aria-keyshortcuts", "Control+i");
+  await expect(checks).toContainText("Ctrl+I");
+  await checks.click();
   await ui("inspection-low_resolution").click();
   await expect(ui("evidence-filter")).toBeVisible();
   await expect(ui("studio-frequency").locator('[data-tag="sketch"]')).toHaveAttribute("data-count", "1");
@@ -55,7 +58,87 @@ test("体检只显示一张低分辨率图时，排除和撤销都不触及同�
   await expect(ui("studio-tags-all").locator('[data-tag="hat"]')).toBeVisible();
 });
 
-test("连续查看体检线索后，网格位置、选择和逐张校对游标都可恢复", async ({ page }) => {
+test("阶段减少量只打开本阶段的排除明细，恢复不影响其他阶段或来源", async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 420 });
+  const datasets = new FakeDatasets();
+  const name = "长名称".repeat(30);
+  const id = datasets.add({ name, members: 4, trigger_word: "long_trigger_".repeat(8) });
+  const members = datasets.datasets.get(id)!.members;
+  const exclusions = [
+    { stage: "collect", origin: "user" },
+    { stage: "tag", origin: "auto" },
+    { stage: "tag", origin: "user" },
+  ] as const;
+  for (const [index, decision] of exclusions.entries()) {
+    members[index]!.decisions.push({ ...decision, decision: "exclude", reason: "" });
+  }
+  await datasets.install(page);
+  await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/inspection", () => {
+    const { member_count, stages } = datasets.funnel(id);
+    const output_count = stages.at(-1)!.output;
+    return { body: {
+      member_count, stages, output_count, sizes_known: 0, tags_read: output_count,
+      atlas_lens: "content" as const, atlas_status: "unavailable" as const, score_coverage_known: false,
+      groups: exclusions.flatMap(({ stage, origin }, index) => {
+        const member = members[index]!;
+        return member.decisions.length ? [{ stage, kind: origin, count: 1, asset_ids: [member.asset_id] }] : [];
+      }),
+    } };
+  });
+  const ui = (key: string) => page.getByTestId(key);
+  const services: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/v1/ai/services") services.push(request.url());
+  });
+  await page.goto(`/#/datasets/${id}/collect`);
+  const rail = ui("stage-rail");
+  const removed = rail.getByRole("button", { name: "查看打标阶段排除的 2 张图片" });
+  await expect(removed).toHaveText("−2");
+  await page.keyboard.press("Control+b");
+  await expect(ui("sidebar")).toHaveCSS("width", "208px");
+  await expect(removed).toBeInViewport({ ratio: 1 });
+  await expect(rail.locator('[data-stage="export"]')).toBeInViewport({ ratio: 1 });
+  await expect(ui("dataset-header").locator('[data-nav="inspection"]')).toBeInViewport({ ratio: 1 });
+  await removed.press("Space");
+
+  const groups = ui("inspection-exclusion-groups");
+  await expect(groups.getByRole("heading", { name: "打标 · 排除明细" })).toBeVisible();
+  await expect(groups.getByRole("button")).toHaveCount(2);
+  await expect(ui("inspection-auto")).toHaveAttribute("data-stage", "tag");
+  await expect(ui("inspection-user")).toHaveAttribute("data-stage", "tag");
+  await expect(ui("inspection-issues")).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/collect$`));
+  await ui("inspection-user").press("Enter");
+  const review = ui("inspection-exclusions");
+  await expect(review.locator("li")).toHaveCount(1);
+  await expect(review.locator("li")).toHaveAttribute("data-asset", "a2-003");
+  const restore = review.getByRole("button", { name: `恢复 ${name}-003.png` });
+  await expect(restore).toBeInViewport({ ratio: 1 });
+  await restore.click();
+  await expect(rail.locator('[data-removed="tag"]')).toHaveText("−1");
+  await review.getByRole("button", { name: "返回图片检查" }).click();
+  await expect(ui("inspection-summary")).toContainText("2 / 4 张");
+  await expect(ui("inspection-user")).toHaveAttribute("data-stage", "collect");
+  await expect(ui("inspection-auto")).toHaveAttribute("data-stage", "tag");
+  await expect(ui("inspection-evidence")).toContainText("已读取尺寸 0 / 2 张，标签 2 / 2 张");
+  await expect(ui("inspection-evidence")).toContainText("暂时没有可读的评分缓存");
+  await expect(ui("inspection-evidence")).toContainText("暂时无法读取已保存的图谱");
+  await expect(ui("ai-diagnostics")).not.toContainText("未发现图片或标注问题");
+  await page.keyboard.press("Escape");
+
+  await rail.locator('[data-removed="collect"]').click();
+  await expect(groups.getByRole("button")).toHaveCount(1);
+  await expect(ui("inspection-user")).toHaveAttribute("data-stage", "collect");
+  await ui("ai-diagnostics").getByRole("button", { name: "返回图片检查" }).click();
+  await expect(ui("inspection-user")).toBeFocused();
+  await expect(groups.getByRole("button")).toHaveCount(2);
+  await page.keyboard.press("Control+i");
+  await expect(ui("ai-diagnostics")).toBeHidden();
+  expect(datasets.decisions).toEqual([{ stage: "tag", decision: "clear", reason: "", asset_ids: ["a2-003"] }]);
+  expect(services).toEqual([]);
+});
+
+test("连续查看图片检查结果后，网格位置、选择和逐张校对游标都可恢复", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const datasets = new FakeDatasets();
   const count = 120;
@@ -69,7 +152,6 @@ test("连续查看体检线索后，网格位置、选择和逐张校对游标�
   }
   await tagger.install(page, datasets);
   await captions.install(page, tagger);
-  await mockApi(page, "get", "/api/v1/ai/services", { items: [] });
   await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/inspection", {
     member_count: count,
     output_count: count,

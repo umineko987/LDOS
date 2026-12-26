@@ -12,7 +12,7 @@
 
 | area | 用在哪里 |
 | --- | --- |
-| `activity` | Ctrl+J 活动抽屉、侧栏的进行中角标、任务结束的 Toast |
+| `activity` | Ctrl+J 任务速览、侧栏的进行中角标、任务结束的 Toast |
 | `api` | API 错误说明（`#lib/api/messages.ts`） |
 | `app` | 应用名、标语 |
 | `atlas` | 数据集 › 图谱（语义地图、双视图与覆盖检查） |
@@ -35,13 +35,12 @@
 | `keys` | 按键注册表里的命令标签和分组 |
 | `knowledge` | 离线标签与实体词库的状态、安装与熟悉度标签 |
 | `library` | 图库：来源列表、扫描、浏览、搜索、改名、TXT 标注、回收区、加入数据集 |
-| `locale` | 语言切换 |
 | `model` | 单个可选模型的创作者说明（如 Kaloscope 2.0） |
 | `models` | 设置 › 模型，以及阶段页共用的模型安装组件（`#lib/components/model-install`） |
 | `nav` | 侧栏导航和面包屑 |
 | `network` | 设置 › 网络（代理池、站点账号、站点策略） |
 | `page` | 各路由的标题和错误说明 |
-| `palette` | Ctrl+K 命令面板 |
+| `palette` | Ctrl+K 查找功能 |
 | `preflight` | 数据集 › 导出 › 导出前检查（底模参考、触发词与风险检查、本地预设保存） |
 | `prefs` | 设置 › 偏好（语言、减少动效、密度、地图渲染器） |
 | `settings` | 设置各页共用的词（取消、确认） |

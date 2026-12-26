@@ -1,31 +1,27 @@
 <script lang="ts">
-  import ActivityIcon from "@lucide/svelte/icons/activity";
-  import CommandIcon from "@lucide/svelte/icons/command";
+  import AlertTriangleIcon from "@lucide/svelte/icons/alert-triangle";
   import ImagesIcon from "@lucide/svelte/icons/images";
-  import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import LayersIcon from "@lucide/svelte/icons/layers";
   import ListChecksIcon from "@lucide/svelte/icons/list-checks";
   import PanelLeftCloseIcon from "@lucide/svelte/icons/panel-left-close";
   import PanelLeftOpenIcon from "@lucide/svelte/icons/panel-left-open";
+  import SearchIcon from "@lucide/svelte/icons/search";
   import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
-  import InspectionIcon from "@lucide/svelte/icons/stethoscope";
 
   import { page } from "$app/state";
-  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { useJobs } from "#lib/events/jobs.svelte.ts";
   import { useKeymap } from "#lib/keys/context.ts";
   import { formatChord } from "#lib/keys/keymap.ts";
   import { sectionOf } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
 
-  import LocaleSwitch from "./locale-switch.svelte";
+  import JobPreview from "./job-preview.svelte";
   import NavDot from "./nav-dot.svelte";
   import NavItem from "./nav-item.svelte";
   import { primaryNav, systemNav } from "./nav.ts";
   import { useShell } from "./shell-state.svelte.ts";
 
   const shell = useShell();
-  const workspace = useWorkspace();
   const keymap = useKeymap();
   const jobs = useJobs();
   const section = $derived(sectionOf(page.route.id));
@@ -36,23 +32,28 @@
 
   const toggleLabel = $derived(collapsed ? m.shell_sidebar_expand() : m.shell_sidebar_collapse());
 
-  const connectionTone = $derived(
-    jobs.connection === "open" ? "bg-ok" : jobs.connection === "retrying" ? "bg-warn" : "bg-fg3/60",
+  const connectionWarning = $derived(
+    jobs.connection === "retrying" ? m.activity_connection_retrying() :
+    jobs.connection === "closed" ? m.activity_connection_closed() : "",
   );
 </script>
 
 {#snippet runningBadge()}
-  {#if running}
-    <span class="ml-auto shrink-0 text-xs font-semibold text-info" data-testid="running-count">
-      <span aria-hidden="true">{running}</span>
-      <span class="sr-only">{m.activity_running_badge({ count: running })}</span>
+  {#if running || connectionWarning}
+    <span class="flex items-center gap-1.5 text-2xs tabular-nums {collapsed ? 'absolute bottom-0 left-0 w-full justify-center leading-3' : 'ml-auto'}">
+      {#if connectionWarning}
+        <span role="status" class="text-warn" title={connectionWarning}>
+          <AlertTriangleIcon class="size-3" aria-hidden="true" />
+          <span class="sr-only">{connectionWarning}</span>
+        </span>
+      {/if}
+      {#if running}
+        <span class="font-medium text-info" data-testid="running-count">
+          <span aria-hidden="true">{running}</span>
+          <span class="sr-only">{m.activity_running_badge({ count: running })}</span>
+        </span>
+      {/if}
     </span>
-  {/if}
-{/snippet}
-
-{#snippet shortcut(chord: string)}
-  {#if !collapsed}
-    <kbd class="ml-auto shrink-0 font-mono text-2xs text-fg3" aria-hidden="true">{formatChord(chord, keymap.isMac).join("+")}</kbd>
   {/if}
 {/snippet}
 
@@ -104,7 +105,7 @@
     </button>
   </div>
 
-  <nav aria-label={m.nav_main()} class="relative flex shrink-0 flex-col gap-1 px-2">
+  <nav aria-label={m.nav_main()} class="relative flex flex-1 flex-col gap-1 px-2">
     {#each primary as link (link.id)}
       {#snippet icon()}
         {@render navIcon(link.id)}
@@ -120,23 +121,22 @@
         {link.label()}
       </NavItem>
     {/each}
-    {#if collapsed}
-      <div class="mx-1 my-2 h-px bg-line2"></div>
-    {:else}
-      <div class="mt-4 mb-1 px-3 text-2xs font-medium text-fg3">{m.nav_group_system()}</div>
+    {#if page.route.id !== "/jobs"}
+      <JobPreview {collapsed} {connectionWarning} />
     {/if}
+    <div class="mx-2 mt-auto mb-2 border-b border-line pt-3"></div>
     <button
       type="button"
-      data-nav="inspection"
-      title={collapsed ? undefined : m.ai_toggle()}
-      aria-keyshortcuts="Control+i"
-      aria-expanded={workspace.open}
-      onclick={() => workspace.toggle()}
-      class="shell-link text-xs {collapsed ? 'compact' : ''}"
+      class="shell-link {collapsed ? 'compact' : ''}"
+      aria-expanded={shell.paletteOpen}
+      aria-keyshortcuts="Control+k"
+      onclick={() => (shell.paletteOpen = true)}
     >
-      <InspectionIcon class="size-4 shrink-0" />
-      <span class="shell-label">{m.ai_diagnostics()}</span>
-      {@render shortcut("mod+i")}
+      <SearchIcon class="size-4 shrink-0" />
+      <span class="shell-label">{m.palette_title()}</span>
+      {#if !collapsed}
+        <kbd class="ml-auto font-mono text-2xs text-fg3" aria-hidden="true">{formatChord("mod+k", keymap.isMac).join("+")}</kbd>
+      {/if}
     </button>
     {#each system as link (link.id)}
       {#snippet icon()}
@@ -148,59 +148,18 @@
     {/each}
     <NavDot active={`${section}:${collapsed}`} />
   </nav>
-
-  <div class="mt-auto flex shrink-0 flex-col gap-1 px-2 pt-4">
-    <div class="mx-2 mb-2 h-px bg-line"></div>
-    <button
-      type="button"
-      class="shell-link text-xs {collapsed ? 'compact' : ''}"
-      aria-expanded={shell.activityOpen}
-      aria-keyshortcuts="Control+j"
-      onclick={() => (shell.activityOpen = !shell.activityOpen)}
-    >
-      <span class="relative flex size-4 shrink-0 items-center justify-center">
-        <ActivityIcon class="size-4" />
-        <span aria-hidden="true" class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-2 ring-bg1 {connectionTone}"></span>
-      </span>
-      <span class="shell-label">{m.shell_activity()}</span>
-      {#if !collapsed}
-        {@render runningBadge()}
-        {@render shortcut("mod+j")}
-      {:else if running}
-        <span class="sr-only" data-testid="running-count">{m.activity_running_badge({ count: running })}</span>
-      {/if}
-    </button>
-    <button
-      type="button"
-      class="shell-link text-xs {collapsed ? 'compact' : ''}"
-      aria-expanded={shell.paletteOpen}
-      aria-keyshortcuts="Control+k"
-      onclick={() => (shell.paletteOpen = true)}
-    >
-      <CommandIcon class="size-4 shrink-0" />
-      <span class="shell-label">{m.shell_commands()}</span>
-      {@render shortcut("mod+k")}
-    </button>
-    <button
-      type="button"
-      class="shell-link text-xs {collapsed ? 'compact' : ''}"
-      aria-expanded={shell.shortcutsOpen}
-      aria-keyshortcuts="?"
-      onclick={() => (shell.shortcutsOpen = true)}
-    >
-      <KeyboardIcon class="size-4 shrink-0" />
-      <span class="shell-label">{m.shell_shortcuts()}</span>
-      {@render shortcut("?")}
-    </button>
-    <LocaleSwitch class="mt-2 rounded-sm [&_button]:min-h-6 [&_button]:focus-visible:outline-offset-[-2px] {collapsed ? 'flex-col self-center' : 'ml-3 self-start'}" />
-  </div>
 </aside>
 
 <style>
-  @media (max-height: 600px) {
-    aside {
+  /* 图标轨的提示伸到侧栏外。只在实际有溢出风险时启用滚动容器。 */
+  @media (max-height: 460px) {
+    aside:not([data-collapsed]) {
       overflow-y: auto;
-      overflow-x: hidden;
+    }
+  }
+  @media (max-height: 360px) {
+    aside[data-collapsed] {
+      overflow-y: auto;
     }
   }
 </style>

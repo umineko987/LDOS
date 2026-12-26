@@ -93,27 +93,44 @@ async function setup(page: Page) {
   await captions.install(page, tagger);
 }
 
-test("在数据集外 Ctrl+I 显示本机概览、任务和直达入口", async ({ page }) => {
+async function locateFeature(page: Page, query: string, location: string) {
+  await page.keyboard.press("Control+k");
+  const palette = page.getByTestId("command-palette");
+  await palette.getByRole("combobox").fill(query);
+  await expect(palette.getByRole("option")).toHaveCount(1);
+  await expect(palette.getByRole("option")).toContainText(location);
+  await page.keyboard.press("Enter");
+  await expect(palette).toHaveCount(0);
+}
+
+test("未打开数据集时没有图片检查，查找功能也不列出数据集控件", async ({ page }) => {
   const datasets = new FakeDatasets();
   datasets.add({ name: "test", members: 1 });
   await datasets.install(page);
   await page.goto("/#/jobs");
-  await page.locator('[data-nav="inspection"]').waitFor();
+  await expect(page.getByTestId("jobs-page")).toBeVisible();
+  await expect(page.locator('[data-nav="inspection"]')).toHaveCount(0);
   await page.keyboard.press("Control+i");
-  const panel = page.getByTestId("ai-diagnostics");
-  await expect(panel).toBeVisible();
-  await expect(panel).toContainText("1 个活动数据集");
-  await expect(panel).toContainText("0 个任务运行中");
-  await expect(panel.locator("textarea")).toHaveCount(0);
+  await expect(page.getByTestId("ai-diagnostics")).toHaveCount(0);
   await expect(page.getByTestId("job-ask")).toHaveCount(0);
-  await page.keyboard.press("Control+i");
-  await expect(panel).toBeHidden();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette.getByRole("status")).toContainText(/网络.*语言/);
+  await expect(palette.getByRole("option")).toHaveCount(0);
+  for (const query of ["图片检查", "阈值", "写回原盘", "黑名单"]) {
+    await palette.getByRole("combobox").fill(query);
+    await expect(palette.getByRole("status")).toContainText("没有匹配的功能");
+    await expect(palette.getByRole("option")).toHaveCount(0);
+  }
+  await palette.getByRole("combobox").fill("settings ai");
+  await expect(palette.getByRole("option")).toHaveCount(1);
+  await expect(palette.getByRole("option")).toContainText("AI 服务");
 });
 for (const [width, height] of [
   [1440, 900],
   [1024, 700],
 ]) {
-  test(`本机体检 ${width} · 原位筛选与恢复选区`, async ({ page }) => {
+  test(`图片检查 ${width} · 原位筛选与恢复选区`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await setup(page);
     await inspection(page);
@@ -131,7 +148,8 @@ for (const [width, height] of [
     await selected.click();
     await expect(selected).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Control+i");
-    await expect(ui("inspection-funnel")).toContainText("10/11");
+    await expect(ui("inspection-summary")).toContainText("10 / 12");
+    await expect(ui("inspection-search")).toHaveCount(0);
     await expect(ui("ai-diagnostics")).toContainText("未打标");
     await expect(ui("ai-diagnostics").locator("textarea")).toHaveCount(0);
     await expect(ui("studio-ask")).toHaveCount(0);
@@ -194,7 +212,34 @@ test("设置通过系统浏览器连接账户，只选已发现的模型，并�
   await expect(page.getByText(/无法确认远程撤销/)).toBeVisible();
   await expect(login).toBeVisible();
 });
-test("在导出界面定位黑名单输入框，不生成导出文件", async ({ page }) => {
+test("采集页查找功能只列当前操作，输入阈值后定位打标滑块，不运行模型或写入", async ({ page }) => {
+  await setup(page);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && /\/(captions|stages\/tag\/run)\b/.test(request.url())) writes.push(request.url());
+  });
+  await page.goto("/#/datasets/ds1/collect");
+  await expect(page.locator('[data-nav="inspection"]')).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette.locator('[data-command-id="collect.folder"]')).toBeVisible();
+  const check = palette.getByRole("option", { name: /图片检查/ });
+  await expect(check).toContainText("Ctrl");
+  await expect(palette.locator('[data-command-id^="nav."], [data-command-id^="guide."], [data-command-id^="settings."]')).toHaveCount(0);
+  const input = palette.getByRole("combobox");
+  await input.fill("补采");
+  await expect(palette.getByRole("option")).toHaveCount(1);
+  await expect(palette.locator('[data-command-id="collect.crawl"]')).toContainText("在线采集");
+  await input.fill("阈值");
+  await expect(palette.getByRole("option")).toHaveCount(1);
+  await expect(palette.getByRole("option")).toContainText("打标");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("tag-thresholds")).toBeFocused();
+  await expect(page).toHaveURL(/#\/datasets\/ds1\/tag$/);
+  expect(writes).toEqual([]);
+});
+
+test("从采集页定位导出黑名单输入框，不生成导出文件", async ({ page }) => {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "画风", members: 12, trigger_word: "sks" });
   await datasets.install(page);
@@ -202,11 +247,9 @@ test("在导出界面定位黑名单输入框，不生成导出文件", async ({
   const { FakeExports } = await import("./fixtures/exports");
   const exports = new FakeExports(datasets, id);
   await exports.install(page);
-  await inspection(page);
   await page.goto("/#/datasets/ds1/collect");
-  await page.locator('[data-nav="inspection"]').click();
-  await page.getByTestId("inspection-search").fill("黑名单");
-  await page.getByTestId("ai-open-blacklist").click();
+  await expect(page.locator('[data-nav="inspection"]')).toBeVisible();
+  await locateFeature(page, "黑名单", "导出");
   await expect(page.getByTestId("export-blacklist")).toBeFocused();
   await expect(page.getByTestId("export-ask")).toHaveCount(0);
   expect(exports.requests).toHaveLength(0);
@@ -609,9 +652,8 @@ test("定向补采接受已索引的空闲扫描，并将失败扫描标记为�
   expect(scanRequests).toBe(2);
 });
 
-test("体检的写回入口只定位原盘同步，保留用户所在标注轨道", async ({ page }) => {
+test("查找写回原盘只定位按钮，保留用户所在标注轨道", async ({ page }) => {
   await setup(page);
-  await inspection(page);
   const writes: string[] = [];
   page.on("request", (req) => {
     if (req.method() !== "GET" && req.url().includes("/captions")) writes.push(req.url());
@@ -626,22 +668,20 @@ test("体检的写回入口只定位原盘同步，保留用户所在标注轨�
   });
   const ui = (id: string) => page.getByTestId(id);
   await page.goto("/#/datasets/ds1/collect");
-  await page.locator('[data-nav="inspection"]').click();
-  await ui("inspection-search").fill("写回原盘");
-  await ui("ai-open-writeback").click();
+  await expect(page.locator('[data-nav="inspection"]')).toBeVisible();
+  await locateFeature(page, "写回原盘", "打标");
   await expect(ui("tag-sync-gallery")).toBeFocused();
   await expect(ui("tag-sync-gallery-dialog")).toHaveCount(0);
   await ui("tag-view-mode").getByRole("button", { name: "自然语言" }).click();
   await expect(ui("tag-sync-gallery")).toContainText(".caption");
-  await page.keyboard.press("Control+i");
-  await ui("ai-open-writeback").click();
+  await locateFeature(page, "write back", "打标");
   await expect(ui("tag-sync-gallery")).toBeFocused();
   await expect(ui("tag-sync-gallery")).toContainText(".caption");
+  await expect(ui("tag-sync-gallery-dialog")).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 
 async function inspectExcluded(page: Page, datasets: FakeDatasets, id: string, group: App["InspectionGroup"]) {
-  await mockApi(page, "get", "/api/v1/ai/services", { items: [] });
   await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/inspection", () => {
     const { member_count, stages } = datasets.funnel(id);
     const output = stages.at(-1)!.output;
@@ -654,12 +694,11 @@ async function inspectExcluded(page: Page, datasets: FakeDatasets, id: string, g
   await page.goto(`/#/datasets/${id}/collect`);
   await page.getByTestId("virtual-grid").locator('[data-index="0"]').click();
   await page.keyboard.press("Control+i");
-  await page.getByTestId("inspection-search").fill("写回原盘");
   await page.getByTestId(`inspection-${group.kind}`).click();
   return page.getByTestId("inspection-exclusions");
 }
 
-test("打标排除线索无需模型：跨页只显示本次体检中仍属该段和来源的成员，逐张恢复后保留原视图", async ({ page }) => {
+test("打标排除线索无需模型：跨页只显示本次检查中仍属该段和来源的成员，逐张恢复后保留原视图", async ({ page }) => {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "复核", members: 205 });
   const members = datasets.datasets.get(id)!.members;
@@ -688,8 +727,8 @@ test("打标排除线索无需模型：跨页只显示本次体检中仍属该�
   await expect(review.locator("li")).toHaveCount(1);
   await expect(review.locator("li")).toContainText("复核-205.png");
   expect(datasets.decisions).toEqual([{ stage: "tag", decision: "clear", reason: "", asset_ids: ["a2-204"] }]);
-  await review.getByRole("button", { name: "返回体检" }).click();
-  await expect(page.getByTestId("inspection-search")).toHaveValue("写回原盘");
+  await review.getByRole("button", { name: "返回图片检查" }).click();
+  await expect(page.getByTestId("inspection-user")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("ai-diagnostics")).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/collect$`));

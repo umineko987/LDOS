@@ -21,14 +21,12 @@
   const count = $derived(group?.items.length ?? 0);
   const kept = $derived(group ? keepOf(state, group.id).size : 0);
   const status = $derived(group && groupStatus(state, group.id));
-  // 与 adopt 一致：最后一组仍可能回到前面跳过的待定组；筛选后只考虑当前列表。
-  const advances = $derived(state.group + 1 < state.groups.length ||
-    state.groups.some((item, i) => i !== state.group && !state.decided.has(item.id)));
+  const advances = $derived(session.advances);
   const decided = $derived(status === "decided");
 </script>
 
 <div class="flex flex-none flex-wrap items-center justify-end gap-x-3 gap-y-1 border-t border-line bg-bg1 px-4 py-2" data-testid={`${stage}-deckbar`}>
-  <div class="mr-auto min-w-0"><KeyHints {count} zoom={stage === "dedup"} /></div>
+  <div class="mr-auto min-w-0"><KeyHints {count} previous={state.group > 0} zoom={stage === "dedup"} /></div>
   <div class="flex flex-wrap items-center justify-end gap-1">
     {#if stage === "clean"}
       <Button variant="ghost" disabled={!group} onclick={() => group && session.dispatch({ type: "set", keep: group.items })}>
@@ -38,7 +36,7 @@
         {m.clean_drop_all()}
       </Button>
     {/if}
-    <Button variant="ghost" onclick={() => session.undo()} disabled={session.undoing} data-testid={`${stage}-undo`}>
+    <Button variant="ghost" onclick={() => session.undo()} disabled={!session.canUndo} data-testid={`${stage}-undo`}>
       <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
     </Button>
     <Button

@@ -20,7 +20,6 @@
   import { parentPath } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
 
-  import ActivityDrawer from "./activity-drawer.svelte";
   import CommandPalette from "./command-palette.svelte";
   import { createJobToasts } from "./job-toasts.ts";
   import { navCommands, type NavLink } from "./nav.ts";
@@ -56,7 +55,6 @@
   onMount(() => {
     const toasts = createJobToasts({
       isSilenced: (jobId) => jobs.isSilenced(jobId),
-      openActivity: () => (shell.activityOpen = true),
     });
     const offJob = bus.subscribe("job.updated", ({ job }) => {
       const transition = jobs.apply(job);
@@ -84,28 +82,20 @@
 
   const general = m.keys_group_general;
   const toggleInspection = {
-    id: "shell.inspection", keys: "mod+i", label: m.ai_toggle, group: general,
-    palette: true, keywords: ["inspection", "体检", "直达"], run: () => workspace.toggle(),
+    id: "shell.inspection", keys: "mod+i", label: m.ai_diagnostics, group: m.keys_group_dataset,
+    palette: true, keywords: ["inspection", "image check", "图片检查", "体检", "排除", "未打标"],
+    run: () => workspace.toggle(),
   };
   useOverlay(() => workspace.open, { id: "inspection", bindings: [toggleInspection] });
+  useBindings("page", () => [{ ...toggleInspection, when: () => !!workspace.route }]);
   useBindings("global", () => [
-    toggleInspection,
     {
       id: "shell.palette",
       keys: "mod+k",
-      label: m.keys_palette,
+      label: m.palette_title,
       group: general,
       run: () => {
         shell.paletteOpen = true;
-      },
-    },
-    {
-      id: "shell.activity",
-      keys: "mod+j",
-      label: m.keys_activity,
-      group: general,
-      run: () => {
-        shell.activityOpen = !shell.activityOpen;
       },
     },
     {
@@ -122,6 +112,8 @@
       keys: "?",
       label: m.keys_sheet,
       group: general,
+      palette: true,
+      keywords: ["shortcuts", "keyboard", "help", "快捷键", "帮助", "?"],
       run: () => {
         shell.shortcutsOpen = true;
       },
@@ -145,7 +137,7 @@
       {
         id: "palette.toggle",
         keys: "mod+k",
-        label: m.keys_palette,
+        label: m.palette_title,
         group: general,
         run: () => {
           shell.paletteOpen = false;
@@ -154,20 +146,6 @@
     ],
   });
   useOverlay(() => shell.shortcutsOpen, { id: "shortcuts" });
-  useOverlay(() => shell.activityOpen, {
-    id: "activity",
-    bindings: [
-      {
-        id: "activity.toggle",
-        keys: "mod+j",
-        label: m.keys_activity,
-        group: general,
-        run: () => {
-          shell.activityOpen = false;
-        },
-      },
-    ],
-  });
 </script>
 
 <div
@@ -181,16 +159,16 @@
     {@render children()}
   </main>
 </div>
-<Sheet.Root open={workspace.open} onOpenChange={open => workspace.open = open}>
-  <Sheet.Content side="right" class="w-[min(420px,96vw)] gap-0 p-0 sm:max-w-[420px]" data-testid="inspection-drawer" showCloseButton={false}>
-    <Sheet.Title class="sr-only">{m.ai_diagnostics()}</Sheet.Title>
-    <Diagnostic />
-  </Sheet.Content>
-</Sheet.Root>
+{#if workspace.route}
+  <Sheet.Root open={workspace.open} onOpenChange={(open) => { if (!open) workspace.close(); }}>
+    <Sheet.Content side="right" class="w-[min(420px,96vw)] gap-0 p-0 sm:max-w-[420px]" data-testid="inspection-drawer" showCloseButton={false}>
+      <Diagnostic />
+    </Sheet.Content>
+  </Sheet.Root>
+{/if}
 
 <CommandPalette bind:open={shell.paletteOpen} />
 <ShortcutSheet bind:open={shell.shortcutsOpen} />
-<ActivityDrawer bind:open={shell.activityOpen} />
 {#if workspace.editor}<Editor context={workspace.editor} />{/if}
 <Toaster
   position={workspace.open || reviewingGallery ? "bottom-left" : "bottom-right"}

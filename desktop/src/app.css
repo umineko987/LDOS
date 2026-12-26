@@ -247,7 +247,7 @@
 }
 
 @layer components {
-  /* 导航、抽屉入口和命令共用一条基线。图标轨用同一个文本做键盘和悬停提示。 */
+  /* 图标轨用同一个导航文本做键盘和悬停提示。 */
   .shell-link {
     @apply relative flex h-row shrink-0 items-center gap-2 rounded-sm px-3 text-fg2 transition-colors;
     @apply hover:bg-bg2 hover:text-fg active:bg-bg4 focus-visible:outline-offset-[-2px];

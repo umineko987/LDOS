@@ -18,7 +18,7 @@
 | 数据集、成员、阶段、打标、双轨标注、撤销、续传导出 | `internal/datasets`、`datasetstages`、`captions` |
 | 模型安装与状态、推理进程、图谱、离线词库 | `internal/modelservice`、`atlas`、`knowledge` |
 | 五站图片搜索与采集、订阅与待审箱 | `internal/nativesites`、`collect`、[gallery](internal/gallery/README.md)、`subscriptions` |
-| 本机体检、文字工具、AI 服务与凭据管理 | `internal/inspection`、`aiworkbench`、`aigateway` |
+| 图片检查、文字工具、AI 服务与凭据管理 | `internal/inspection`、`aiworkbench`、`aigateway` |
 | 修图暗房、像素处理、数据集私有图片版本 | `internal/darkroom`、`imageedit`、`datasetimages` |
 
 `cmd/ldos-backend` 装配全部模块。抓取完成后登记图库并挂入数据集；审核、图库和导出共享安全文件入口与来源锁。关闭服务时先取消并等待采集任务结束，随后才关闭数据库。数据集阶段的完成回调、caption 缓存代次及模型环境更新均接入同一生命周期。

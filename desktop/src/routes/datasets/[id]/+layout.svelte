@@ -69,9 +69,17 @@
   };
   setDataset(dataset);
   const workspace = useWorkspace();
+  const mountedId = $derived(notFound ? undefined : detail.data?.dataset_id);
   $effect(() => {
-    workspace.route = { dataset_id: id, name: dataset.name };
-    return () => { workspace.route = undefined; };
+    if (!mountedId || mountedId !== id) return;
+    workspace.route = {
+      dataset_id: id,
+      get name() { return dataset.name; },
+    };
+    return () => {
+      workspace.close();
+      workspace.route = undefined;
+    };
   });
 
   // 连按 [ / ] 只在同一轮未完成的导航中累积；提交下一页后以可见路由为准。
@@ -79,7 +87,6 @@
   afterNavigate(() => (pending = null));
 
   async function step(delta: 1 | -1) {
-    if (notFound) return;
     const from = pending?.from === page.url ? pending.to : current;
     const to = adjacentStage(STAGES, from, delta);
     const intent = { from: page.url, to };
@@ -92,7 +99,7 @@
   }
 
   const group = m.keys_group_dataset;
-  useBindings("page", () => [
+  useBindings("page", () => notFound ? [] : [
     {
       id: "dataset.stage.prev",
       keys: "[",
@@ -112,7 +119,7 @@
 
 {#if !notFound}
   <DatasetHeader {dataset} showExport={current !== "export"}>
-    <StageRail {id} {current} {stages} />
+    <StageRail {id} {current} {stages} oninspect={(stage) => workspace.toggle(stage)} />
   </DatasetHeader>
 {/if}
 

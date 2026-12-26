@@ -24,7 +24,7 @@ async function setup(page: Page, init: FakeTriageInit = {}, models?: ModelItem[]
   return triage;
 }
 
-const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-stage="clean"] [data-removed]');
+const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-removed="clean"]');
 const card = (page: Page, index: number) => page.getByTestId("clean-deck").locator(`[data-testid="deck-card"][data-index="${index}"]`);
 
 test("单张清洗印样按画布放大，保留数据集采用版本的修订号", async ({ page }) => {

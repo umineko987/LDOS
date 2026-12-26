@@ -573,9 +573,9 @@ test("D02 同路由切换只用 B 的历史默认值，忽略 A 的迟到预览"
   await page.getByTestId("export-preview").click();
   await expect.poll(() => first.requests.length).toBe(1);
 
-  // Open B from the task drawer without unloading the export route.
+  // Open B from the job preview without unloading the export route.
   await page.keyboard.press("Control+j");
-  await page.getByTestId("activity-drawer").getByTestId("job-open").click();
+  await page.getByTestId("job-preview").getByTestId("job-open").click();
   await expect(page).toHaveURL(new RegExp(`#/datasets/${b}/export$`));
   await expect(page.getByTestId("export-target")).toHaveValue("/output/b");
   await expect(page.getByTestId("export-trigger")).toHaveValue("bob");

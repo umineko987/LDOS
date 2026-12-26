@@ -32,7 +32,7 @@ async function setup(page: Page, init: FakeTriageInit = {}, missingModel?: "sscd
   return triage;
 }
 
-const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-stage="dedup"] [data-removed]');
+const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-removed="dedup"]');
 const card = (page: Page, index: number) => page.getByTestId("compare-deck").locator(`[data-testid="deck-card"][data-index="${index}"]`);
 
 test("八图比对不裁切、不同选择同亮度，同步放大时末行和确认操作仍在视窗内", async ({ page }) => {

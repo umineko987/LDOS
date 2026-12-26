@@ -11,7 +11,7 @@
   import StatusIcon from "./status-icon.svelte";
 
   // 一行任务：状态、标题、运行时长（终态显示多久前结束）、进度、消息和「打开」。
-  // 活动抽屉和任务页共用；`onnavigate` 让抽屉在跳转时自己关掉。
+  // 速览和任务页共用；跳转时由速览关闭浮层。
   let { job, now, onnavigate, class: className }: { job: Job; now: number; onnavigate?: () => void; class?: string } = $props();
 
   const active = $derived(isActiveJob(job));

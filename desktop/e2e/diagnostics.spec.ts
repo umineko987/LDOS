@@ -29,7 +29,9 @@ test("诊断页按领域列出 /readyz 组件，并显示运行配置", async ({
   await expect(diagnostics.locator('[data-config="dedup_device"]')).toHaveText("CUDA");
   await expect(diagnostics.getByTestId("diag-mode")).toHaveText("浏览器");
 
-  await page.getByTestId("locale-switch").getByRole("button", { name: "EN" }).click();
+  await page.locator('[data-nav="settings.preferences"]').click();
+  await page.getByTestId("prefs-language").getByRole("button", { name: "English" }).click();
+  await page.locator('[data-nav="settings.diagnostics"]').click();
   await expect(gallery).toContainText("Site collection");
   await expect(gallery).toContainText("Uses the built-in collection engine");
 });

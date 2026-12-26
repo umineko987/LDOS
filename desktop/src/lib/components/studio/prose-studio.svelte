@@ -91,8 +91,8 @@
   }
 
   useBindings("page", () => [
-    { id: "prose.prev", keys: "arrowleft", label: m.studio_triage_prev, group: m.keys_group_tag, when: () => !blocked, run: () => move(-1) },
-    { id: "prose.next", keys: "arrowright", label: m.studio_triage_next, group: m.keys_group_tag, when: () => !blocked, run: () => move(1) },
+    { id: "prose.prev", keys: "arrowleft", label: m.studio_triage_prev, group: m.keys_group_tag, when: () => !blocked && index > 0, run: () => move(-1) },
+    { id: "prose.next", keys: "arrowright", label: m.studio_triage_next, group: m.keys_group_tag, when: () => !blocked && !!order[index + 1], run: () => move(1) },
   ]);
 
   function discard() {
@@ -169,9 +169,11 @@
           </div>
           <div class="flex items-center gap-2 border-t border-line px-4 py-2 text-xs text-fg2">
             <span class="min-w-0 flex-1 truncate" title={current.name}>{current.name}</span>
-            <Button variant="ghost" size="xs" aria-label={m.studio_triage_prev()} disabled={blocked || index <= 0} onclick={() => move(-1)}><ChevronLeftIcon /></Button>
+            <Button variant="ghost" size="xs" aria-label={m.studio_triage_prev()} aria-keyshortcuts="ArrowLeft" title={`${m.studio_triage_prev()} · ←`}
+              disabled={blocked || index <= 0} onclick={() => move(-1)}><ChevronLeftIcon /></Button>
             <span class="tabular-nums">{index + 1} / {order.length}</span>
-            <Button variant="ghost" size="xs" aria-label={m.studio_triage_next()} disabled={blocked || index >= order.length - 1} onclick={() => move(1)}><ChevronRightIcon /></Button>
+            <Button variant="ghost" size="xs" aria-label={m.studio_triage_next()} aria-keyshortcuts="ArrowRight" title={`${m.studio_triage_next()} · →`}
+              disabled={blocked || index >= order.length - 1} onclick={() => move(1)}><ChevronRightIcon /></Button>
           </div>
         </div>
       {:else}
@@ -196,7 +198,13 @@
                 <Textarea id="prose-editor" data-testid="prose-editor" class="max-h-[42vh] min-h-40 resize-y" rows={9} value={text}
                   placeholder={m.prose_placeholder()} disabled={saving || !canEditProse(item)}
                   oninput={(event) => edit(item, event.currentTarget.value)}
-                  onkeydown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void save(); } }} />
+                  aria-keyshortcuts={draft && !changed && !saving ? "Control+Enter Meta+Enter" : undefined}
+                  onkeydown={(event) => {
+                    if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      void save();
+                    }
+                  }} />
                 {#if !canEditProse(item)}<p class="text-xs text-warn">{m.prose_unavailable()}</p>{/if}
                 {#if matches.length}
                   <div class="text-xs leading-5 text-fg2" data-testid="prose-warning">

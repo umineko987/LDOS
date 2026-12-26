@@ -41,7 +41,7 @@ async function pickNext(page: Page, path: string): Promise<void> {
 }
 
 const rail = (page: Page) => page.getByTestId("stage-rail");
-const removed = (page: Page, stage: string) => rail(page).locator(`[data-stage="${stage}"] [data-removed]`);
+const removed = (page: Page, stage: string) => rail(page).locator(`[data-removed="${stage}"]`);
 const output = (page: Page, stage: string) => rail(page).locator(`[data-stage="${stage}"] [data-count]`);
 
 /** 区域里解码成功的图片数。跨源的后端图片少了 crossorigin 会被 local_origin_guard 403，这里会是 0。 */

@@ -44,7 +44,7 @@
     if (selected) document.querySelector(`[data-task-row="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
-  useBindings("page", () => [
+  useBindings("page", () => tasks.error || !items.length ? [] : [
     { id: "jobs.task.next", keys: ["j", "arrowdown"], label: m.jobs_key_next, group: m.nav_jobs, run: () => step(1) },
     { id: "jobs.task.previous", keys: ["k", "arrowup"], label: m.jobs_key_previous, group: m.nav_jobs, run: () => step(-1) },
   ]);

@@ -6,7 +6,7 @@ import { goldenEnv } from "./setup";
 
 test.use({ healthyBackend: false });
 
-test("双卡设置、离线体检、单张修图、审片及撤销只影响当前数据集", async ({ page, request }) => {
+test("双卡设置、离线图片检查、单张修图、审片及撤销只影响当前数据集", async ({ page, request }) => {
   const { apiOrigin, source } = goldenEnv();
   const api = apiOrigin + "/api/v1";
   const root = join(source, "..", "image_editor");
@@ -82,11 +82,15 @@ test("双卡设置、离线体检、单张修图、审片及撤销只影响当�
     await page.goto("/#/datasets/" + first + "/collect");
     await ui("dataset-editor").waitFor();
     await page.keyboard.press("Control+i");
-    await expect(ui("inspection-funnel")).toContainText("1/1");
+    await expect(ui("inspection-summary")).toContainText("1 / 1");
     await expect(ui("inspection-untagged")).toContainText("1");
     await expect(ui("inspection-low_resolution")).toContainText("1");
-    await expect(ui("ai-diagnostics").locator("textarea")).toHaveCount(0);
-    await ui("ai-open-ai").click();
+    await expect(ui("ai-diagnostics").locator("input, textarea")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(ui("ai-diagnostics")).toBeHidden();
+    await page.keyboard.press("Control+k");
+    await ui("command-palette").getByRole("combobox").fill("AI 服务");
+    await page.locator('[data-command-id="nav.settings.ai"]').click();
     await expect(ui("ai-chatgpt-login")).toBeVisible();
     await ui("add-text-service").click();
     await ui("service-template").selectOption("ollama");

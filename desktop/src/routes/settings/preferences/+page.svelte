@@ -47,6 +47,7 @@
         size="sm"
         label={m.prefs_language()}
         data-pref="language"
+        data-testid="prefs-language"
         value={i18n.current}
         options={i18n.available.map((locale) => ({ value: locale, label: LOCALES[locale](), lang: locale }))}
         onchange={(locale) => i18n.set(locale)}

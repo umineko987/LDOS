@@ -51,11 +51,13 @@
       {/each}
     </div>
     <div class="flex items-center gap-1 text-xs text-fg2 tabular-nums">
-      <Button variant="ghost" size="icon" disabled={saving || position <= 0} onclick={() => onstep(-1)} aria-label={m.studio_triage_prev()}>
+      <Button variant="ghost" size="icon" disabled={saving || position <= 0} onclick={() => onstep(-1)}
+        aria-label={m.studio_triage_prev()} aria-keyshortcuts="ArrowLeft H" title={`${m.studio_triage_prev()} · ← / H`}>
         <ChevronLeftIcon />
       </Button>
       <span class="min-w-14 text-center" data-testid="studio-triage-position" aria-live="polite">{position + 1} / {results.length}</span>
-      <Button variant="ghost" size="icon" disabled={saving || position >= results.length - 1} onclick={() => onstep(1)} aria-label={m.studio_triage_next()}>
+      <Button variant="ghost" size="icon" disabled={saving || position >= results.length - 1} onclick={() => onstep(1)}
+        aria-label={m.studio_triage_next()} aria-keyshortcuts="ArrowRight L" title={`${m.studio_triage_next()} · → / L`}>
         <ChevronRightIcon />
       </Button>
     </div>

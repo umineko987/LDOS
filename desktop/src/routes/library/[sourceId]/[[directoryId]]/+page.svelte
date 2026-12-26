@@ -292,13 +292,14 @@
         void goto(`#${parent}`);
       },
     },
-    { id: "library.search", keys: "/", label: m.library_key_search, group, run: () => searchInput?.focus() },
+    { id: "library.search", keys: "/", label: m.library_key_search, group, when: () => !!searchInput, run: () => searchInput?.focus() },
     {
       id: "library.trash-selected",
       keys: "delete",
       label: m.library_key_trash,
       group,
-      when: () => assets.length > 0 && (selection.size > 0 || focus >= 0),
+      when: () => assets.length > 0 && !active.isError && !!gridHost,
+      blockedBy: () => selection.size > 0 || focus >= 0 ? undefined : m.keys_target_image(),
       run: trashTargets,
     },
     {
@@ -306,7 +307,8 @@
       keys: "f2",
       label: m.library_rename,
       group,
-      when: () => focus >= 0 && focus < assets.length,
+      when: () => assets.length > 0 && !active.isError && !!gridHost,
+      blockedBy: () => focus >= 0 && focus < assets.length ? undefined : m.keys_focus_image(),
       run: () => askRename(assets[focus]),
     },
     {
@@ -418,13 +420,14 @@
             data-testid="library-depth"
           />
         {/if}
-        <div class="relative w-[200px]">
+        <div class="group relative w-[200px]">
           <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
           <Input
             bind:ref={searchInput}
             bind:value={search}
             type="search"
-            class="h-7 pl-7 text-xs"
+            class="h-7 pl-7 text-xs placeholder-shown:pr-8"
+            aria-keyshortcuts="/"
             placeholder={m.library_search()}
             aria-label={m.library_search()}
             data-testid="library-search"
@@ -435,6 +438,7 @@
               }
             }}
           />
+          {#if !search}<Kbd aria-hidden="true" class="absolute top-1/2 right-2 -translate-y-1/2 group-focus-within:hidden">/</Kbd>{/if}
         </div>
         <Segmented
           options={sizes}

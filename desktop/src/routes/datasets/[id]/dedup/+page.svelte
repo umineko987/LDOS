@@ -205,13 +205,14 @@
     }, assetId);
   }
 
+  const deckActive = () => ready && !summary.isError && manual.isSuccess && !configuring && view === "deck" && group !== undefined;
   useTriageKeys(session, {
     prefix: "dedup",
     group: m.keys_group_dedup,
-    enabled: () => ready && !configuring && view === "deck" && group !== undefined,
+    enabled: deckActive,
     onpreview: preview,
     extra: () => [
-      { id: "dedup.zoom.reset", keys: "0", label: m.dedup_key_reset_zoom, group: m.keys_group_dedup, when: () => ready && !configuring && view === "deck", run: () => deck?.reset() },
+      { id: "dedup.zoom.reset", keys: "0", label: m.dedup_key_reset_zoom, group: m.keys_group_dedup, when: deckActive, run: () => deck?.reset() },
       { id: "dedup.rerun", label: m.triage_rerun, group: m.keys_group_dedup, palette: true, when: () => ready && !configuring && !running && !session.busy, run: () => void (configuring = true) },
     ],
   });

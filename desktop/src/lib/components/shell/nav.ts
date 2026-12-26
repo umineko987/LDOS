@@ -3,6 +3,7 @@
 import { dev } from "$app/env";
 import { resolve } from "$app/paths";
 
+import { pages } from "#lib/components/ai/guide.ts";
 import type { KeyBinding, Text } from "#lib/keys/keymap.ts";
 import type { Section } from "#lib/nav/routes.ts";
 import { m } from "#lib/paraglide/messages.js";
@@ -19,27 +20,27 @@ export interface NavLink {
 
 export function primaryNav(): NavLink[] {
   return [
-    { id: "datasets", section: "datasets", label: m.nav_datasets, href: resolve("/"), keywords: ["datasets", "shujuji"] },
-    { id: "library", section: "library", label: m.nav_library, href: resolve("/library"), keywords: ["library", "tuku"] },
-    { id: "jobs", section: "jobs", label: m.nav_jobs, href: resolve("/jobs"), keywords: ["jobs", "renwu"] },
+    { id: "datasets", section: "datasets", label: m.nav_datasets, href: resolve(pages.home), keywords: ["shujuji", "home", "主页", "首页", "数据集流程"] },
+    { id: "library", section: "library", label: m.nav_library, href: resolve(pages.library), keywords: ["tuku", "gallery", "sources", "图库来源"] },
+    { id: "jobs", section: "jobs", label: m.nav_jobs, href: resolve(pages.jobs), keywords: ["renwu", "job", "task", "排查任务失败"] },
   ];
 }
 
-export const SETTINGS_HOME = "/settings/preferences";
+export const SETTINGS_HOME = pages.preferences;
 
 export function systemNav(): NavLink[] {
   return [
-    { id: "settings", section: "settings", label: m.nav_settings, href: resolve(SETTINGS_HOME), keywords: ["settings", "shezhi"] },
+    { id: "settings", section: "settings", label: m.nav_settings, href: resolve(SETTINGS_HOME) },
   ];
 }
 
 export function settingsNav(): NavLink[] {
   return [
-    { id: "settings.preferences", label: m.nav_settings_preferences, href: resolve(SETTINGS_HOME), keywords: ["preferences"] },
-    { id: "settings.network", label: m.nav_settings_network, href: resolve("/settings/network"), keywords: ["network", "proxy"] },
-    { id: "settings.models", label: m.nav_settings_models, href: resolve("/settings/models"), keywords: ["models"] },
-    { id: "settings.ai", label: m.ai_services, href: resolve("/settings/ai"), keywords: ["chatgpt", "openai", "relay", "gemini", "seedream"] },
-    { id: "settings.diagnostics", label: m.nav_settings_diagnostics, href: resolve("/settings/diagnostics"), keywords: ["diagnostics", "zhenduan"] },
+    { id: "settings.preferences", label: m.nav_settings_preferences, href: resolve(SETTINGS_HOME), keywords: ["shezhi", "调整应用偏好", "renderer", "渲染器"] },
+    { id: "settings.network", label: m.nav_settings_network, href: resolve(pages.network), keywords: ["proxy", "account", "login", "代理", "账号", "登录", "站点连接"] },
+    { id: "settings.models", label: m.nav_settings_models, href: resolve(pages.models), keywords: ["moxing", "本机模型", "weights", "权重"] },
+    { id: "settings.ai", label: m.ai_services, href: resolve(pages.ai), keywords: ["chatgpt", "openai", "relay", "gemini", "seedream", "api", "文本", "写作偏好", "图像精修"] },
+    { id: "settings.diagnostics", label: m.nav_settings_diagnostics, href: resolve(pages.diagnostics), keywords: ["zhenduan", "诊断信息", "backend", "后端"] },
   ];
 }
 
@@ -47,13 +48,11 @@ function devNav(): NavLink[] {
   return dev ? [{ id: "dev.gfx", label: m.nav_gfx, href: resolve("/dev/gfx"), keywords: ["gfx", "webgl"], group: m.keys_group_dev }] : [];
 }
 
-/** 命令面板里的导航命令（Phase 1 面板只做导航）。 */
+/** 设置首页就是偏好页，不再注册一个同目标的「设置」命令。 */
 export function navCommands(go: (link: NavLink) => void): KeyBinding[] {
-  const settingsLabel = (link: NavLink): Text => () => `${m.nav_settings()} › ${link.label()}`;
   const links = [
     ...primaryNav(),
-    ...systemNav().filter((link) => link.id !== "settings"),
-    ...settingsNav().map((link) => ({ ...link, label: settingsLabel(link) })),
+    ...settingsNav().map((link) => ({ ...link, group: m.nav_settings })),
     ...devNav(),
   ];
   return links.map((link) => ({

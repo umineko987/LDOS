@@ -90,6 +90,6 @@ python3 scripts/export_openapi.py --check
 
 `gallery-dl-backend/` 仍是 Go 后端的配置和数据目录。Python 依赖组在仓库根目录的 `pyproject.toml` 中维护，使用 `./scripts/lock-dependencies.sh --check` 校验锁文件。`dedup` 覆盖率命令运行 `tests/` 下的全部测试，包括 OpenAPI 快照检查，覆盖率只统计 `dedup/dedup_*.py`。真实站点授权及模型效果需单独验证。
 
-[本机体检、文字工具与修图暗房](assistant.md)可用隔离图库测试。常规浏览器测试使用模拟接口，黄金路径使用真实 Go 后端和本机服务替身，两组都无需真实 AI 账号。具体命令见 [E2E 回归说明](../desktop/e2e/README.md#本机体检文字工具与修图暗房)。
+[图片检查、文字工具与修图暗房](assistant.md)可用隔离图库测试。常规浏览器测试使用模拟接口，黄金路径使用真实 Go 后端和本机服务替身，两组都无需真实 AI 账号。具体命令见 [E2E 回归说明](../desktop/e2e/README.md#图片检查文字工具与修图暗房)。
 
 后端模块与运行边界见 [Go 后端 README](../backend/README.md)。

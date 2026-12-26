@@ -28,8 +28,10 @@ export interface KeyBinding {
   readonly group: Text;
   /** 返回 false 表示没处理，继续找下一个绑定。 */
   readonly run: (event?: KeyboardEventLike) => void | boolean;
-  /** 返回 false 时这个绑定暂不可用（不响应按键，也不进面板）。 */
+  /** 当前上下文不适用时，按键、命令面板和速查表都跳过。 */
   readonly when?: () => boolean;
+  /** 有待满足的前提时只在速查表里说明，不执行，也不进命令面板。 */
+  readonly blockedBy?: () => string | undefined;
   /** 输入框里是否响应。默认：带 mod/alt 的组合键响应，单键不响应。 */
   readonly inInput?: boolean;
   /** 出现在 Ctrl+K 面板里。 */
@@ -38,6 +40,10 @@ export interface KeyBinding {
   readonly sheet?: boolean;
   /** 面板里的额外搜索词（拼音、英文别名）。 */
   readonly keywords?: readonly string[];
+}
+
+export interface CommandBinding extends KeyBinding {
+  readonly scope: BindingScope;
 }
 
 export interface OverlayOptions {
@@ -60,9 +66,17 @@ export interface KeyboardEventLike {
   preventDefault?(): void;
 }
 
+interface Shortcut {
+  readonly id: string;
+  readonly label: string;
+  readonly keys: readonly string[];
+  readonly blockedBy?: string;
+}
+
 export interface KeySection {
+  readonly scope: BindingScope;
   readonly title: string;
-  readonly items: readonly { readonly id: string; readonly label: string; readonly keys: readonly string[] }[];
+  readonly items: readonly Shortcut[];
 }
 
 export interface Keymap {
@@ -75,8 +89,8 @@ export interface Keymap {
   /** 处理一次 keydown；命中时调用 preventDefault 并返回 true。 */
   handle(event: KeyboardEventLike): boolean;
   /** 当前可用的命令面板条目，按注册顺序（page 在前）。 */
-  commands(): KeyBinding[];
-  /** 快捷键表：global 和 page 层里带按键的绑定，按分组。 */
+  commands(): CommandBinding[];
+  /** 速查表按当前工具、页面、全局分组，不受速查表自身的模态层影响。 */
   sections(): KeySection[];
   /** 注册表变化时通知（用来让面板和快捷键表重新取值）。 */
   subscribe(listener: () => void): () => void;
@@ -130,6 +144,8 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   backspace: "Backspace",
   delete: "Del",
   tab: "Tab",
+  pageup: "PgUp",
+  pagedown: "PgDn",
 };
 
 /** 快捷键表和面板里显示用的按键序列，例如 `["Ctrl", "K"]`、`["⌘", "K"]`。 */
@@ -143,6 +159,27 @@ export function formatChord(chord: string, isMac: boolean): string[] {
       if (Object.hasOwn(KEY_LABELS, part)) return KEY_LABELS[part]!;
       return part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1);
     });
+}
+
+const ARROWS = ["arrowleft", "arrowright", "arrowup", "arrowdown"];
+const SHIFT_ARROWS = ARROWS.map((key) => `shift+${key}`);
+const HJKL = ["h", "j", "k", "l"];
+
+/** 每组是同时按下的键，组间任选。只有实际绑定完整时才用简写。 */
+export function formatShortcutKeys(keys: readonly string[], isMac: boolean, arrows: string): string[][] {
+  if (keys.length > 1 && keys.every((key, index) => key === String(index + 1))) {
+    return [[`1–${keys.length}`]];
+  }
+  if (keys.length === SHIFT_ARROWS.length && SHIFT_ARROWS.every((key) => keys.includes(key))) {
+    return [[...formatChord("shift", isMac), arrows]];
+  }
+  if (keys.length >= ARROWS.length && ARROWS.every((key) => keys.includes(key))) {
+    if (keys.length === ARROWS.length) return [[arrows]];
+    if (keys.length === ARROWS.length + HJKL.length && HJKL.every((key) => keys.includes(key))) {
+      return [[arrows], ["HJKL"]];
+    }
+  }
+  return keys.map((key) => formatChord(key, isMac));
 }
 
 function chordsOf(binding: KeyBinding): string[] {
@@ -198,7 +235,7 @@ export function createKeymap({ isMac = detectMac() }: { isMac?: boolean } = {}):
     notify();
   };
 
-  const available = (binding: KeyBinding) => binding.when?.() !== false;
+  const available = (binding: KeyBinding) => binding.when?.() !== false && !binding.blockedBy?.();
 
   // 后注册的优先：页面里嵌套的组件可以覆盖外层的同名按键。
   const activeEntries = (): Entry[] => {
@@ -275,13 +312,13 @@ export function createKeymap({ isMac = detectMac() }: { isMac?: boolean } = {}):
 
     commands() {
       const seen = new Set<string>();
-      const result: KeyBinding[] = [];
+      const result: CommandBinding[] = [];
       for (const scope of ["page", "global"] as const) {
         for (const { bindings } of layers[scope]) {
           for (const binding of bindings) {
             if (!binding.palette || seen.has(binding.id) || !available(binding)) continue;
             seen.add(binding.id);
-            result.push(binding);
+            result.push({ ...binding, scope });
           }
         }
       }
@@ -289,20 +326,26 @@ export function createKeymap({ isMac = detectMac() }: { isMac?: boolean } = {}):
     },
 
     sections() {
-      const sections = new Map<string, { id: string; label: string; keys: string[] }[]>();
-      for (const scope of ["global", "page"] as const) {
-        for (const { bindings, chords } of layers[scope]) {
+      const sections: KeySection[] = [];
+      for (const scope of ["page", "global"] as const) {
+        const groups = new Map<string, Shortcut[]>();
+        for (let i = layers[scope].length - 1; i >= 0; i--) {
+          const { bindings, chords } = layers[scope][i]!;
           for (const binding of bindings) {
             const keys = chords.get(binding)!;
-            if (keys.length === 0 || binding.sheet === false) continue;
+            if (keys.length === 0 || binding.sheet === false || binding.when?.() === false) continue;
             const title = binding.group();
-            const items = sections.get(title) ?? [];
-            items.push({ id: binding.id, label: binding.label(), keys: [...keys] });
-            sections.set(title, items);
+            let items = groups.get(title);
+            if (!items) {
+              items = [];
+              groups.set(title, items);
+              sections.push({ scope, title, items });
+            }
+            items.push({ id: binding.id, label: binding.label(), keys, blockedBy: binding.blockedBy?.() });
           }
         }
       }
-      return [...sections].map(([title, items]) => ({ title, items }));
+      return sections;
     },
 
     subscribe(listener) {

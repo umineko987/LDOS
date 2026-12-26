@@ -299,8 +299,13 @@
     triageHint = index;
   }
 
+  const triageShortcut = {
+    label: m.studio_key_triage,
+    when: () => ready && !saving && !triage && order.length > 0,
+  };
+
   async function enterTriage(index = focus) {
-    if (triage || !ready || saving || !order.length) return;
+    if (!triageShortcut.when()) return;
     gridScroll = scrollHost()?.scrollTop ?? 0;
     const start = index >= 0 ? index : Math.max(0, order.findIndex((assetId) => selection.has(assetId)));
     pointAt(order[start] ?? order[0]!, start);
@@ -595,9 +600,10 @@
 
   const group = m.keys_group_studio;
   const singleReady = () => triageItem !== undefined && ready && !saving;
+  const canAdd = $derived(ready && !saving && order.length > 0 && (triage || !categoryUnavailable));
   useBindings("page", () => [
-    { id: "studio.search", keys: "/", label: m.studio_key_search, group, run: () => searchInput?.focus() },
-    { id: "studio.add", keys: "t", label: m.studio_key_add, group, when: () => ready && !saving && order.length > 0, run: focusAdd },
+    { id: "studio.search", keys: "/", label: m.studio_key_search, group, when: () => !saving, run: () => searchInput?.focus() },
+    { id: "studio.add", keys: "t", label: m.studio_key_add, group, when: () => canAdd, run: focusAdd },
     ...(review
       ? [
           {
@@ -605,7 +611,8 @@
             keys: "a",
             label: m.studio_key_approve,
             group,
-            when: () => ready && !saving && !triage && (selection.size > 0 || focus >= 0),
+            when: () => ready && !saving && !triage && !categoryUnavailable && order.length > 0,
+            blockedBy: () => selection.size > 0 || focus >= 0 ? undefined : m.keys_target_image(),
             run: toggleApproval,
           },
         ]
@@ -616,14 +623,14 @@
       label: m.studio_key_undo,
       group,
       when: () => !saving,
+      get sheet() { return undoEnabled || (!triage && hasLatestBatch); },
       run: () => void (triage || canUndo ? undoAction() : undoLatest()),
     },
     {
       id: "studio.triage",
-      label: m.studio_key_triage,
+      ...triageShortcut,
       group,
       palette: true,
-      when: () => ready && !saving && !triage && order.length > 0,
       run: () => void enterTriage(),
     },
     ...(triage
@@ -634,8 +641,8 @@
                 { id: "studio.triage.trash", keys: "delete", label: m.studio_gallery_trash, group, when: singleReady, run: trashShortcut },
               ]
             : []),
-          { id: "studio.triage.prev", keys: ["arrowleft", "h"], label: m.studio_triage_prev, group, when: singleReady, run: () => step(-1) },
-          { id: "studio.triage.next", keys: ["arrowright", "l"], label: m.studio_triage_next, group, when: singleReady, run: () => step(1) },
+          { id: "studio.triage.prev", keys: ["arrowleft", "h"], label: m.studio_triage_prev, group, when: () => singleReady() && triageIndex > 0, run: () => step(-1) },
+          { id: "studio.triage.next", keys: ["arrowright", "l"], label: m.studio_triage_next, group, when: () => singleReady() && triageIndex + 1 < order.length, run: () => step(1) },
         ]
       : []),
   ]);
@@ -674,9 +681,9 @@
     <legend class="sr-only">{viewControlsLabel}</legend>
     <Segmented options={modes} value={triage ? "triage" : "grid"} onchange={(next) => (next === "triage" ? enterTriage() : exitTriage())}
       label={m.studio_mode()} size="sm" class="shrink-0 [&>button]:text-sm" data-testid="studio-mode" />
-    <div class="relative min-w-28 flex-1">
+    <div class="group relative min-w-28 flex-1">
       <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
-      <Input bind:ref={searchInput} bind:value={search} type="search" class="h-control pl-7 text-sm"
+      <Input bind:ref={searchInput} bind:value={search} type="search" class="h-control pl-7 text-sm placeholder-shown:pr-8" aria-keyshortcuts="/"
         placeholder={queryPlaceholder} aria-label={m.studio_query()} aria-invalid={parsed.errors.length > 0 || categoryUnavailable}
         data-testid="studio-query" oninput={() => (focus = -1)}
         onkeydown={(event) => {
@@ -685,6 +692,7 @@
             search = "";
           }
         }} />
+      {#if !search && !saving}<Kbd aria-hidden="true" class="absolute top-1/2 right-2 -translate-y-1/2 group-focus-within:hidden">/</Kbd>{/if}
     </div>
     <Button variant="outline" size="sm" class="h-control aria-pressed:bg-bg3" aria-pressed={parsed.terms.some((term) => term.kind === "untagged" && !term.negate)}
       onclick={() => toggleNoTags()} data-testid={noTagsTestId}>{m.studio_gallery_no_tags()}</Button>
@@ -771,6 +779,7 @@
           padding={GRID.padding}
           paddingY={GRID.padding}
           onopen={(_item, index) => enterTriage(index)}
+          openShortcut={triageShortcut}
           onpreview={(_item, index) => {
             viewerIndex = index;
             viewerOpen = true;
@@ -877,8 +886,17 @@
           {/if}
           <Button variant="ghost" size="sm" class="h-control" onclick={() => selection.clear()}>{m.studio_clear_selection()} <Kbd>Esc</Kbd></Button>
         </div>
-      {:else}
-        <span class="flex items-center gap-2"><Kbd>Enter</Kbd>{m.studio_mode_triage()}<Kbd class="ml-2">T</Kbd>{m.studio_key_add()}</span>
+      {/if}
+      {#if triageShortcut.when()}
+        <span class={cn("items-center gap-2 whitespace-nowrap", selectedIds.length ? "hidden @min-[1000px]/studio:flex" : "flex")}>
+          {#if focus < 0}
+            <Kbd>{m.keys_arrows()}</Kbd>{m.grid_key_move()}
+          {:else}
+            <Kbd>Enter</Kbd>{m.studio_mode_triage()}
+            <Kbd class="ml-2">Space</Kbd>{m.grid_key_preview()}
+          {/if}
+          {#if canAdd}<Kbd class="ml-2">T</Kbd>{m.studio_key_add()}{/if}
+        </span>
       {/if}
       <Button class="ml-auto" variant="outline" aria-expanded={bulk} onclick={() => (bulk = !bulk)} data-testid="studio-inspector-toggle">
         <PanelRightIcon />{selectedIds.length ? m.studio_bulk_selection() : m.studio_bulk_results()}

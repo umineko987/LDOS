@@ -29,6 +29,8 @@
     type BindableEntityInput,
   } from "#lib/domain/training-brief.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
+  import { useKeymap } from "#lib/keys/context.ts";
+  import { formatChord } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import type { DatasetContext, DatasetFormValues } from "./context.ts";
@@ -40,6 +42,8 @@
 
   const api = useApi();
   const workspace = useWorkspace();
+  const keymap = useKeymap();
+  const inspectionKey = formatChord("mod+i", keymap.isMac).join("+");
   const client = useQueryClient();
 
   let menuOpen = $state(false);
@@ -142,9 +146,9 @@
   <div class="flex h-[calc(var(--control)+16px)] items-center gap-3 border-b border-line px-4 @min-[900px]:px-7">
     <h1 class="max-w-[44%] truncate text-[16px] leading-6 font-semibold text-fg" title={dataset.name}>{dataset.name}</h1>
     {#if dataset.detail}
-      <div class="flex min-w-60 items-center gap-1 text-xs text-fg2">
+      <div class="flex min-w-40 items-center gap-1 text-xs text-fg2 @min-[660px]:min-w-60">
         {#if dataset.kind}
-          <span class="mr-1 shrink-0 border-l border-line2 pl-3 text-fg3" data-testid="dataset-kind">
+          <span class="mr-1 shrink-0 border-l border-line2 pl-3 text-fg3 @max-[660px]:sr-only" data-testid="dataset-kind">
             {KIND_LABELS[dataset.kind]()}
           </span>
         {/if}
@@ -190,13 +194,29 @@
         </button>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-1">
+        <Button
+          variant="ghost"
+          class="px-2 text-xs"
+          data-nav="inspection"
+          aria-haspopup="dialog"
+          aria-expanded={workspace.open}
+          aria-keyshortcuts={keymap.isMac ? "Meta+i" : "Control+i"}
+          title={`${m.ai_diagnostics()} (${inspectionKey})`}
+          onkeydown={(event: KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+          }}
+          onclick={() => workspace.toggle()}
+        >
+          {m.ai_diagnostics()}
+          <kbd class="font-mono text-2xs text-fg3 @max-[680px]:hidden" aria-hidden="true">{inspectionKey}</kbd>
+        </Button>
         {#if showExport}
           <Button variant="ghost" class="px-2 text-xs" title={m.dataset_export_direct()} href={resolve("/datasets/[id]/export", { id: dataset.id })} data-testid="dataset-export-direct">
-            <DownloadIcon /><span class="@max-[800px]:sr-only">{m.dataset_export_direct()}</span>
+            <DownloadIcon /><span class="@max-[900px]:sr-only">{m.dataset_export_direct()}</span>
           </Button>
         {/if}
         <Button variant="outline" class="px-2 text-xs" title={m.ai_studio()} data-testid="dataset-editor" onclick={() => workspace.edit({ dataset_id: dataset.id, name: dataset.name })}>
-          <Brush /><span class="@max-[800px]:sr-only">{m.ai_studio()}</span>
+          <Brush /><span class="@max-[900px]:sr-only">{m.ai_studio()}</span>
         </Button>
         <DropdownMenu.Root bind:open={menuOpen}>
           <DropdownMenu.Trigger>

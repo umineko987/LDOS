@@ -36,6 +36,7 @@
   - `thumbSize`：格子最小宽度（默认 112），`aspect`：高/宽（默认 4/3），`gap`（6）、`padding`（左右 28、上下 14）。
   - `hasMore` / `loading` / `onendreached`：滚到离底部两行以内时请求下一页。
   - `onopen(item, index)`：Enter 或双击；没给时退回 `onpreview`。`onpreview(item, index)`：Space。
+  - `openShortcut`：打开与预览不同时，Enter 与对应的页面操作共用名称和可用条件。
   - `keyboard`（默认 true）：是否注册页面按键；同一页有两个网格时只给一个开。
   - `empty`：没有条目时显示的内容。
 
@@ -54,7 +55,7 @@
   import { onMount, untrack, type Snippet } from "svelte";
 
   import { useBindings, useEscape } from "#lib/keys/bindings.svelte.ts";
-  import type { KeyboardEventLike } from "#lib/keys/keymap.ts";
+  import type { KeyBinding, KeyboardEventLike } from "#lib/keys/keymap.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
@@ -85,6 +86,7 @@
     loading = false,
     onendreached,
     onopen,
+    openShortcut,
     onpreview,
     keyboard = true,
     empty,
@@ -106,6 +108,7 @@
     loading?: boolean;
     onendreached?: () => void;
     onopen?: (item: T, index: number) => void;
+    openShortcut?: Pick<KeyBinding, "label" | "when">;
     onpreview?: (item: T, index: number) => void;
     keyboard?: boolean;
     empty?: Snippet;
@@ -254,6 +257,8 @@
 
   const group = m.keys_group_grid;
   const hasItems = () => items.length > 0;
+  const needsFocus = () => items[focus] === undefined ? m.keys_focus_image() : undefined;
+  const separateOpen = $derived(onopen !== undefined && onopen !== onpreview);
 
   useBindings("page", () =>
     keyboard
@@ -296,18 +301,20 @@
           },
           {
             id: "grid.preview",
-            keys: "space",
+            keys: separateOpen ? "space" : ["space", "enter"],
             label: m.grid_key_preview,
             group,
             when: () => hasItems() && onpreview !== undefined,
+            blockedBy: needsFocus,
             run: (event) => activate(false, event),
           },
           {
             id: "grid.open",
             keys: "enter",
-            label: m.grid_key_open,
+            label: openShortcut?.label ?? m.grid_key_open,
             group,
-            when: () => hasItems() && (onopen ?? onpreview) !== undefined,
+            when: () => hasItems() && separateOpen && openShortcut?.when?.() !== false,
+            blockedBy: needsFocus,
             run: (event) => activate(true, event),
           },
           {

@@ -43,7 +43,7 @@ export function keymapView() {
     ),
   );
   return {
-    get commands(): KeyBinding[] {
+    get commands() {
       void version;
       return keymap.commands();
     },

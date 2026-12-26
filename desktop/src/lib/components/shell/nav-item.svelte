@@ -38,6 +38,6 @@
     <span data-dot-anchor class="absolute top-1 right-2 h-[7px] w-0"></span>
   {:else}
     <span data-dot-anchor class="mr-1 h-[7px] w-0 flex-none"></span>
-    {@render trailing?.()}
   {/if}
+  {@render trailing?.()}
 </a>

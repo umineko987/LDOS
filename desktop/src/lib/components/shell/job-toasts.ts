@@ -15,8 +15,6 @@ const FAILURE_MS = 8_000;
 
 export interface JobToastOptions {
   readonly isSilenced: (jobId: string) => boolean;
-  /** 汇总 toast 的「查看」打开活动抽屉。 */
-  readonly openActivity: () => void;
   /** 当前路由路径（不带 `#` 和查询串）。 */
   readonly currentPath?: () => string;
 }
@@ -35,7 +33,7 @@ export function shouldToast(job: Job, isSilenced: (jobId: string) => boolean, cu
   return jobLink(job) !== currentPath;
 }
 
-export function createJobToasts({ isSilenced, openActivity, currentPath = currentHashPath }: JobToastOptions): JobNotifier {
+export function createJobToasts({ isSilenced, currentPath = currentHashPath }: JobToastOptions): JobNotifier {
   return createJobNotifier({
     filter: (job) => shouldToast(job, isSilenced, currentPath()),
     show(job) {
@@ -50,7 +48,7 @@ export function createJobToasts({ isSilenced, openActivity, currentPath = curren
       else toast.success(m.activity_toast_succeeded({ title }), options);
     },
     summarize(count, failed) {
-      const action = { label: m.activity_toast_view(), onClick: openActivity };
+      const action = { label: m.activity_toast_view(), onClick: () => void goto("#/jobs") };
       const title = m.activity_toast_summary({ count });
       if (failed) toast.error(title, { description: m.activity_toast_summary_failed({ failed }), action, duration: FAILURE_MS });
       else toast.success(title, { action });

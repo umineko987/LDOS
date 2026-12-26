@@ -45,10 +45,10 @@ test("偏好写进本机存储，立即作用到 <html>，刷新后保持", asyn
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--t-move").trim())).toBe("0ms");
 });
 
-test("偏好页的语言切换和外壳的是同一个设置", async ({ page }) => {
+test("在偏好页切换界面语言", async ({ page }) => {
   await page.goto("/#/settings/preferences");
   await page.locator('[data-pref="language"]').getByRole("button", { name: "English" }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  await expect(page.getByTestId("locale-switch").getByRole("button", { name: "EN" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-pref="language"] [data-value="en"]')).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("preferences")).toContainText("Reduce motion");
 });

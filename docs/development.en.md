@@ -90,6 +90,6 @@ python3 scripts/export_openapi.py --check
 
 The Go backend still uses `gallery-dl-backend/` for local configuration and data. Maintain Python dependency groups in the root `pyproject.toml` and check the locks with `./scripts/lock-dependencies.sh --check`. The `dedup` coverage command runs all tests under `tests/`, including the OpenAPI snapshot checks. It measures coverage for `dedup/dedup_*.py`. Live site permissions and model quality require separate validation.
 
-Test [Local inspection, text tools and the Darkroom](assistant.en.md) with an isolated library. Browser tests use mock endpoints. Golden tests run a real Go backend with local stand-ins for AI services. Neither suite requires a live AI account. See the [E2E instructions](../desktop/e2e/README.md#本机体检文字工具与修图暗房) for commands.
+Test [Image checks, text tools and the Darkroom](assistant.en.md) with an isolated library. Browser tests use mock endpoints. Golden tests run a real Go backend with local stand-ins for AI services. Neither suite requires a live AI account. See the [E2E instructions](../desktop/e2e/README.md#图片检查文字工具与修图暗房) for commands.
 
 See the [Go backend README](../backend/README.md) for module boundaries.

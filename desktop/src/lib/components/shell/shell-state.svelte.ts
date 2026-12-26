@@ -26,7 +26,6 @@ function readSidebarCollapsed(): boolean {
 export class ShellState {
   paletteOpen = $state(false);
   shortcutsOpen = $state(false);
-  activityOpen = $state(false);
   #preferredCollapsed = $state(readSidebarCollapsed());
   #workCollapsed = $state<boolean | null>(null);
 

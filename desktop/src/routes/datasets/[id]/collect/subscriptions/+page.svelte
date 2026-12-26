@@ -447,7 +447,7 @@
     {
       id: "subs.select-all",
       keys: ["a", "mod+a"],
-      label: m.subs_key_select_all,
+      label: () => itemOrder.length > INBOX_ACTION_LIMIT ? m.subs_action_select_first({ limit: INBOX_ACTION_LIMIT }) : m.subs_key_select_all(),
       group,
       inInput: false,
       when: () => selectable && !inboxBusy && inboxItems.length > 0,
@@ -458,7 +458,8 @@
       keys: ["x", "delete"],
       label: m.subs_key_ignore,
       group,
-      when: () => selectable && !inboxBusy && (selection.size > 0 || focus >= 0),
+      when: () => selectable && !inboxBusy && inboxItems.length > 0,
+      blockedBy: () => selection.size > 0 || focus >= 0 ? undefined : m.keys_select_item(),
       run: handleDecisionKey,
     },
     {
@@ -474,7 +475,8 @@
       keys: "enter",
       label: m.subs_key_collect,
       group,
-      when: () => status === "pending" && selectionSummary.actionableIds.length > 0 && !inboxBusy,
+      when: () => status === "pending" && !inboxBusy && inboxItems.length > 0 && (!selection.size || selectionSummary.actionableIds.length > 0),
+      blockedBy: () => selection.size ? undefined : m.keys_select_item(),
       run: (event) => {
         const target = event?.target;
         if (target instanceof Element && target.closest(CONTROLS)) return false;

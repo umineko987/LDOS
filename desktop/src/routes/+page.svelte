@@ -93,9 +93,13 @@
       keys: "enter",
       label: m.home_key_open,
       group,
-      // 链接和按钮上的 Enter 由浏览器处理，包括从卡片切到教程入口的情况。
-      when: () => !!focusedId && !!cards[focusedId] && document.activeElement === document.body,
-      run: () => cards[focusedId!]?.click(),
+      when: () => datasets.length > 0,
+      blockedBy: () => focusedId && cards[focusedId] ? undefined : m.keys_focus_dataset(),
+      run: () => {
+        // 链接和按钮上的 Enter 由浏览器处理，包括从卡片切到教程入口的情况。
+        if (document.activeElement !== document.body) return false;
+        cards[focusedId!]?.click();
+      },
     },
   ]);
 </script>

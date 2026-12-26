@@ -23,7 +23,7 @@ async function mockBatch(page: Page) {
   await mockApi(page, "get", "/api/v1/tasks/{task_id}/events", TASK_EVENTS);
 }
 
-test("SSE 推来的任务出现在活动抽屉和侧栏角标里，重连从最后一条事件续上", async ({ page }) => {
+test("SSE 更新任务进度与速览，重连从最后一条事件续上", async ({ page }) => {
   await mockJobs(page, [], "e1-0");
   const connections = await mockEvents(page, [{ event: "job.updated", id: "e1-1", data: { job: CRAWL_JOB } }]);
   await mockBatch(page);
@@ -31,12 +31,13 @@ test("SSE 推来的任务出现在活动抽屉和侧栏角标里，重连从最�
 
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar.locator('[data-nav="jobs"]').getByTestId("running-count")).toContainText("1");
-  await expect(sidebar.getByRole("button", { name: /活动/ }).getByTestId("running-count")).toContainText("1");
+  const progress = sidebar.getByTestId("jobs-progress");
+  await expect(progress).toContainText("6/10");
 
-  await page.keyboard.press("Control+j");
-  const drawer = page.getByTestId("activity-drawer");
-  const row = drawer.locator('[data-job="crawl:batch-7"]');
-  await expect(drawer.getByTestId("activity-running")).toContainText("进行中 · 1");
+  await progress.click();
+  const preview = page.getByTestId("job-preview");
+  const row = preview.locator('[data-job="crawl:batch-7"]');
+  await expect(preview.getByTestId("jobs-running")).toContainText("进行中 · 1");
   await expect(row).toContainText("采集批次 batch-7");
   await expect(row.getByTestId("job-status")).toHaveText("运行中");
   await expect(row.getByTestId("job-count")).toHaveText("6/10");
@@ -50,10 +51,19 @@ test("SSE 推来的任务出现在活动抽屉和侧栏角标里，重连从最�
   expect(new URL(connections[0]!).searchParams.get("last_event_id")).toBe("e1-0");
   await expect.poll(() => connections.length, { timeout: 5_000 }).toBeGreaterThan(1);
   expect(new URL(connections[1]!).searchParams.get("last_event_id")).toBe("e1-1");
+  await expect(preview).toContainText("正在重连");
+
+  // 速览不遮住工作区。点击外部可直接操作，不必先专门关掉浮层。
+  await sidebar.getByTestId("sidebar-toggle").click();
+  await expect(preview).toBeHidden();
+  await expect(sidebar).toHaveCSS("width", "56px");
+  await expect(sidebar.getByTestId("running-count")).toBeVisible();
+  await page.keyboard.press("Control+j");
+  await expect(row).toBeInViewport();
 
   await row.getByRole("link", { name: "打开" }).click();
   await expect(page).toHaveURL(/#\/jobs\/crawls\/batch-7$/);
-  await expect(drawer).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "采集批次 batch-7" })).toBeVisible();
 });
 
@@ -87,9 +97,11 @@ test("任务结束时弹出提示，「打开」跳到对应页面；失败的�
   await expect(page).toHaveURL(/#\/jobs\/crawls\/batch-7$/);
 
   await page.keyboard.press("Control+j");
-  const recent = page.getByTestId("activity-drawer").getByTestId("activity-recent");
-  await expect(recent.locator('[data-job="crawl:batch-7"]')).toHaveAttribute("data-status", "succeeded");
+  const recent = page.getByTestId("job-preview").getByTestId("jobs-failed");
+  await expect(recent.locator('[data-job="crawl:batch-7"]')).toHaveCount(0);
   await expect(recent.locator('[data-job="dataset.export:x1"] [data-testid="job-message"]')).toHaveClass(/text-danger/);
+  await page.getByTestId("job-preview").getByRole("link", { name: "查看全部任务" }).click();
+  await expect(page.getByTestId("jobs-live").locator('[data-job="crawl:batch-7"]')).toHaveAttribute("data-status", "succeeded");
 });
 
 test("resync 让任务快照和页面查询重新拉取", async ({ page }) => {
@@ -164,6 +176,15 @@ test("任务页：实时任务、采集批次历史和下载任务日志", async
   await expect(failedTask).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("task-log")).toHaveAttribute("data-task", "task-9");
   await expect(page.getByTestId("task-log-body")).toContainText("HTTP 504 Gateway Timeout");
+
+  await page.keyboard.press("Control+j");
+  await expect(tabs.getByRole("button", { name: "任务记录" })).toBeFocused();
+  await expect(live.locator('[data-job="gallery.scan:s1"]')).toBeVisible();
+  await expect(page.getByTestId("job-preview")).toHaveCount(0);
+
+  await tabs.getByRole("button", { name: "采集批次" }).click();
+  await page.locator('[data-nav="jobs"]').click();
+  await expect(live).toBeVisible();
 });
 
 test("批次详情：摘要、地址、任务列表、日志和取消", async ({ page }) => {

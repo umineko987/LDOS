@@ -116,56 +116,61 @@
   }
 </script>
 
-<section class="flex min-h-0 flex-1 flex-col gap-3 px-5 py-4 text-xs" data-testid="inspection-exclusions" aria-label={title}>
-  <div class="flex items-center justify-between gap-2">
-    <Button bind:ref={back} variant="ghost" size="sm" disabled={!!restoring} onclick={onback}>
-      <ArrowLeft />{m.ai_diagnostics_review_back()}
-    </Button>
-    <Button variant="ghost" size="icon" aria-label={m.ai_refresh()} disabled={!!restoring || members.isFetching} onclick={reload}>
-      <RefreshCw />
-    </Button>
-  </div>
-  <h3 class="text-sm font-medium">{title}</h3>
-  <p class="leading-relaxed text-fg2">{m.ai_diagnostics_review_scope({ count: requested.size })}</p>
-  {#if restored}<p role="status" class="wrap-anywhere text-ok">{restored}</p>{/if}
-  {#if members.isError || members.isPaused}
-    <div class="flex items-center justify-between gap-2" role="alert">
-      <span class="wrap-anywhere text-danger">{members.isPaused ? m.library_state_offline() : apiErrorMessage(members.error)}</span>
-      <Button variant="outline" size="sm" onclick={reload}>{m.common_retry()}</Button>
-    </div>
-  {:else if error}
-    <p role="alert" class="wrap-anywhere text-danger">{error}</p>
-  {/if}
-  {#if members.isFetching && !restoring}
-    <p role="status" class="text-fg3">{m.ai_diagnostics_loading()}</p>
-  {:else if !matches.size && !more && !members.isError && !members.isPaused && !restoring && !error}
-    <p role="status" class="text-fg2">{m.ai_diagnostics_review_empty()}</p>
-  {/if}
+<section class="flex min-h-0 min-w-0 flex-1 flex-col px-4 text-xs" data-testid="inspection-exclusions" aria-label={title}>
   {#key page}
-    <ul class="min-h-0 divide-y divide-line overflow-y-auto" aria-busy={members.isFetching}>
-      {#each visible as member (member.asset_id)}
-        <li class="flex items-center gap-3 py-2" data-asset={member.asset_id}>
-          <div class="size-16 shrink-0 overflow-hidden rounded-sm bg-bg0">
-            <ThumbCell
-              src={available(member) ? api.resourceUrl(member.thumbnail_url) : null}
-              imageWidth={member.width}
-              imageHeight={member.height}
-              alt={member.name}
-            />
-          </div>
-          <div class="min-w-0 flex-1 space-y-1 wrap-anywhere select-text">
-            <p>{member.name}</p>
-            {#if member.relative_path !== member.name}<p class="text-2xs text-fg3">{member.relative_path}</p>{/if}
-            {#if !available(member)}<p class="text-warn">{m.ai_diagnostics_review_unavailable()}</p>{/if}
-          </div>
-          <Button variant="outline" size="sm" disabled={!!restoring || members.isFetching || members.isError || members.isPaused || !available(member)}
-            aria-label={m.ai_diagnostics_review_restore({ name: member.name })} onclick={() => restore(member)}>{m.collect_restore()}</Button>
-        </li>
-      {/each}
-    </ul>
+    <div class="min-h-0 flex-1 scroll-pt-12 overflow-y-auto overscroll-contain pb-3">
+      <div class="sticky top-0 z-10 flex items-center justify-between gap-2 bg-bg1 py-2">
+        <Button bind:ref={back} variant="ghost" size="sm" disabled={!!restoring} onclick={onback}>
+          <ArrowLeft />{m.ai_diagnostics_review_back()}
+        </Button>
+        <Button variant="ghost" size="icon" aria-label={m.ai_refresh()} disabled={!!restoring || members.isFetching} onclick={reload}>
+          <RefreshCw />
+        </Button>
+      </div>
+      <h3 class="mb-1 text-sm font-medium">{title}</h3>
+      <p class="text-fg2">{m.ai_diagnostics_review_scope({ count: requested.size })}</p>
+      {#if restored}<p role="status" class="mt-2 line-clamp-2 wrap-anywhere text-ok" title={restored}>{restored}</p>{/if}
+      {#if members.isError || members.isPaused}
+        <div class="mt-2 flex items-center justify-between gap-2" role="alert">
+          <span class="wrap-anywhere text-danger">{members.isPaused ? m.library_state_offline() : apiErrorMessage(members.error)}</span>
+          <Button variant="outline" size="sm" onclick={reload}>{m.common_retry()}</Button>
+        </div>
+      {:else if error}
+        <p role="alert" class="mt-2 wrap-anywhere text-danger">{error}</p>
+      {/if}
+      {#if members.isFetching && !restoring}
+        <p role="status" class="mt-2 text-fg3">{m.ai_diagnostics_loading()}</p>
+      {:else if !matches.size && !more && !members.isError && !members.isPaused && !restoring && !error}
+        <p role="status" class="mt-2 text-fg2">{m.ai_diagnostics_review_empty()}</p>
+      {/if}
+      <ul class="mt-3 divide-y divide-line border-t border-line" aria-busy={members.isFetching}>
+        {#each visible as member (member.asset_id)}
+          <li class="flex items-center gap-3 py-2 pr-1" data-asset={member.asset_id}>
+            <div class="size-16 shrink-0 overflow-hidden rounded-sm bg-bg0">
+              <ThumbCell
+                src={available(member) ? api.resourceUrl(member.thumbnail_url) : null}
+                imageWidth={member.width}
+                imageHeight={member.height}
+                fit="contain"
+                alt={member.name}
+              />
+            </div>
+            <div class="min-w-0 flex-1 space-y-1 wrap-anywhere select-text">
+              <p class="line-clamp-2" title={member.name}>{member.name}</p>
+              {#if member.relative_path !== member.name}
+                <p class="line-clamp-2 text-2xs text-fg3" title={member.relative_path}>{member.relative_path}</p>
+              {/if}
+              {#if !available(member)}<p class="text-warn">{m.ai_diagnostics_review_unavailable()}</p>{/if}
+            </div>
+            <Button variant="outline" size="sm" disabled={!!restoring || members.isFetching || members.isError || members.isPaused || !available(member)}
+              aria-label={m.ai_diagnostics_review_restore({ name: member.name })} onclick={() => restore(member)}>{m.collect_restore()}</Button>
+          </li>
+        {/each}
+      </ul>
+    </div>
   {/key}
   {#if page || matches.size > pageSize}
-    <div class="flex items-center justify-between gap-2 border-t border-line pt-3">
+    <div class="flex shrink-0 items-center justify-between gap-2 border-t border-line py-2">
       <Button variant="outline" size="sm" disabled={!page || !!restoring} onclick={() => page--}>{m.crawl_tasks_previous()}</Button>
       <span role="status" class="tabular-nums">{offset + 1}–{offset + visible.length}</span>
       <Button variant="outline" size="sm" disabled={matches.size <= offset + pageSize || !!restoring} onclick={() => page++}>{m.crawl_tasks_next()}</Button>

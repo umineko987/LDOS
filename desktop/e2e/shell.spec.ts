@@ -92,6 +92,7 @@ test("审核阶段临时收起侧栏，跨阶段保留手动展开，导出恢�
   await page.getByTestId("sidebar-toggle").click();
   await expect(sidebar).toHaveCSS("width", "208px");
   await sidebar.getByRole("link", { name: "数据集" }).click();
+  await expect(sidebar.getByRole("button", { name: "查找功能" })).toBeVisible();
   await expect(page).toHaveURL(/#\/$/);
   await expect(sidebar).toHaveCSS("width", "56px");
   expect(await page.evaluate(() => localStorage.getItem("ldos.sidebar"))).toBe("collapsed");
@@ -105,6 +106,7 @@ test("图库审查直接进入图标轨，键盘可以识别并返回图库", as
   await page.goto(`/#/library/${source.sourceId}/review`);
   const sidebar = page.getByTestId("sidebar");
   await expect(page.getByTestId("studio")).toBeVisible();
+  await page.setViewportSize({ width: 880, height: 600 });
   await expect(sidebar).toHaveCSS("width", "56px");
   await page.getByTestId("sidebar-toggle").focus();
   await page.keyboard.press("Tab");
@@ -118,15 +120,15 @@ test("图库审查直接进入图标轨，键盘可以识别并返回图库", as
   await expect(sidebar).toHaveCSS("width", "208px");
 });
 
-test("Ctrl+K 打开命令面板，搜索并跳转", async ({ page }) => {
+test("查找功能默认只列当前操作，输入后可以跨页面定位", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("[data-shell]")).toBeVisible();
 
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog");
-  await expect(palette.getByPlaceholder("搜索页面和命令…")).toBeFocused();
-  await expect(palette.locator('[data-command-id="nav.library"]')).toBeVisible();
-  await expect(palette.locator('[data-command-id="nav.settings.diagnostics"]')).toHaveText(/设置 › 诊断/);
+  await expect(palette.getByPlaceholder("搜索页面、设置或操作…")).toBeFocused();
+  await expect(palette.locator('[data-command-id="home.create"]')).toBeVisible();
+  await expect(palette.locator('[data-command-id="nav.settings.diagnostics"]')).toHaveCount(0);
 
   await page.keyboard.type("任务");
   await expect(palette.locator("[data-command-id]")).toHaveCount(1);
@@ -138,15 +140,22 @@ test("Ctrl+K 打开命令面板，搜索并跳转", async ({ page }) => {
   await page.keyboard.press("Control+k");
   await page.keyboard.type("diagnostics");
   await expect(palette.locator("[data-command-id]")).toHaveCount(1);
+  await expect(palette.locator('[data-command-id="nav.settings.diagnostics"]')).toContainText("诊断");
+  await expect(palette.locator('[data-command-id="nav.settings.diagnostics"]')).toContainText("设置");
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
   await expect(page).toHaveURL(/#\/jobs$/);
 
-  // 侧栏的“命令”按钮也能打开。
-  await page.getByTestId("sidebar").getByRole("button", { name: /命令/ }).click();
+  await page.getByTestId("sidebar").getByRole("button", { name: /查找功能/ }).click();
   await expect(palette).toBeVisible();
   await page.keyboard.press("Control+k");
   await expect(palette).toHaveCount(0);
+
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("快捷键");
+  await palette.locator('[data-command-id="shell.shortcuts"]').click();
+  await expect(page.getByTestId("shortcut-sheet")).toBeVisible();
+  await expect(palette).toHaveCount(1);
 });
 
 test("? 打开快捷键表，内容来自按键注册表", async ({ page }) => {
@@ -155,10 +164,14 @@ test("? 打开快捷键表，内容来自按键注册表", async ({ page }) => {
   await page.keyboard.press("Shift+?");
   const sheet = page.getByTestId("shortcut-sheet");
   await expect(sheet.getByRole("heading", { name: "快捷键" })).toBeVisible();
+  await expect(sheet.locator('[data-shortcut="home.create"]')).toBeVisible();
+  await expect(sheet.locator('[data-shortcut="shell.palette"]')).toBeHidden();
+  await sheet.locator("summary").press("Enter");
+  await expect(sheet.locator('[data-shortcut="shell.palette"]')).toBeVisible();
   await expect(sheet.locator('[data-shortcut="shell.palette"]')).toContainText("Ctrl");
   await expect(sheet.locator('[data-shortcut="shell.activity"]')).toContainText("J");
   await expect(sheet.locator('[data-shortcut="shell.escape"]')).toContainText("Esc");
-  // 浮层打开时全局按键暂停：Ctrl+K 不会再叠一个命令面板。
+  // 速查打开时全局按键暂停，Ctrl+K 不再叠一层搜索。
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.keyboard.press("Escape");
@@ -173,15 +186,20 @@ test("英文舒适密度的快捷键表按当前上下文排列，长键组不�
   const backend = new FakeDatasets();
   const id = backend.add({ name: "Keyboard review", members: 8 });
   await backend.install(page);
-  await new FakeTriage(backend, id, { clean: [] }).install(page);
+  await new FakeTriage(backend, id, {
+    ready: ["clean"],
+    clean: backend.datasets.get(id)!.members.map(({ asset_id }) => ({ asset: asset_id, reasons: ["rough"] })),
+  }).install(page);
   await page.goto(`/#/datasets/${id}/clean`);
-  await expect(page.getByTestId("clean")).toBeVisible();
+  await expect(page.getByTestId("clean-deck").getByTestId("deck-card")).toHaveCount(8);
   await page.keyboard.press("Shift+?");
   const sheet = page.getByTestId("shortcut-sheet");
   const list = sheet.getByRole("region", { name: "Keyboard shortcuts" });
   await expect(list).toBeFocused();
-  await expect(list.getByRole("heading").last()).toHaveText("General");
-  await expect(list.locator('[data-shortcut="clean.toggle"]')).toContainText("9");
+  await expect(list.locator("summary")).toContainText("General");
+  await expect(list.locator('[data-shortcut="clean.toggle"]')).toContainText("1–8");
+  await list.locator("summary").press("Enter");
+  await list.focus();
   for (const [width, height] of [[1440, 900], [1280, 800], [880, 400]] as const) {
     await page.setViewportSize({ width, height });
     await expect(sheet).toBeInViewport({ ratio: 1 });
@@ -189,6 +207,7 @@ test("英文舒适密度的快捷键表按当前上下文排列，长键组不�
     expect(await list.locator("[data-shortcut]").evaluateAll((rows) => rows.every((row) => row.scrollWidth <= row.clientWidth))).toBe(true);
   }
   const escape = list.locator('[data-shortcut="shell.escape"]');
+  await page.keyboard.press("Home");
   await expect(escape).not.toBeInViewport();
   await page.keyboard.press("End");
   await expect(escape).toBeInViewport({ ratio: 1 });
@@ -200,16 +219,20 @@ test("英文舒适密度的快捷键表按当前上下文排列，长键组不�
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/clean$`));
 });
 
-test("Ctrl+J 打开活动抽屉，Esc 依次关闭浮层、回到上一级", async ({ page }) => {
+test("Ctrl+J 打开任务速览，Esc 依次关闭浮层、回到上一级", async ({ page }) => {
   await page.goto("/#/jobs/crawls/batch-7");
   await expect(page.getByRole("heading", { name: "采集批次 batch-7" })).toBeVisible();
 
   await page.keyboard.press("Control+j");
-  const drawer = page.getByTestId("activity-drawer");
-  await expect(drawer.getByText("暂无进行中的任务")).toBeVisible();
+  const preview = page.getByTestId("job-preview");
+  await expect(preview.getByText("暂无进行中的任务")).toBeVisible();
+  await page.keyboard.press("Control+j");
+  await expect(preview).toHaveCount(0);
+  await page.keyboard.press("Control+j");
+  await expect(preview).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expect(drawer).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
   await expect(page).toHaveURL(/#\/jobs\/crawls\/batch-7$/);
 
   await page.keyboard.press("Escape");

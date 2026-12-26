@@ -97,17 +97,21 @@ test("有硬件加速时自动用 WebGL2；上下文丢失后回退 Canvas2D，�
   await preference(page, "自动").click();
   await expectRenderer(page, "webgl2", "auto");
 
-  // 命令面板里也有这个页面的命令；上下文丢失只在 WebGL2 时出现。
+  // 未输入时只列本页操作；上下文丢失只在 WebGL2 时出现。
   await page.keyboard.press("Control+k");
-  const palette = page.getByRole("dialog");
-  await page.keyboard.type("上下文");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette.locator('[data-command-id="gfx.auto"] [data-slot="kbd-group"]')).toHaveText("1");
+  await expect(palette.locator('[data-command-id]:not([data-command-id^="gfx."])')).toHaveCount(0);
+  await palette.getByRole("combobox").fill("context loss");
   await expect(palette.locator('[data-command-id="gfx.lose"]')).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(palette).toHaveCount(0);
   await expectRenderer(page, "canvas2d", "context_lost");
 
   await page.keyboard.press("Control+k");
-  await page.keyboard.type("上下文");
+  await expect(palette.locator('[data-command-id="gfx.lose"]')).toHaveCount(0);
+  await palette.getByRole("combobox").fill("上下文");
+  await expect(palette.getByRole("status")).toContainText("没有匹配的功能");
   await expect(palette.locator("[data-command-id]")).toHaveCount(0);
   await page.keyboard.press("Escape");
 });

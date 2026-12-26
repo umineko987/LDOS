@@ -5,6 +5,7 @@ import {
   createKeymap,
   detectMac,
   formatChord,
+  formatShortcutKeys,
   isEditableTarget,
   normalizeChord,
   type KeyBinding,
@@ -48,6 +49,19 @@ describe("chord helpers", () => {
     expect(formatChord("escape", false)).toEqual(["Esc"]);
     expect(formatChord("f2", false)).toEqual(["F2"]);
     expect(formatChord("mod++", false)).toEqual(["Ctrl", "+"]);
+  });
+
+  it("仅合并完整的方向键、HJKL 和连续编号，不给残缺的键组添加按键", () => {
+    const arrows = ["arrowleft", "arrowright", "arrowup", "arrowdown"];
+    const extend = arrows.map((key) => `shift+${key}`);
+    expect(formatShortcutKeys([...arrows, "h", "l", "k", "j"], false, "方向键")).toEqual([["方向键"], ["HJKL"]]);
+    expect(formatShortcutKeys(extend, false, "方向键")).toEqual([["Shift", "方向键"]]);
+    expect(formatShortcutKeys(extend, true, "Arrow keys")).toEqual([["⇧", "Arrow keys"]]);
+    expect(formatShortcutKeys(["arrowleft", "h"], false, "方向键")).toEqual([["←"], ["H"]]);
+    expect(formatShortcutKeys(["1", "2", "3", "4", "5", "6", "7", "8"], false, "方向键")).toEqual([["1–8"]]);
+    expect(formatShortcutKeys(["1", "2"], false, "方向键")).toEqual([["1–2"]]);
+    expect(formatShortcutKeys(["1"], false, "方向键")).toEqual([["1"]]);
+    expect(formatShortcutKeys(["1", "3"], false, "方向键")).toEqual([["1"], ["3"]]);
   });
 
   it("识别可编辑目标和 mac", () => {
@@ -189,10 +203,14 @@ describe("createKeymap", () => {
       binding("nav.hidden", undefined, { palette: true, when: () => false }),
     ]);
     keymap.register("page", [binding("page.export", undefined, { palette: true }), binding("nav.library", "l", { palette: true })]);
-    expect(keymap.commands().map((command) => command.id)).toEqual(["page.export", "nav.library", "nav.datasets"]);
+    expect(keymap.commands().map(({ id, scope }) => [id, scope])).toEqual([
+      ["page.export", "page"],
+      ["nav.library", "page"],
+      ["nav.datasets", "global"],
+    ]);
   });
 
-  it("快捷键表按分组列出带按键的绑定", () => {
+  it("速查表先列内层工具，同名页面组与全局组分开，隐藏当前模式不可用的按键", () => {
     const keymap = createKeymap({ isMac: false });
     keymap.register("global", [
       binding("palette", "mod+k", { group: () => "通用" }),
@@ -200,10 +218,35 @@ describe("createKeymap", () => {
       binding("hidden", "h", { sheet: false }),
     ]);
     keymap.register("page", [binding("select.all", ["mod+a", "shift+A"], { group: () => "选择" })]);
-    expect(keymap.sections()).toEqual([
-      { title: "通用", items: [{ id: "palette", label: "palette", keys: ["mod+k"] }] },
-      { title: "选择", items: [{ id: "select.all", label: "select.all", keys: ["mod+a", "shift+a"] }] },
+    keymap.register("page", [
+      binding("studio.search", "/"),
+      binding("tag.write", "mod+enter", { when: () => false }),
     ]);
+    expect(keymap.sections()).toEqual([
+      { scope: "page", title: "通用", items: [{ id: "studio.search", label: "studio.search", keys: ["/"] }] },
+      { scope: "page", title: "选择", items: [{ id: "select.all", label: "select.all", keys: ["mod+a", "shift+a"] }] },
+      { scope: "global", title: "通用", items: [{ id: "palette", label: "palette", keys: ["mod+k"] }] },
+    ]);
+  });
+
+  it("缺少操作对象时只提示前提，选中后才可按键或从命令面板执行", () => {
+    const keymap = createKeymap({ isMac: false });
+    let selected = false;
+    const run = vi.fn();
+    keymap.register("page", [binding("exclude", "x", {
+      palette: true,
+      blockedBy: () => selected ? undefined : "先选中图片",
+      run,
+    })]);
+    expect(keymap.sections()[0]!.items[0]!.blockedBy).toBe("先选中图片");
+    expect(keymap.commands()).toEqual([]);
+    expect(keymap.handle(press("x"))).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    selected = true;
+    expect(keymap.sections()[0]!.items[0]!.blockedBy).toBeUndefined();
+    expect(keymap.commands()[0]!.id).toBe("exclude");
+    expect(keymap.handle(press("x"))).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("注册表变化时通知订阅者", () => {

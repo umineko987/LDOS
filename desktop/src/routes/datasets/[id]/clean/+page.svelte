@@ -232,11 +232,11 @@
   }
 
   const group = m.keys_group_clean;
-  const deckActive = () => ready && !configuring && batch !== undefined;
+  const deckActive = () => ready && !summary.isError && items.isSuccess && !configuring && batch !== undefined;
   useTriageKeys(session, {
     prefix: "clean",
     group,
-    enabled: () => deckActive(),
+    enabled: deckActive,
     onpreview: preview,
     extra: () => [
       { id: "clean.keep-all", label: m.clean_keep_all, group, palette: true, when: deckActive, run: () => setAll(true) },

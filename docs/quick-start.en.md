@@ -4,7 +4,7 @@
 
 Start with a few local images. **You can create a dataset, select images, find exact duplicates and export without downloading any models.** If you already have matching caption files, you can export them too.
 
-Press **Ctrl+I** for [Local inspection](assistant.en.md#local-inspection). Check image counts by stage or search for a control such as “threshold” or “blacklist”. Open the untagged images, then choose **Restore previous view** to recover your filters and selection. No model is required.
+In a dataset, press **Ctrl+I** for [Image checks](assistant.en.md#image-checks) to review counts and exclusions by stage. Open the untagged images, then choose **Restore previous view** to recover your filters and selection. To find a control such as “threshold” or “blacklist”, press **Ctrl+K** and type its name.
 
 ## Install and update
 
@@ -67,7 +67,7 @@ You can edit tags in **Tag Studio** or write descriptions in **Natural language*
 - **One by one**: Choose a thumbnail below the main image, then check and edit that image’s tags on the right.
 - **Grid**: To change just a few images, select them and choose **Edit selected images**. With nothing selected, **Edit all results** covers every image matching your filters. [Organize](assistant.en.md#ai-tag-audit) in the frequency pane uses tag matches instead of your selection.
 
-To restore images manually excluded during tagging, press **Ctrl+I** and choose **Manually excluded · Tag**.
+To restore images excluded during tagging, click the drop in the Tag count, review **Manually excluded** images and choose **Restore**.
 
 For the optional [text tools](assistant.en.md#text-tools), set up **Text AI** in **Settings → AI services**. **AI tag audit · full dataset** ignores studio filters. Open **Natural language → AI rewrite** to revise existing descriptions. Both tools send text only. Review suggestions before applying them. Undo a batch in **Batch history**.
 

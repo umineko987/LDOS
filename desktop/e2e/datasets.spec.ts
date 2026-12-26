@@ -65,7 +65,7 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await page.keyboard.press("x");
 
   await expect(rail.locator('[data-stage="collect"] [data-count]')).toHaveText("22");
-  await expect(rail.locator('[data-stage="collect"] [data-removed]')).toHaveText("−2");
+  await expect(rail.locator('[data-removed="collect"]')).toHaveText("−2");
   await expect(grid.locator("[data-stamp]")).toHaveCount(2);
   await expect(grid.locator('[data-index="2"] [data-stamp]')).toHaveText("已排除");
   // 排除只改变亮度和印章，更新属性不能清掉已加载的图片。

@@ -317,7 +317,8 @@
       keys: ["x", "delete"],
       label: m.collect_key_exclude,
       group,
-      when: () => items.length > 0 && (selection.size > 0 || focus >= 0),
+      when: () => items.length > 0 && !members.isError && !!gridHost,
+      blockedBy: () => selection.size > 0 || focus >= 0 ? undefined : m.keys_target_image(),
       run: toggleExclusion,
     },
     {
@@ -325,6 +326,7 @@
       keys: "/",
       label: m.collect_key_search,
       group,
+      when: () => !!searchInput,
       run: () => searchInput?.focus(),
     },
     { id: "collect.folder", label: m.collect_add_folder, group, palette: true, run: () => void pickFolder() },
@@ -442,18 +444,26 @@
           <Button variant="ghost" size="sm" onclick={() => selection.clear()}>
             {m.collect_clear_selection()}<Kbd class="hidden @min-[1024px]:inline-flex">Esc</Kbd>
           </Button>
-        {:else}
-          <span class="flex items-center gap-1 text-xs text-fg3"><Kbd>X</Kbd>{m.collect_key_exclude()}</span>
+        {:else if items.length && !members.isError}
+          <span class="flex items-center gap-1 text-xs whitespace-nowrap text-fg3">
+            {#if focus < 0}
+              <Kbd>{m.keys_arrows()}</Kbd>{m.grid_key_move()}
+            {:else}
+              <Kbd>X</Kbd>{m.collect_key_exclude()}
+              <span class="ml-2 hidden items-center gap-1 @min-[1120px]:inline-flex"><Kbd>Space</Kbd>{m.grid_key_preview()}</span>
+            {/if}
+          </span>
         {/if}
       </div>
       <div class="ml-auto flex items-center gap-3">
-        <div class="relative w-40 @min-[1024px]:w-48">
+        <div class="group relative w-40 @min-[1024px]:w-48">
           <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
           <Input
             bind:ref={searchInput}
             bind:value={search}
             type="search"
-            class="h-control pl-7 text-sm"
+            class="h-control pl-7 text-sm placeholder-shown:pr-8"
+            aria-keyshortcuts="/"
             placeholder={m.collect_search()}
             aria-label={m.collect_search()}
             onkeydown={(event) => {
@@ -463,6 +473,7 @@
               }
             }}
           />
+          {#if !search}<Kbd aria-hidden="true" class="absolute top-1/2 right-2 -translate-y-1/2 group-focus-within:hidden">/</Kbd>{/if}
         </div>
         <Segmented
           options={sizes}

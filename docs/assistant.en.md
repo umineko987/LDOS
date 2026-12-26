@@ -1,22 +1,27 @@
-# Local inspection, text tools and the Darkroom
+# Image checks, text tools and the Darkroom
 
 [简体中文](assistant.md) · [Quick start](quick-start.en.md) · [Back to the README](../README_EN.md)
 
-[Check image counts](#local-inspection) · [Set up services](#set-up-services) · [Audit tags](#ai-tag-audit) · [Rewrite descriptions](#rewrite-descriptions) · [Edit images](#darkroom)
+[Check image counts](#image-checks) · [Set up services](#set-up-services) · [Audit tags](#ai-tag-audit) · [Rewrite descriptions](#rewrite-descriptions) · [Edit images](#darkroom)
 
-## Local inspection
+## Image checks
 
-Press **Ctrl+I** or select the stethoscope in the sidebar to open **Local inspection**. Checks run on your computer without a model. Outside a dataset, the panel shows active datasets and running jobs.
+Open a dataset and select **Image checks** in the header or press **Ctrl+I**. Checks use existing local image data and processing records. No model is required. For system or service issues, go to **Settings → Diagnostics**.
 
-The sidebar defaults to icons in Collect, Clean, Dedup, Tag, Atlas and library review. Press **Ctrl+B** to expand or collapse it. Your choice stays in effect as you move between these pages. When you leave them, for example to open Online Collect or Export, the sidebar returns to your usual setting.
-
-Imported 12 images and only 10 remain? Compare the input and output counts at each stage. Select **Automatically excluded** or **Manually excluded** to review decisions. Even after leaving Tag Studio, you can open **Manually excluded · Tag**, check thumbnails and paths, and select **Restore** for individual images. Recheck stages marked stale.
+Imported 12 images and only 10 remain? Click the drop in a stage’s count to see exclusions for that stage. **Automatically excluded** and **Manually excluded** images are listed separately. Even after leaving Tag Studio, you can find images you excluded during tagging, check thumbnails and paths, and select **Restore** for individual images. Recheck stages marked out of date.
 
 - Open untagged images, images with scores but no saved tags, images with a short side below 768 pixels, or outliers from an existing Atlas. Check how many images had readable dimensions and tags. Large groups show how many you can open at once.
 - Choose **Restore previous view** to recover your filters, selection and browsing position in Tag Studio.
-- Search **Quick links** for “threshold”, “blacklist” or “write back”. A link takes you to the control. Writing to disk still requires reviewing the preview and any file conflicts.
 
 Choose **Collect more** in Atlas to edit the keywords and choose a site. A finished download may not have joined the dataset yet. Wait for library indexing, then check how many images have joined since submission and how many still need tags. An unverified count does not mean zero. Choose **Back to search draft** to return to your earlier search.
+
+### Find a feature and use shortcuts
+
+- **Ctrl+K** opens **Find a feature**. It lists actions for the current page. Type to search pages and settings too. In a dataset, search for “threshold”, “blacklist” or “write back” to jump to the control. Writing to disk still requires reviewing the preview and any file conflicts, then confirming the write.
+- Press **Ctrl+J** or click the progress under **Jobs** to see running jobs and recent failures. Open **Jobs** for job history, crawl batches and downloads.
+- Press **?** to see the current tool’s shortcuts and when they apply. Expand **General** for global shortcuts.
+
+The sidebar defaults to icons in Collect, Clean, Dedup, Tag, Atlas and library review. Press **Ctrl+B** to expand or collapse it. Your choice stays in effect as you move between these pages. When you leave them, for example to open Online Collect or Export, the sidebar returns to your usual setting.
 
 ## Set up services
 
@@ -41,7 +46,7 @@ Both tools work inside a dataset and **send text only**. Without a text model, y
 
 In **One by one**, **Organize** on the right edits only the current image. To work by tag frequency, select **Tag frequency** in the toolbar to open the frequency pane.
 
-**Organize** in the frequency pane uses the current search or inspection results, not the grid selection. Replacement, merging, removal and exclusion apply only to images matching the exact tag shown. Missing-tag suggestions also stay within those results. If two images have `sketch` but inspection shows one, excluding it affects only that image. Press **Z** to undo.
+**Organize** in the frequency pane uses the current search or image check results, not the grid selection. Replacement, merging, removal and exclusion apply only to images matching the exact tag shown. Missing-tag suggestions also stay within those results. If two images have `sketch` but you opened only one from Image checks, excluding it affects only that image. Press **Z** to undo.
 
 1. In the frequency pane of **Tag Studio**, select **AI tag audit · full dataset**. The audit ignores filters and selection. Check the training goal and add any instructions, for example “Bind the fox ears and hairpin to the trigger. Keep clothing tags.”
 2. Check the scope and select **Analyze tags**. One request includes tag counts, the training goal, instructions and enabled preferences. Counts cover images remaining for export. The frequency list excludes the trigger and includes up to 400 of the most frequent tags, subject to a 32 KiB limit.

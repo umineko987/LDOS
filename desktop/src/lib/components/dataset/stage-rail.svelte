@@ -8,17 +8,27 @@
 
   import { resolve } from "$app/paths";
   import NavDot from "#lib/components/shell/nav-dot.svelte";
-  import { railEntries, type RailStage, type RailStatus } from "#lib/domain/funnel.ts";
+  import { railEntries, type PipelineStage, type RailStage, type RailStatus } from "#lib/domain/funnel.ts";
   import type { Stage } from "#lib/nav/routes.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
   // 五段共用采集输入作留存率分母。图谱是独立观察位，不虚构第六段产量。
-  let { id, current, stages }: { id: string; current: Stage | null; stages: readonly RailStage[] } = $props();
+  let { id, current, stages, oninspect }: {
+    id: string;
+    current: Stage | null;
+    stages: readonly RailStage[];
+    oninspect: (stage: PipelineStage) => void;
+  } = $props();
 
   const entries = $derived(railEntries(stages));
   const hasInput = $derived((stages[0]?.input ?? 0) > 0);
-  const linkClass = "relative flex h-[calc(var(--row)+16px)] font-medium whitespace-nowrap text-fg2 transition-colors hover:bg-bg2 hover:text-fg focus-visible:outline-offset-[-2px] active:bg-bg4 data-active:bg-bg3 data-active:text-fg";
+  const linkClass = "relative h-[calc(var(--row)+16px)] font-medium whitespace-nowrap text-fg2 transition-colors hover:bg-bg2 hover:text-fg focus-visible:outline-offset-[-2px] active:bg-bg4 data-active:bg-bg3 data-active:text-fg";
+
+  // Enter / Space belong to the focused control, not to the review deck below it.
+  function nativeActivation(event: KeyboardEvent) {
+    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+  }
 
   const LABELS: Record<Stage, () => string> = {
     collect: m.stage_collect,
@@ -61,7 +71,8 @@
         aria-current={current === "atlas" ? "page" : undefined}
         data-stage="atlas"
         title={LABELS.atlas()}
-        class="{linkClass} lens shrink-0 items-center justify-center gap-2 px-3 @min-[900px]:px-5"
+        onkeydown={nativeActivation}
+        class="{linkClass} lens flex shrink-0 items-center justify-center gap-2 px-3 @min-[900px]:px-5"
       >
         <CompassIcon class="size-4 shrink-0" aria-hidden="true" />
         <span>{LABELS.atlas()}</span><span data-dot-anchor></span>
@@ -72,47 +83,63 @@
       {@const statusLabel = item.stage === "tag" && item.status === "done" ? m.dataset_status_scored() : status.label()}
       {@const percent = Math.round(item.ratio * 1000) / 10}
       {@const yieldLabel = hasInput ? m.dataset_yield({ percent }) : ""}
-      <a
-        href={resolve(`/datasets/[id]/${item.stage}`, { id })}
-        data-active={current === item.stage || undefined}
-        aria-current={current === item.stage ? "page" : undefined}
-        data-stage={item.stage}
-        data-status={item.status}
-        title={`${LABELS[item.stage]()} · ${statusLabel} · ${item.output}${item.removed ? ` (−${item.removed})` : ""}${yieldLabel ? ` · ${yieldLabel}` : ""}`}
-        class="{linkClass} min-w-0 flex-1 flex-col justify-center px-2 @min-[900px]:px-3"
-      >
-        <span class="flex items-center gap-1 leading-4 @min-[1000px]:gap-2">
-          <span>{LABELS[item.stage]()}</span><span data-dot-anchor></span>
-          <span class={cn("ml-auto inline-flex items-center gap-1 text-2xs font-normal", status.tone)}>
-            {@render statusIcon(item.status)}
-            <span class="@max-[1000px]:sr-only">{statusLabel}</span>
-            {#if item.status === "stale"}
-              <span class="@min-[1000px]:hidden" aria-hidden="true">{m.dataset_status_stale_short()}</span>
-            {/if}
+      <div class="stage grid min-w-0 flex-1">
+        <a
+          href={resolve(`/datasets/[id]/${item.stage}`, { id })}
+          data-active={current === item.stage || undefined}
+          aria-current={current === item.stage ? "page" : undefined}
+          data-stage={item.stage}
+          data-status={item.status}
+          title={`${LABELS[item.stage]()} · ${statusLabel} · ${item.output}${yieldLabel ? ` · ${yieldLabel}` : ""}`}
+          onkeydown={nativeActivation}
+          class="{linkClass} col-span-full row-start-1 grid min-w-0 grid-cols-subgrid content-center px-2 @min-[900px]:px-3"
+        >
+          <span class="col-span-full flex min-w-0 items-center gap-1 leading-4 @min-[1000px]:gap-2">
+            <span class="truncate">{LABELS[item.stage]()}</span><span data-dot-anchor></span>
+            <span class={cn("ml-auto inline-flex shrink-0 items-center gap-1 text-2xs font-normal", status.tone)}>
+              {@render statusIcon(item.status)}
+              <span class="@max-[1000px]:sr-only">{statusLabel}</span>
+              {#if item.status === "stale"}
+                <span class="@min-[1000px]:hidden @max-[680px]:hidden" aria-hidden="true">{m.dataset_status_stale_short()}</span>
+              {/if}
+            </span>
           </span>
-        </span>
-        <span class="flex items-baseline gap-2 leading-5">
-          <span data-count class="text-base leading-5 font-semibold text-fg">{item.output}</span>
-          {#if item.removed > 0}
-            <span data-removed class="truncate text-2xs font-normal text-fg2">−{item.removed}</span>
-          {/if}
+          <span data-count class="col-start-1 row-start-2 truncate text-base leading-5 font-semibold text-fg">{item.output}</span>
           {#if hasInput}
-            <span data-yield class="ml-auto truncate text-2xs font-normal text-fg3 @max-[840px]:sr-only" title={yieldLabel}>{percent}%</span>
+            <span data-yield class="col-start-3 row-start-2 truncate text-right text-2xs leading-5 font-normal text-fg3 @max-[840px]:sr-only" title={yieldLabel}>{percent}%</span>
           {/if}
-        </span>
-        <span aria-hidden="true" class="meter h-0.5 bg-line2">
-          <span
-            class={cn("block h-full origin-left transition-transform duration-(--t-move) ease-ldos", status.bar)}
-            style:transform="scaleX({item.ratio})"
-          ></span>
-        </span>
-      </a>
+          <span aria-hidden="true" class="meter h-0.5 bg-line2">
+            <span
+              class={cn("block h-full origin-left transition-transform duration-(--t-move) ease-ldos", status.bar)}
+              style:transform="scaleX({item.ratio})"
+            ></span>
+          </span>
+        </a>
+        {#if item.removed > 0}
+          {@const review = m.dataset_review_excluded({ stage: LABELS[item.stage](), count: item.removed })}
+          <button
+            type="button"
+            data-removed={item.stage}
+            aria-label={review}
+            aria-haspopup="dialog"
+            title={review}
+            class="relative col-start-2 row-start-1 mt-4 ml-1 h-6 min-w-6 self-center truncate rounded-sm px-1 text-2xs text-fg2 underline decoration-line3 underline-offset-2 transition-colors hover:bg-bg4 hover:text-fg hover:decoration-current focus-visible:outline-offset-[-2px] active:bg-bg3"
+            onkeydown={nativeActivation}
+            onclick={() => oninspect(item.stage)}
+          >−{item.removed}</button>
+        {/if}
+      </div>
     {/if}
   {/each}
   <NavDot active={current} />
 </nav>
 
 <style>
+  /* The link spans the whole stage. Its counts share tracks with the separate review button. */
+  .stage {
+    grid-template-columns: minmax(0, max-content) minmax(0, max-content) minmax(0, 1fr);
+  }
+
   [data-dot-anchor] {
     width: 0;
     height: 7px;
