@@ -4,6 +4,7 @@
   import BanIcon from "@lucide/svelte/icons/ban";
   import BookmarkIcon from "@lucide/svelte/icons/bookmark";
   import CheckIcon from "@lucide/svelte/icons/check";
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
   import FilterIcon from "@lucide/svelte/icons/filter";
   import ImageOffIcon from "@lucide/svelte/icons/image-off";
@@ -69,7 +70,7 @@
 
   const STUDIO_DISTILL_EXTRAS_KEY = Symbol.for("ldos:studio-distill-extras");
 
-  // 左栏：当前结果里的标签频率，按类别分组、用类别颜色；触发词单独钉在最前（金色描边）。
+  // 左栏：当前结果里的标签频率，按类别分组、用类别颜色；触发词单独钉在最前。
   // 数据集模式下支持切换到创作者视角的「特征提纯」三分组解耦视图：
   // ① 交给触发词记住（建议剥离）
   // ② 留给提示词控制（常规保留：服装配饰 / 动作表情 / 镜头背景 / 其它 + 同簇漏标修复 + 偏置锁定保护）
@@ -123,6 +124,9 @@
   let expandedBuckets = $state<ReadonlySet<KeepForPromptBucket>>(new Set());
   let showAllSingletons = $state(false);
   let adding = $state("");
+  let paneHeight = $state(0);
+  let blacklistPreference = $state<boolean | null>(null);
+  const blacklistOpen = $derived(blacklistPreference ?? paneHeight >= 448);
   let userChecks = $state<ReadonlyMap<string, boolean>>(new Map());
   let rememberOnApply = $state(false);
   let preferenceScope = $state<"entity" | "global">("entity");
@@ -471,8 +475,8 @@
   {@const otherName = trigger ? null : primaryOtherName(resolved, entry.tag)}
   <li
     class={cn(
-      "group/row relative flex h-6 items-center gap-1 overflow-hidden rounded-sm pr-1 pl-2 text-xs transition-colors hover:bg-bg2/70",
-      trigger && "border border-gold/75 bg-gold-12/35",
+      "group/row relative flex h-control items-center gap-1 overflow-hidden rounded-sm pr-1 pl-2 text-sm transition-colors hover:bg-bg2",
+      trigger && "bg-bg2 font-medium",
       state === "include" && "bg-bg3",
       state === "exclude" && "bg-danger-12",
     )}
@@ -573,9 +577,9 @@
   {/if}
 {/snippet}
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="studio-frequency">
+<div bind:clientHeight={paneHeight} class="flex min-h-0 flex-1 flex-col" data-testid="studio-frequency">
   {#if effectiveKind}
-    <div class="flex flex-none items-center justify-between gap-2 border-b border-line px-3 py-2">
+    <div class="flex flex-none flex-wrap items-center justify-between gap-1 border-b border-line px-3 py-2">
       <Segmented
         options={modeOptions}
         value={mode}
@@ -594,14 +598,14 @@
 
   {#if !gallery && distillCtx?.onaudit}
     <div class="flex shrink-0 px-3 pt-2">
-      <Button size="sm" variant="outline" class="w-full justify-between" data-testid="audit-open" disabled={distillCtx.saving} onclick={distillCtx.onaudit}>
+      <Button size="sm" variant="ghost" class="h-control w-full justify-between text-sm" data-testid="audit-open" disabled={distillCtx.saving} onclick={distillCtx.onaudit}>
         {m.audit_open()} {#if distillCtx.auditCount}<span class="text-info tabular-nums">{distillCtx.auditCount}</span>{:else}<ArrowUpRight class="size-3.5 text-fg3"/>{/if}
       </Button>
     </div>
   {/if}
   {#if effectiveKind && semantic && scope && distillCtx && mode === "distill"}
     <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3" data-testid="studio-distill-pane">
-      <p class="px-1 text-2xs leading-4 text-fg2 tabular-nums">{m.studio_distill_scope({ count: table.total })}</p>
+      <p class="px-1 text-xs leading-5 text-fg2 tabular-nums">{m.studio_distill_scope({ count: table.total })}</p>
       {#if semantic.naturalLanguageMode}
         <div
           class="flex items-start gap-2 rounded-md border border-info/35 bg-info-12/30 p-2.5 text-2xs leading-4 text-fg2"
@@ -613,9 +617,9 @@
 
         {@render exclusions()}
       {:else}
-        <p class="px-1 text-2xs leading-4 text-fg2">{KIND_HINT[effectiveKind]()}</p>
+        <p class="px-1 text-xs leading-5 text-fg2">{KIND_HINT[effectiveKind]()}</p>
 
-        <div class="flex flex-col gap-1.5 rounded-md border border-line bg-bg1/70 p-2">
+        <div class="flex flex-col gap-2 border-y border-line py-2">
           <div class="flex items-center justify-between gap-1">
             <span class="text-2xs font-medium text-fg2">
               {m.studio_creator_groups_summary({
@@ -675,7 +679,7 @@
           <ul class="flex flex-col gap-0.5">
             {#each semantic.protectedTriggerTags as entry (entry.tag)}
               <li
-                class="flex items-center gap-1.5 rounded-sm border border-gold/75 bg-gold-12/35 px-1.5 py-1 text-xs"
+                class="flex items-center gap-2 bg-bg2 px-2 py-1 text-xs"
                 data-distill-tag={entry.tag}
               >
                 <Checkbox checked={false} disabled={true} aria-label={entry.tag} />
@@ -1127,11 +1131,11 @@
     </div>
   {:else}
     <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3">
-      <p class="px-2 text-2xs text-fg3">{m.studio_freq_total({ count: table.total })}</p>
+      <p class="px-2 text-xs text-fg2">{m.studio_freq_total({ count: table.total })}</p>
       {#if effectiveKind && semantic && !semantic.naturalLanguageMode && pendingActionableCount > 0}
         <button
           type="button"
-          class="flex items-center gap-1.5 rounded-md border border-line2 bg-bg1/70 px-2.5 py-1.5 text-left text-2xs text-fg2 transition-colors hover:border-line3 hover:text-fg"
+          class="flex items-center gap-2 border-b border-line px-2 pb-2 text-left text-xs text-fg2 transition-colors hover:text-fg"
           onclick={() => (mode = "distill")}
           data-testid="studio-distill-open"
         >
@@ -1153,7 +1157,7 @@
       {#each table.groups as group (group.category)}
         {@const open = expanded.has(group.category)}
         <section class="flex flex-col gap-0.5" data-category={group.category}>
-          <h3 class={cn("flex items-baseline gap-2 px-2 text-2xs font-medium", TAG_TEXT_CLASS[group.category])}>
+          <h3 class={cn("flex items-baseline gap-2 px-2 text-xs font-medium", TAG_TEXT_CLASS[group.category])}>
             {TAG_CATEGORY_LABEL[group.category]()}
             <span class="font-normal text-fg3">{group.rows.length}</span>
           </h3>
@@ -1174,38 +1178,39 @@
     </div>
   {/if}
 
-  <section class="flex flex-none flex-col gap-1.5 border-t border-line px-3 py-2.5" data-testid="studio-blacklist">
-    <h3 class="px-2 text-2xs font-medium text-fg3">{gallery ? m.studio_gallery_blacklist() : m.studio_blacklist()}</h3>
-    {#if !gallery}
-      <p class="px-2 text-2xs text-fg3" data-testid="studio-blacklist-sync">{m.studio_blacklist_sync()}</p>
-    {/if}
-    {#if blacklist.length}
-      <ul class="flex flex-wrap gap-1 px-1">
-        {#each blacklist as tag (tag)}
-          <li class="flex h-5 items-center gap-0.5 rounded-sm border border-line2 pr-0.5 pl-1.5 font-mono text-2xs text-fg2">
-            {tag}
-            <button
-              type="button"
-              class="flex size-4 items-center justify-center text-fg3 hover:text-fg"
-              aria-label={m.studio_blacklist_remove({ tag })}
-              onclick={() => onblacklist(tag)}
-            >
-              <XIcon class="size-3" />
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="px-2 text-2xs text-fg3">{m.studio_blacklist_empty()}</p>
-    {/if}
-    <form class="px-1" onsubmit={addBlacklist}>
-      <Input
-        bind:value={adding}
-        class="h-6 text-xs"
-        placeholder={m.studio_blacklist_placeholder()}
-        aria-label={m.studio_blacklist_placeholder()}
-      />
-    </form>
+  <section class="flex-none border-t border-line px-3" data-testid="studio-blacklist">
+    <h3>
+      <button type="button" class="flex min-h-row w-full items-center gap-2 text-left text-xs font-medium text-fg2 hover:text-fg"
+        aria-expanded={blacklistOpen} onclick={() => (blacklistPreference = !blacklistOpen)} data-testid="studio-blacklist-toggle">
+        <span class="flex-1">{gallery ? m.studio_gallery_blacklist() : m.studio_blacklist()}</span>
+        <span class="tabular-nums">{blacklist.length}</span>
+        <ChevronDownIcon class={cn("size-3.5 transition-transform duration-(--t-color)", !blacklistOpen && "-rotate-90")} />
+      </button>
+    </h3>
+    <div class={cn("flex-col gap-1 pb-2", blacklistOpen ? "flex" : "hidden")}>
+      {#if !gallery}
+        <p class="text-xs text-fg3" data-testid="studio-blacklist-sync">{m.studio_blacklist_sync()}</p>
+      {/if}
+      {#if blacklist.length}
+        <ul class="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+          {#each blacklist as tag (tag)}
+            <li class="flex min-h-6 max-w-full items-center gap-1 rounded-sm border border-line2 px-1 text-xs text-fg2">
+              <span class="min-w-0 wrap-anywhere">{tag}</span>
+              <button type="button" class="flex size-5 shrink-0 items-center justify-center text-fg3 hover:text-fg"
+                aria-label={m.studio_blacklist_remove({ tag })} onclick={() => onblacklist(tag)}>
+                <XIcon class="size-3" />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="text-xs text-fg3">{m.studio_blacklist_empty()}</p>
+      {/if}
+      <form onsubmit={addBlacklist}>
+        <Input bind:value={adding} class="h-control text-xs" placeholder={m.studio_blacklist_placeholder()}
+          aria-label={m.studio_blacklist_placeholder()} />
+      </form>
+    </div>
   </section>
   {@render settings?.()}
 </div>

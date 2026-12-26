@@ -5,7 +5,6 @@
   import BanIcon from "@lucide/svelte/icons/ban";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import LockIcon from "@lucide/svelte/icons/lock";
-  import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
@@ -491,37 +490,39 @@
 </script>
 
 {#snippet section(title: string)}
-  <h3 class="text-2xs font-medium tracking-wide text-fg3 uppercase">{title}</h3>
+  <h3 class="text-sm font-semibold text-fg">{title}</h3>
 {/snippet}
 
-<div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
-  <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-bg1/40 px-7 py-2" data-testid="tag-subbar">
-    <fieldset class="min-w-0 disabled:opacity-60" disabled={proseLocked}>
-    <Segmented
-      options={viewOptions}
-      value={view}
-      onchange={(next) => (view = next)}
-      label={m.tag_view_label()}
-      size="sm"
-      data-testid="tag-view-mode"
-    />
+<div class="@container/tag flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="tag-page">
+  <div class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1" data-testid="tag-subbar">
+    <fieldset class="flex min-w-0 disabled:opacity-60" disabled={proseLocked}>
+      <Segmented
+        options={viewOptions}
+        value={view}
+        onchange={(next) => (view = next)}
+        label={m.tag_view_label()}
+        size="sm"
+        class="h-row items-stretch gap-1 overflow-visible rounded-none border-0 bg-transparent p-0 [&>button]:text-sm [&>button[aria-pressed=true]]:shadow-none"
+        data-testid="tag-view-mode"
+      />
     </fieldset>
     <span class="text-xs text-fg2" data-testid="tag-edit-scope">{m.tag_edit_scope()}</span>
-    {#if view === "studio"}
-      {#if dataset.triggerWord}
-        <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
-          {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
+    <div class={cn(
+      "ml-auto flex min-w-0 items-center gap-2 empty:hidden",
+      view === "studio" && dataset.triggerWord && "basis-full @min-[1100px]/tag:flex-1",
+    )}>
+      {#if view === "studio" && dataset.triggerWord}
+        <span class="mr-auto min-w-0 text-xs text-fg2" title={dataset.triggerWord} data-testid="tag-studio-trigger">
+          {m.tag_trigger_pinned()} <span class="font-mono break-all text-tag-character">{dataset.triggerWord}</span>
         </span>
       {/if}
-    {/if}
-    <div class="ml-auto flex items-center gap-2">
       {#if overlayCount > 0}
         {#key id + ":" + view}
           <SyncGalleryDialog {id} track={view === "prose" ? "prose" : "tags"} count={overlayCount} disabled={proseLocked} {nameOf} />
         {/key}
       {/if}
       {#if view !== "tagger"}
-        <Button variant="ghost" size="xs" href={resolve("/datasets/[id]/atlas", { id })} data-testid="tag-studio-atlas">
+        <Button variant="ghost" size="sm" href={resolve("/datasets/[id]/atlas", { id })} data-testid="tag-studio-atlas">
           {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
         </Button>
       {/if}
@@ -530,8 +531,8 @@
 
   {#if view === "tagger"}
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <aside class="flex min-h-0 w-[304px] flex-none flex-col overflow-hidden border-r border-line bg-bg1/50" aria-label={m.tag_settings()}>
-    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+      <aside class="flex min-h-0 w-[min(320px,36%)] min-w-[276px] flex-none flex-col overflow-hidden border-r border-line bg-bg1" aria-label={m.tag_settings()}>
+    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
       <section class="flex flex-col gap-2">
         {@render section(m.tag_models())}
         {#if taggerModels.isError}
@@ -539,12 +540,12 @@
         {:else if taggerModels.isPending}
           <p class="text-xs text-fg3" role="status">{m.tag_loading()}</p>
         {:else}
-          <ul class="flex flex-col gap-2" data-testid="tag-models">
+          <ul class="-mx-1 divide-y divide-line" data-testid="tag-models">
             {#each taggerModels.data ?? [] as model (model.key)}
               {@const on = selected.includes(model.key)}
               {@const guide = taggerModelGuide(model.key)}
               <li>
-                <label class="flex cursor-pointer items-start gap-2 rounded-sm px-1 py-1 text-xs hover:bg-bg2/60">
+                <label class="flex cursor-pointer items-start gap-2 px-1 py-2 text-sm transition-colors hover:bg-bg2">
                   <Checkbox
                     checked={on}
                     disabled={!on && selected.length >= MAX_MODELS}
@@ -555,18 +556,18 @@
                   />
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
                     <div class="flex items-center gap-1.5">
-                      <span class={cn("min-w-0 flex-1 truncate font-medium", on ? "text-fg" : "text-fg2")}>{guide.title}</span>
+                      <span class={cn("min-w-0 flex-1 font-medium", on ? "text-fg" : "text-fg2")}>{guide.title}</span>
                       {#if model.gated}<LockIcon class="size-3 flex-none text-fg3" aria-label={m.tag_model_gated()} />{/if}
                       {#if !model.installed}<span class="flex-none text-2xs text-fg3">{m.tag_model_missing()}</span>{/if}
                     </div>
-                    <span class="text-2xs leading-4 text-fg3">{guide.description}</span>
+                    <span class="text-xs text-fg2">{guide.description}</span>
                   </div>
                 </label>
               </li>
             {/each}
           </ul>
           {#if (taggerModels.data?.length ?? 0) > 0}
-            <details class="rounded-sm border border-line/80 bg-bg0/40 px-2.5 py-1.5 text-2xs text-fg3" data-testid="tag-models-tech">
+            <details class="text-xs text-fg3" data-testid="tag-models-tech">
               <summary class="cursor-pointer select-none hover:text-fg2">{m.tag_model_tech_details()}</summary>
               <ul class="mt-1.5 flex flex-col gap-1 font-mono">
                 {#each taggerModels.data ?? [] as model (model.key)}
@@ -608,7 +609,7 @@
 
         <section class="flex flex-col gap-2">
           {@render section(m.tag_categories())}
-          <p class="text-2xs text-fg3">{m.tag_categories_hint()}</p>
+          <p class="text-xs text-fg2">{m.tag_categories_hint()}</p>
           <div class="flex flex-wrap gap-x-3 gap-y-1.5" data-testid="tag-categories">
             {#each options as category (category)}
               <label class="flex cursor-pointer items-center gap-1.5 text-xs">
@@ -621,7 +622,7 @@
               </label>
             {/each}
           </div>
-          {#if !categories.length}<p class="text-2xs text-warn">{m.tag_categories_none()}</p>{/if}
+          {#if !categories.length}<p class="text-xs text-warn">{m.tag_categories_none()}</p>{/if}
         </section>
 
         <section class="flex flex-col gap-2">
@@ -646,48 +647,50 @@
       <section class="flex flex-col gap-2">
         {@render section(m.tag_mode())}
         <Segmented options={modes} value={mode} onchange={(next) => (mode = next)} label={m.tag_mode()} size="sm" data-testid="tag-mode" />
-        <p class="text-2xs text-fg3">{modeHint[mode]()}</p>
+        <p class="text-xs text-fg2">{modeHint[mode]()}</p>
         {#if dataset.triggerWord}
-          <p class="text-2xs text-fg3" data-testid="tag-trigger">
+          <p class="text-xs break-all text-fg2" data-testid="tag-trigger">
             {m.tag_trigger_pinned()} <span class="font-mono text-tag-character">{dataset.triggerWord}</span>
           </p>
         {/if}
       </section>
     </div>
 
-    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5 empty:hidden">
+    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-4 py-3 empty:hidden">
       {#if needsTagging}
-        <Button variant="primary" disabled={starting} onclick={runTagger} data-testid="tag-run">
+        <Button variant="primary" class="h-row" disabled={starting} onclick={runTagger} data-testid="tag-run">
           {m.tag_run()}
         </Button>
       {/if}
       {#if previewReady}
         <Button variant={needsTagging || tagging || !plan?.changes.length ? "outline" : "primary"}
-          disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
+          class="h-row" disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
           {m.tag_write()}
+          <span aria-hidden="true">
+            <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd class="border-current/25 bg-transparent text-current shadow-none">{part}</Kbd>{/each}</KbdGroup>
+          </span>
         </Button>
-        <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
-          <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
-        </p>
       {/if}
       {#if latestTagBatch(batches.data)}
-        <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
-          {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
-        </Button>
-        <Button variant="outline" href={resolve("/datasets/[id]/atlas", { id })}>
-          {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
-        </Button>
+        <div class="flex flex-wrap justify-between gap-1">
+          <Button variant="ghost" size="sm" onclick={() => (view = "studio")} data-testid="tag-open-studio">
+            {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
+          </Button>
+          <Button variant="ghost" size="sm" href={resolve("/datasets/[id]/atlas", { id })}>
+            {m.tag_next_stage()}<ArrowRightIcon data-icon="inline-end" />
+          </Button>
+        </div>
       {/if}
     </div>
   </aside>
 
-  <div class="flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-7 py-4">
+  <div class="@container flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
     <ModelGate keys={selected} block={false} bind:ready title={m.tag_gate_title()} />
 
     {#if !selected.length && taggerModels.isSuccess}
       <p class="text-sm text-fg2" data-testid="tag-no-model">{m.tag_pick_model()}</p>
     {:else if ready}
-      <section class="flex items-center gap-3 rounded-lg border border-line bg-bg1 px-4 py-2.5" data-testid="tag-scores">
+      <section class="flex min-h-control flex-none items-center gap-3" data-testid="tag-scores">
         {#if tagJob}
           {@const jobId = tagJob.id}
           <LoaderCircleIcon class="size-3.5 flex-none animate-spin text-fg3" />
@@ -701,7 +704,7 @@
             <Button variant="ghost" size="sm" onclick={() => void cancelRun(jobId)}>{m.tag_cancel()}</Button>
           {/key}
         {:else}
-          <span class="min-w-0 flex-1 text-xs text-fg2" role="status">
+          <span class="min-w-0 flex-1 text-sm text-fg2 tabular-nums" role="status">
             {#if candidates.isError}
               <span class="text-danger" role="alert">{apiErrorMessage(candidates.error)}</span>
             {:else if !stats}
@@ -730,40 +733,38 @@
         {/if}
       </section>
       {#if stats?.ok || stats?.missing_scores}
-        <div class="-mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg2">
-          <p data-testid="tag-run-hint">{m.tag_run_hint()}</p>
-        </div>
+        <p class="-mt-3 text-xs text-fg2" data-testid="tag-run-hint">{m.tag_run_hint()}</p>
       {/if}
       {#if interrupted && !tagging}
-        <p class="-mt-3 text-2xs text-warn" role="status" data-testid="tag-interrupted">{m.tag_run_interrupted()}</p>
+        <p class="-mt-2 text-xs text-warn" role="status" data-testid="tag-interrupted">{m.tag_run_interrupted()}</p>
       {/if}
 
       {#if previewReady && plan}
         <section
-          class="grid flex-none grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line"
+          class="flex flex-none flex-wrap items-baseline gap-x-6 gap-y-1 border-y border-line py-3"
           data-testid="tag-stats"
         >
-          {#snippet tile(label: string, value: string, testid: string, count: number, tone = "text-fg")}
-            <div class="flex flex-col gap-1 bg-bg1 px-4 py-3" data-testid={testid} data-count={count}>
-              <span class="text-2xs font-medium tracking-[0.04em] text-fg3">{label}</span>
-              <span class={cn("font-mono text-[20px] leading-6 font-semibold tabular-nums", tone)}>{value}</span>
+          {#snippet stat(label: string, value: string, testid: string, count: number, tone = "text-fg")}
+            <div class="flex items-baseline gap-2" data-testid={testid} data-count={count}>
+              <span class="text-xs text-fg2">{label}</span>
+              <span class={cn("text-base font-semibold tabular-nums", tone)}>{value}</span>
             </div>
           {/snippet}
-          {@render tile(
+          {@render stat(
             estimate ? m.tag_stat_changed_estimate() : m.tag_stat_changed(),
             m.tag_stat_of({ count: plan.changes.length, total: plan.total }),
             "tag-changed",
             plan.changes.length,
           )}
-          {@render tile(m.tag_stat_average(), plan.averageTags.toFixed(1), "tag-average", plan.averageTags)}
-          {@render tile(
+          {@render stat(m.tag_stat_average(), plan.averageTags.toFixed(1), "tag-average", plan.averageTags)}
+          {@render stat(
             m.tag_stat_added(),
             plan.added > 0 ? `+${plan.added}` : "0",
             "tag-added",
             plan.added,
             plan.added > 0 ? "text-ok" : "text-fg3",
           )}
-          {@render tile(
+          {@render stat(
             m.tag_stat_removed(),
             plan.removed > 0 ? `−${plan.removed}` : "0",
             "tag-removed",
@@ -771,8 +772,8 @@
             plan.removed > 0 ? "text-danger" : "text-fg3",
           )}
         </section>
-        {#if estimate}<p class="-mt-3 text-2xs text-fg3">{m.tag_estimate_hint()}</p>{/if}
-        {#if plan.skipped}<p class="-mt-3 text-2xs text-fg3">{m.tag_skipped({ count: plan.skipped })}</p>{/if}
+        {#if estimate}<p class="-mt-2 text-xs text-fg2">{m.tag_estimate_hint()}</p>{/if}
+        {#if plan.skipped}<p class="-mt-2 text-xs text-fg2">{m.tag_skipped({ count: plan.skipped })}</p>{/if}
 
         <section class="flex flex-none flex-col gap-2">
           <div class="flex items-baseline gap-3">
@@ -782,13 +783,13 @@
           {#if semanticDistill && plan.frequency.length}
             {#if semanticDistill.naturalLanguageMode}
               <div
-                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/35 bg-info-12/30 px-3.5 py-2.5"
+                class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2"
                 data-testid="tag-distill-summary"
               >
-                <p class="min-w-0 flex-1 text-2xs leading-4 text-fg2" data-testid="tag-nl-mode-banner">
+                <p class="min-w-0 flex-1 text-xs text-fg2" data-testid="tag-nl-mode-banner">
                   {m.studio_nl_mode_banner()}
                 </p>
-                <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                <Button variant="ghost" size="sm" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
                   {m.tag_distill_open_studio()}
                 </Button>
               </div>
@@ -796,16 +797,15 @@
               {@const previewTags = pendingBlacklistCandidates.slice(0, 6).map((item) => item.tag)}
               {@const interferenceTotal = semanticDistill.creatorGroups.counts.interference + semanticDistill.tagHygiene.length}
               <div
-                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg1/75 px-3.5 py-2.5"
+                class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2"
                 data-testid="tag-distill-summary"
               >
-                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
-                      <SparklesIcon class="size-3.5 text-warn" />
+                <div class="flex min-w-0 flex-auto basis-72 flex-col gap-1">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="text-xs font-medium text-fg">
                       {m.tag_distill_title({ kind: KIND_LABEL[semanticDistill.kind]() })}
                     </span>
-                    <span class="font-mono text-2xs text-fg3 tabular-nums">
+                    <span class="text-xs text-fg2 tabular-nums">
                       {m.studio_creator_groups_summary({
                         kind: KIND_LABEL[semanticDistill.kind](),
                         bind: semanticDistill.creatorGroups.counts.bindToTrigger,
@@ -814,26 +814,26 @@
                       })}
                     </span>
                     {#if semanticDistill.counts.imageExclusions > 0}
-                      <span class="rounded-sm border border-danger/35 bg-danger-12 px-1.5 py-0.5 font-mono text-2xs text-danger tabular-nums">
+                      <span class="text-xs text-danger tabular-nums">
                         {m.tag_distill_antipattern_alert({ count: semanticDistill.counts.imageExclusions })}
                       </span>
                     {/if}
                   </div>
                   {#if previewTags.length > 0}
-                    <p class="truncate text-2xs text-fg2">
+                    <p class="truncate text-xs text-fg2" title={previewTags.join(", ")}>
                       {m.tag_distill_preview_tags({ tags: previewTags.join(", ") })}
                     </p>
                   {:else if totalRecommendedForBlacklist > 0}
-                    <p class="text-2xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
+                    <p class="text-xs text-fg3">{m.tag_distill_all_blacklisted()}</p>
                   {:else}
-                    <p class="text-2xs text-fg3">{m.tag_distill_none()}</p>
+                    <p class="text-xs text-fg3">{m.tag_distill_none()}</p>
                   {/if}
                 </div>
-                <div class="flex flex-none items-center gap-1.5">
+                <div class="flex flex-wrap items-center gap-2">
                   {#if pendingBlacklistCandidates.length > 0}
                     <Button
                       variant="outline"
-                      size="xs"
+                      size="sm"
                       disabled={blacklistingDistill}
                       onclick={() => void blacklistRecommended()}
                       data-testid="tag-distill-blacklist"
@@ -842,7 +842,7 @@
                       {m.tag_distill_add_blacklist({ count: pendingBlacklistCandidates.length })}
                     </Button>
                   {/if}
-                  <Button variant="ghost" size="xs" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
+                  <Button variant="ghost" size="sm" onclick={() => (view = "studio")} data-testid="tag-distill-studio">
                     {m.tag_distill_open_studio()}
                   </Button>
                 </div>
@@ -850,12 +850,12 @@
             {/if}
           {/if}
           {#if plan.frequency.length}
-            <ol class="grid grid-cols-2 gap-x-6" data-testid="tag-frequency">
+            <ol class="grid gap-x-6 @min-[560px]:grid-cols-2" data-testid="tag-frequency">
               {#each frequency as row (row.tag)}
                 {@const resolved = resolvedByTag.get(normalizeTag(row.tag))}
                 {@const otherName = primaryOtherName(resolved, row.tag)}
                 <li
-                  class="relative grid h-7 grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line/80 px-1.5 text-xs"
+                  class="relative grid h-row grid-cols-[minmax(0,1fr)_auto_3.5rem] items-center gap-2 overflow-hidden border-b border-line px-2 text-sm"
                   data-tag={row.tag}
                   data-count={row.count}
                   data-delta={row.delta}
@@ -873,7 +873,7 @@
                     {/if}
                   </span>
                   <span class="relative font-mono text-fg2 tabular-nums">{row.count}</span>
-                  <span class={cn("relative text-right font-mono text-2xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : "text-danger")}>
+                  <span class={cn("relative text-right font-mono text-xs font-medium tabular-nums", row.delta > 0 ? "text-ok" : row.delta < 0 ? "text-danger" : "text-fg3")}>
                     {formatDelta(row.delta)}
                   </span>
                 </li>
@@ -892,14 +892,14 @@
         <section class="flex flex-none flex-col gap-2 pb-4">
           {@render section(m.tag_samples())}
           {#if plan.changes.length}
-            <ul class="flex flex-col gap-1.5" data-testid="tag-samples">
+            <ul class="divide-y divide-line" data-testid="tag-samples">
               {#each plan.changes.slice(0, SAMPLE_ROWS) as change (change.asset_id)}
-                <li class="flex items-center gap-3 rounded-md border border-line bg-bg1/70 px-3 py-2">
+                <li class="flex items-center gap-3 py-2">
                   <img
                     crossorigin="anonymous"
                     src={image(change.asset_id,256)}
                     alt=""
-                    class="size-10 flex-none rounded-sm border border-line2/60 bg-bg2 object-cover"
+                    class="size-14 flex-none bg-bg1 object-contain"
                     loading="lazy"
                   />
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -926,6 +926,7 @@
   {:else if view === "prose"}
     {#key id}
       <ProseStudio ownerId={id} items={prose.data?.list.items} tags={entries} terms={protectedTerms}
+        datasetName={dataset.detail?.name ?? id}
         initialAsset={focusAsset} bind:locked={proseLocked} error={prose.error ?? captions.error}
         retry={() => Promise.all([prose.refetch(), captions.refetch()])} />
     {/key}
@@ -934,6 +935,7 @@
       <DatasetStudio
         onfocusAsset={(assetId) => (focusAsset = assetId)}
         datasetId={id}
+        datasetName={dataset.detail?.name ?? id}
         datasetKind={dataset.kind}
         triggerWord={dataset.triggerWord}
         datasetConfig={dataset.detail?.config}

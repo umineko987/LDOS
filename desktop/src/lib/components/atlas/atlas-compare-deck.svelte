@@ -10,6 +10,7 @@
   import XIcon from "@lucide/svelte/icons/x";
   import { untrack } from "svelte";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
@@ -46,8 +47,7 @@
     removedMode: boolean;
     customPinned: readonly number[];
     clusterLabel: (cluster: number) => string;
-    thumbUrl: (index: number, size?: 256 | 512) => string;
-    contentUrl: (index: number) => string;
+    thumbUrl: (index: number) => string;
     tagsOf: (index: number) => readonly string[];
     dateOf: (index: number) => string | null;
     authorOf: (index: number) => string | null;
@@ -72,7 +72,6 @@
     customPinned,
     clusterLabel,
     thumbUrl,
-    contentUrl,
     tagsOf,
     dateOf,
     authorOf,
@@ -99,7 +98,7 @@
   let peerLimit = $state<1 | 2>(1);
   let autoAdvance = $state(true);
   let drag: { pointer: number; x: number; y: number; moved: boolean } | null = null;
-  let naturalSizes = $state.raw<Record<string, { width: number; height: number }>>({});
+  let focusSize = $state.raw<{ assetId: string; width: number; height: number } | null>(null);
 
   $effect.pre(() => {
     void focusIndex;
@@ -166,8 +165,7 @@
   const tileSize = $derived({ width: layout.cardWidth, height: layout.viewportHeight });
   const focusImageSize = $derived.by(() => {
     if (activeFocus < 0) return null;
-    const size = naturalSizes[model.ids[activeFocus]!];
-    return size ?? { width: 4, height: 5 };
+    return focusSize?.assetId === model.ids[activeFocus] ? focusSize : { width: 4, height: 5 };
   });
   const transform = $derived(isZoomed(zoom) ? zoomTransform(zoom) : undefined);
 
@@ -239,9 +237,7 @@
 
   function recordImageSize(assetId: string, img: HTMLImageElement) {
     if (!img.naturalWidth || !img.naturalHeight) return;
-    const prev = naturalSizes[assetId];
-    if (prev && prev.width === img.naturalWidth && prev.height === img.naturalHeight) return;
-    naturalSizes = { ...naturalSizes, [assetId]: { width: img.naturalWidth, height: img.naturalHeight } };
+    focusSize = { assetId, width: img.naturalWidth, height: img.naturalHeight };
   }
 
   const refModeOptions = $derived<{ value: CompareRefMode; label: string }[]>([
@@ -438,21 +434,17 @@
               )}
               style:height={`${layout.viewportHeight}px`}
             >
-              <img
-                crossorigin="anonymous"
-                src={contentUrl(slot.index)}
+              <AdaptiveThumbnail
+                src={thumbUrl(slot.index)}
+                zoom={zoom.scale}
                 alt={name}
-                draggable="false"
                 class={cn(
-                  "size-full object-contain will-change-transform",
+                  "size-full will-change-transform",
                   !removedMode && marked && "opacity-65",
                 )}
-                style:transform={transform}
-                onload={(event) => recordImageSize(assetId, event.currentTarget as HTMLImageElement)}
-                onerror={(event) => {
-                  const img = event.currentTarget as HTMLImageElement;
-                  const fallback = thumbUrl(slot.index, 512);
-                  if (img.src !== fallback) img.src = fallback;
+                style={transform ? `transform: ${transform}` : undefined}
+                onload={(event) => {
+                  if (slot.isCandidate) recordImageSize(assetId, event.currentTarget as HTMLImageElement);
                 }}
               />
             </div>
@@ -597,7 +589,7 @@
           >
             <img
               crossorigin="anonymous"
-              src={thumbUrl(idx, 256)}
+              src={thumbUrl(idx)}
               alt=""
               loading="lazy"
               class="size-full object-cover"

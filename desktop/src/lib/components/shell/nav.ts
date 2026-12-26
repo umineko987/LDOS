@@ -25,18 +25,20 @@ export function primaryNav(): NavLink[] {
   ];
 }
 
+export const SETTINGS_HOME = "/settings/preferences";
+
 export function systemNav(): NavLink[] {
   return [
-    { id: "settings", section: "settings", label: m.nav_settings, href: resolve("/settings/network"), keywords: ["settings", "shezhi"] },
+    { id: "settings", section: "settings", label: m.nav_settings, href: resolve(SETTINGS_HOME), keywords: ["settings", "shezhi"] },
   ];
 }
 
 export function settingsNav(): NavLink[] {
   return [
+    { id: "settings.preferences", label: m.nav_settings_preferences, href: resolve(SETTINGS_HOME), keywords: ["preferences"] },
     { id: "settings.network", label: m.nav_settings_network, href: resolve("/settings/network"), keywords: ["network", "proxy"] },
     { id: "settings.models", label: m.nav_settings_models, href: resolve("/settings/models"), keywords: ["models"] },
     { id: "settings.ai", label: m.ai_services, href: resolve("/settings/ai"), keywords: ["chatgpt", "openai", "relay", "gemini", "seedream"] },
-    { id: "settings.preferences", label: m.nav_settings_preferences, href: resolve("/settings/preferences"), keywords: ["preferences"] },
     { id: "settings.diagnostics", label: m.nav_settings_diagnostics, href: resolve("/settings/diagnostics"), keywords: ["diagnostics", "zhenduan"] },
   ];
 }

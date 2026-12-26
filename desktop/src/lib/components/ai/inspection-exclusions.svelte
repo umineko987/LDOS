@@ -146,7 +146,12 @@
       {#each visible as member (member.asset_id)}
         <li class="flex items-center gap-3 py-2" data-asset={member.asset_id}>
           <div class="size-16 shrink-0 overflow-hidden rounded-sm bg-bg0">
-            <ThumbCell src={available(member) ? api.resourceUrl(member.thumbnail_url) : null} alt={member.name} />
+            <ThumbCell
+              src={available(member) ? api.resourceUrl(member.thumbnail_url) : null}
+              imageWidth={member.width}
+              imageHeight={member.height}
+              alt={member.name}
+            />
           </div>
           <div class="min-w-0 flex-1 space-y-1 wrap-anywhere select-text">
             <p>{member.name}</p>

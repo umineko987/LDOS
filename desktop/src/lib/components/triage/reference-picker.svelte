@@ -9,6 +9,7 @@
 
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import { datasetMembersQuery } from "#lib/api/queries/datasets.ts";
   import { recommendDatasetAnchors, type AnchorRecommendation } from "#lib/api/queries/knowledge.ts";
@@ -181,12 +182,11 @@
                 data-testid="clean-recommended-item"
                 onclick={() => toggle(rec.asset_id)}
               >
-                <img
-                  crossorigin="anonymous"
-                  src={image(rec.asset_id,256)}
+                <AdaptiveThumbnail
+                  src={image(rec.asset_id, 256)}
+                  fit="cover"
                   alt=""
-                  loading="lazy"
-                  class="absolute inset-1 size-[calc(100%-8px)] rounded-[4px] object-cover"
+                  class="absolute inset-1 size-[calc(100%-8px)] rounded-[4px]"
                 />
                 <span class="absolute top-1.5 left-1.5 rounded-sm bg-bg0/85 px-1 py-0 font-mono text-[10px] leading-4 text-fg">
                   {m.clean_recommend_rank({ rank: rec.rank })}
@@ -230,7 +230,14 @@
               data-testid="clean-reference"
               onclick={() => toggle(member.asset_id)}
             >
-              <img crossorigin="anonymous" src={api.resourceUrl(member.thumbnail_url)} alt="" loading="lazy" class="absolute inset-1 size-[calc(100%-8px)] rounded-[4px] object-cover" />
+              <AdaptiveThumbnail
+                src={api.resourceUrl(member.thumbnail_url)}
+                imageWidth={member.width}
+                imageHeight={member.height}
+                fit="cover"
+                alt=""
+                class="absolute inset-1 size-[calc(100%-8px)] rounded-[4px]"
+              />
               {#if rec}
                 <span class="absolute top-1.5 left-1.5 rounded-sm bg-bg0/85 px-1 py-0 font-mono text-[10px] leading-4 text-ok">
                   {m.clean_recommend_rank({ rank: rec.rank })}

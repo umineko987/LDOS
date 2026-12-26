@@ -217,6 +217,7 @@ test("整集审计保留全角逗号，预览、写入和撤销只处理完整�
   await row.locator("input").check();
   await row.locator('[data-action="focus"]').click();
   await expect(ui("evidence-filter")).toBeVisible();
+  await ui("studio-inspector-toggle").click();
   await expect(ui("studio-tags-all").locator('[data-tag="海，岸"]')).toBeVisible();
   await ui("evidence-filter-back").click();
   await expect(ui("studio-query")).toHaveValue("hat");
@@ -226,6 +227,8 @@ test("整集审计保留全角逗号，预览、写入和撤销只处理完整�
   await ui("audit-delete").click();
   await expect(ui("studio-op-tags").locator("li")).toHaveText(["海，岸"]);
   await expect(ui("studio-op-stats")).toHaveAttribute("data-changes", "1");
+  await expect(ui("studio-op-dialog").getByTestId("studio-write-scope")).toContainText("Audit");
+  await expect(ui("studio-op-apply")).toHaveText("仅更新本集 1 张标注");
   await ui("studio-op-apply").click();
   await expect(ui("studio-op-dialog")).toBeHidden();
   const exact = {

@@ -1,7 +1,6 @@
 <script lang="ts">
   import AlertTriangleIcon from "@lucide/svelte/icons/alert-triangle";
   import CheckIcon from "@lucide/svelte/icons/check";
-  import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import CompassIcon from "@lucide/svelte/icons/compass";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import MinusIcon from "@lucide/svelte/icons/minus";
@@ -14,12 +13,12 @@
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
-  // 阶段轨道：采集 → 清洗 → 去重 → 图谱 → 打标 → 导出。五段漏斗显示输出、去掉的张数和状态；
-  // 图谱是插在去重与打标之间的空间透镜（写去重排除、供打标使用，不计作漏斗丢弃条）。
-  // 金色圆点在当前段之间平移（NavDot：只动 transform，180ms）。
+  // 五段共用采集输入作留存率分母。图谱是独立观察位，不虚构第六段产量。
   let { id, current, stages }: { id: string; current: Stage | null; stages: readonly RailStage[] } = $props();
 
   const entries = $derived(railEntries(stages));
+  const hasInput = $derived((stages[0]?.input ?? 0) > 0);
+  const linkClass = "relative flex h-[calc(var(--row)+16px)] font-medium whitespace-nowrap text-fg2 transition-colors hover:bg-bg2 hover:text-fg focus-visible:outline-offset-[-2px] active:bg-bg4 data-active:bg-bg3 data-active:text-fg";
 
   const LABELS: Record<Stage, () => string> = {
     collect: m.stage_collect,
@@ -33,7 +32,7 @@
   const STATUS: Record<RailStatus, { label: () => string; tone: string; bar: string }> = {
     idle: { label: m.dataset_status_idle, tone: "text-fg3", bar: "bg-line3" },
     running: { label: m.dataset_status_running, tone: "text-info", bar: "bg-info" },
-    done: { label: m.dataset_status_done, tone: "text-ok", bar: "bg-ok/75" },
+    done: { label: m.dataset_status_done, tone: "text-ok", bar: "bg-ok/70" },
     stale: { label: m.dataset_status_stale, tone: "text-warn", bar: "bg-warn/80" },
     failed: { label: m.dataset_status_failed, tone: "text-danger", bar: "bg-danger/80" },
   };
@@ -53,8 +52,8 @@
   {/if}
 {/snippet}
 
-<nav aria-label={m.nav_stages()} class="relative mt-2.5 flex items-stretch gap-1" data-testid="stage-rail">
-  {#each entries as entry, index (entry.kind === "atlas" ? entry.stage : entry.item.stage)}
+<nav aria-label={m.nav_stages()} class="relative flex px-2 @min-[900px]:px-4" data-testid="stage-rail">
+  {#each entries as entry (entry.kind === "atlas" ? entry.stage : entry.item.stage)}
     {#if entry.kind === "atlas"}
       <a
         href={resolve("/datasets/[id]/atlas", { id })}
@@ -62,41 +61,48 @@
         aria-current={current === "atlas" ? "page" : undefined}
         data-stage="atlas"
         title={LABELS.atlas()}
-        class="my-auto flex h-9 shrink-0 items-center gap-1 rounded-md border border-line2/80 bg-bg2/60 px-2 text-xs font-medium whitespace-nowrap text-fg2 transition-[color,background-color,border-color] duration-(--t-color) hover:border-line3 hover:bg-bg3 hover:text-fg data-active:border-line3 data-active:bg-bg3 data-active:text-fg xl:gap-1.5 xl:px-3"
+        class="{linkClass} lens shrink-0 items-center justify-center gap-2 px-3 @min-[900px]:px-5"
       >
-        {#if index > 0}<ChevronRightIcon class="-ml-0.5 size-3 shrink-0 text-fg3" aria-hidden="true" />{/if}
-        <CompassIcon class="size-3.5 shrink-0 text-fg3" aria-hidden="true" />
-        <span>{LABELS.atlas()}</span><span data-dot-anchor class="ml-[5px] inline-block h-[7px] w-0 shrink-0"></span>
+        <CompassIcon class="size-4 shrink-0" aria-hidden="true" />
+        <span>{LABELS.atlas()}</span><span data-dot-anchor></span>
       </a>
     {:else}
       {@const item = entry.item}
       {@const status = STATUS[item.status]}
       {@const statusLabel = item.stage === "tag" && item.status === "done" ? m.dataset_status_scored() : status.label()}
+      {@const percent = Math.round(item.ratio * 1000) / 10}
+      {@const yieldLabel = hasInput ? m.dataset_yield({ percent }) : ""}
       <a
         href={resolve(`/datasets/[id]/${item.stage}`, { id })}
         data-active={current === item.stage || undefined}
         aria-current={current === item.stage ? "page" : undefined}
         data-stage={item.stage}
         data-status={item.status}
-        class="group flex min-w-0 flex-1 flex-col gap-1 rounded-md border border-transparent px-2 pt-1.5 pb-2 text-fg2 transition-[color,background-color,border-color] duration-(--t-color) hover:bg-bg2/50 hover:text-fg data-active:border-line2/80 data-active:bg-bg2/80 data-active:text-fg xl:max-w-[184px] xl:px-3"
+        title={`${LABELS[item.stage]()} · ${statusLabel} · ${item.output}${item.removed ? ` (−${item.removed})` : ""}${yieldLabel ? ` · ${yieldLabel}` : ""}`}
+        class="{linkClass} min-w-0 flex-1 flex-col justify-center px-2 @min-[900px]:px-3"
       >
-        <span class="flex h-4 items-center whitespace-nowrap text-xs font-medium">
-          {#if index > 0}<ChevronRightIcon class="mr-0.5 -ml-1 size-3 shrink-0 text-fg3 xl:mr-1" aria-hidden="true" />{/if}
-          <span class="truncate">{LABELS[item.stage]()}</span><span data-dot-anchor class="ml-[5px] inline-block h-[7px] w-0 shrink-0"></span>
-          <span class={cn("ml-auto inline-flex shrink-0 items-center gap-0.5 pl-1.5 text-2xs font-normal xl:pl-3", status.tone)} title={statusLabel}>
+        <span class="flex items-center gap-1 leading-4 @min-[1000px]:gap-2">
+          <span>{LABELS[item.stage]()}</span><span data-dot-anchor></span>
+          <span class={cn("ml-auto inline-flex items-center gap-1 text-2xs font-normal", status.tone)}>
             {@render statusIcon(item.status)}
-            <span class="hidden xl:inline">{statusLabel}</span>
+            <span class="@max-[1000px]:sr-only">{statusLabel}</span>
+            {#if item.status === "stale"}
+              <span class="@min-[1000px]:hidden" aria-hidden="true">{m.dataset_status_stale_short()}</span>
+            {/if}
           </span>
         </span>
-        <span class="flex items-baseline gap-1.5">
-          <span data-count class="font-mono text-[15px] leading-5 font-semibold text-fg tabular-nums">{item.output}</span>
+        <span class="flex items-baseline gap-2 leading-5">
+          <span data-count class="text-base leading-5 font-semibold text-fg">{item.output}</span>
           {#if item.removed > 0}
-            <span data-removed class="font-mono text-2xs text-danger/90 tabular-nums">−{item.removed}</span>
+            <span data-removed class="truncate text-2xs font-normal text-fg2">−{item.removed}</span>
+          {/if}
+          {#if hasInput}
+            <span data-yield class="ml-auto truncate text-2xs font-normal text-fg3 @max-[840px]:sr-only" title={yieldLabel}>{percent}%</span>
           {/if}
         </span>
-        <span aria-hidden="true" class="mt-0.5 block h-[2px] w-full overflow-hidden rounded-full bg-line">
+        <span aria-hidden="true" class="meter h-0.5 bg-line2">
           <span
-            class={cn("block h-full w-full origin-left transition-transform duration-(--t-move) ease-ldos", status.bar)}
+            class={cn("block h-full origin-left transition-transform duration-(--t-move) ease-ldos", status.bar)}
             style:transform="scaleX({item.ratio})"
           ></span>
         </span>
@@ -105,3 +111,34 @@
   {/each}
   <NavDot active={current} />
 </nav>
+
+<style>
+  [data-dot-anchor] {
+    width: 0;
+    height: 7px;
+    margin-right: 7px;
+    flex: none;
+  }
+
+  .meter {
+    position: absolute;
+    inset: auto 4px 0;
+  }
+
+  .lens {
+    border-inline: 1px solid var(--line);
+  }
+
+  @container (width < 880px) {
+    .lens {
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .lens [data-dot-anchor] {
+      position: absolute;
+      top: 8px;
+      right: 0;
+    }
+  }
+</style>

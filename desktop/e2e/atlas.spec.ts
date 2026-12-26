@@ -619,6 +619,12 @@ test("审查工作台：过占比簇分栏逐张改判、离群图并排对照�
   await expect(page.getByTestId("atlas-compare-deck")).toBeVisible();
   await expect(page.getByTestId("atlas-compare-candidate")).toHaveAttribute("data-asset", "o1");
   await expect(page.getByTestId("atlas-compare-peer").first()).toBeVisible();
+  await expect(page.getByTestId("atlas-compare-candidate").locator("img")).toHaveAttribute(
+    "src", /\/datasets\/ds1\/assets\/o1\/thumbnail\?size=(512|768|1024)\b/,
+  );
+  await expect(page.getByTestId("atlas-compare-strip").locator("img").first()).toHaveAttribute(
+    "src", /\/datasets\/ds1\/assets\/o1\/thumbnail\?size=256\b/,
+  );
 
   await page.getByTestId("atlas-compare-inspect").first().click();
   await expect(page.getByTestId("viewer")).toBeVisible();

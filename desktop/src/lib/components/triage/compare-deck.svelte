@@ -32,15 +32,13 @@
     ontoggle: (index: number) => void;
   } = $props();
 
-  /** 卡片下方说明条的高度（两行小字 + 内边距）。 */
-  const STRIP = 54;
   const DRAG_SLOP = 4;
 
   let host = $state<HTMLDivElement | null>(null);
   let width = $state(0);
   let height = $state(0);
   let zoom = $state.raw<Zoom>(ZOOM_RESET);
-  let drag: { pointer: number; x: number; y: number; moved: boolean } | null = null;
+  let drag: { pointer: number; x: number; y: number; moved: boolean; tile: DOMRect } | null = null;
   let suppressClick = false;
 
   $effect.pre(() => {
@@ -48,20 +46,19 @@
     untrack(() => (zoom = ZOOM_RESET));
   });
 
-  const layout = $derived.by(() => {
-    const images = members.map((member) => ({ width: member.width, height: member.height, readable: member.readable }));
-    const first = deckLayout(images, width, height - STRIP);
-    return first.rows > 1 ? deckLayout(images, width, height - STRIP * first.rows) : first;
+  // 八张以内保持印样顺序。大组给每张留出可读的最小宽度，余下的行在卡组内滚动。
+  const columns = $derived.by(() => {
+    if (!width || !height || !members.length) return 0;
+    const limit = Math.max(1, Math.floor((width - 8 + DECK_GAP) / (168 + DECK_GAP)));
+    const preferred = members.length >= 5 && members.length <= 8 ? 4 : deckLayout(members, width, height).columns;
+    return Math.min(limit, preferred);
   });
-  const tile = $derived({ width: layout.tileWidth, height: layout.tileHeight });
   const focused = $derived(members[focus] ?? null);
   const focusImage = $derived(focused && focused.readable && focused.width > 0 ? { width: focused.width, height: focused.height } : null);
   const transform = $derived(isZoomed(zoom) ? zoomTransform(zoom) : undefined);
   const maxPixels = $derived(
     members.reduce((best, member) => (member.readable ? Math.max(best, member.width * member.height) : best), 0),
   );
-
-  const clamp = (next: Zoom) => clampZoom(next, focusImage, tile);
 
   function tileOf(target: EventTarget | null): HTMLElement | null {
     return target instanceof Element ? target.closest<HTMLElement>("[data-zoom-tile]") : null;
@@ -77,7 +74,7 @@
       const rect = card.getBoundingClientRect();
       const anchor = { x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 };
       const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 320 : event.deltaY;
-      zoom = clamp(zoomAt(zoom, Math.max(-400, Math.min(400, delta)), anchor));
+      zoom = clampZoom(zoomAt(zoom, Math.max(-400, Math.min(400, delta)), anchor), focusImage, rect);
     };
     element.addEventListener("wheel", onwheel, { passive: false });
     return () => element.removeEventListener("wheel", onwheel);
@@ -85,8 +82,10 @@
 
   function onpointerdown(event: PointerEvent) {
     suppressClick = false;
-    if (event.button !== 0 || zoom.scale <= 1 || !tileOf(event.target)) return;
-    drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+    if (event.button !== 0 || zoom.scale <= 1) return;
+    const tile = tileOf(event.target);
+    if (!tile) return;
+    drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false, tile: tile.getBoundingClientRect() };
   }
 
   function onpointermove(event: PointerEvent) {
@@ -97,7 +96,7 @@
     // 真的拖起来了才捕获指针：只是点一下时点击照常落到卡片上。
     if (!drag.moved) host?.setPointerCapture?.(event.pointerId);
     drag = { ...drag, x: event.clientX, y: event.clientY, moved: true };
-    zoom = clamp(panBy(zoom, { x: dx, y: dy }));
+    zoom = clampZoom(panBy(zoom, { x: dx, y: dy }), focusImage, drag.tile);
   }
 
   function onpointerup(event: PointerEvent) {
@@ -123,7 +122,8 @@
   bind:this={host}
   bind:clientWidth={width}
   bind:clientHeight={height}
-  class="relative flex min-h-0 flex-1 flex-wrap content-center items-start justify-center overflow-hidden"
+  class="grid min-h-0 min-w-0 flex-1 auto-rows-[minmax(120px,1fr)] overflow-y-auto p-1"
+  style:grid-template-columns={columns ? `repeat(${columns}, minmax(0, 1fr))` : undefined}
   style:gap={`${DECK_GAP}px`}
   role="group"
   aria-label={m.dedup_deck()}
@@ -135,35 +135,27 @@
   onpointercancel={onpointerup}
   ondblclick={reset}
 >
-  {#if layout.columns > 0}
+  {#if columns}
     {#each members as member, index (member.asset_id)}
       <DeckCard
-          {index}
-          src={member.readable ? api.resourceUrl(member.image_url) : null}
-          alt={member.name}
-          kept={keep.has(member.asset_id)}
-          {status}
-          focused={index === focus}
-          suggested={member.recommended}
-          failed={member.disposition === "failed"}
-          fit="contain"
-          width={layout.tileWidth}
-          height={layout.tileHeight}
-          {transform}
-          zoomable
-          onclick={() => toggle(index)}
-        >
-          {#snippet meta()}
-            {@const topRes = member.readable && maxPixels > 0 && member.width * member.height === maxPixels}
-            <div class="flex min-w-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
-              {#if member.readable}
-                <span class={topRes ? "font-semibold text-fg" : "text-fg2"}>{member.width}×{member.height}</span>
-              {/if}
-              <span class="rounded-sm bg-bg2 px-1 text-fg2">{member.format.toUpperCase()}</span>
-              <span class="ml-auto truncate text-fg3">{formatBytes(member.size_bytes, i18n.current)}</span>
-            </div>
-          {/snippet}
-        </DeckCard>
+        {index}
+        src={member.readable ? api.resourceUrl(member.thumbnail_url) : null}
+        imageWidth={member.width}
+        imageHeight={member.height}
+        alt={member.name}
+        kept={keep.has(member.asset_id)}
+        {status}
+        focused={index === focus}
+        suggested={member.recommended}
+        failed={member.disposition === "failed"}
+        resolution={member.readable ? `${member.width}×${member.height}` : undefined}
+        topRes={member.readable && maxPixels > 0 && member.width * member.height === maxPixels}
+        details={`${member.format.toUpperCase()} · ${formatBytes(member.size_bytes, i18n.current)}`}
+        {transform}
+        fill
+        zoom={zoom.scale}
+        onclick={() => toggle(index)}
+      />
     {/each}
   {/if}
 </div>

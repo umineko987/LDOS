@@ -67,6 +67,7 @@
 
   const {
     datasetId,
+    datasetName,
     datasetKind,
     triggerWord,
     datasetConfig,
@@ -83,6 +84,7 @@
     onfocusAsset,
   }: {
     datasetId: string;
+    datasetName: string;
     datasetKind?: DatasetKind;
     triggerWord: string;
     datasetConfig: Readonly<Record<string, unknown>> | null | undefined;
@@ -107,6 +109,7 @@
   const actions = createGalleryReviewActions((busy) => (saving = busy), (available) => (canUndo = available));
   const feedback = useCaptionFeedback(() => datasetId, { runUndo: actions.run });
 
+  const target = $derived({ kind: "dataset" as const, name: datasetName });
   const items = $derived(captions.data?.list.items ?? []);
   const itemById = $derived(new Map(items.map((item) => [item.asset_id, item])));
   const effectiveTrigger = $derived(triggerWord || captions.data?.list.trigger_word || "");
@@ -505,6 +508,7 @@
 </script>
 
 <CaptionStudio
+  {target}
   {items}
   {onfocusAsset}
   ready={captions.isSuccess}
@@ -550,6 +554,7 @@
 {#if removal && distillOpOpen}
   {@const batch = removal}
   <OpDialog
+    {target}
     bind:open={distillOpOpen}
     removeTags={batch.tags}
     targets={batch.targets}
@@ -562,6 +567,7 @@
 
 <SubThresholdRepairDialog
   {datasetId}
+  {datasetName}
   bind:open={repairOpen}
   repair={activeRepair}
   otherName={repairOtherName}

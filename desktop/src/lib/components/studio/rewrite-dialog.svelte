@@ -32,6 +32,7 @@
 
   let {
     session,
+    datasetName,
     items,
     filtered,
     current,
@@ -40,6 +41,7 @@
     onwritten,
   }: {
     session: StudioSession;
+    datasetName: string;
     items: readonly CaptionItem[];
     filtered: readonly CaptionItem[];
     current?: CaptionItem;
@@ -474,7 +476,9 @@
         </section>
       </div>
       <footer class="flex shrink-0 flex-wrap items-center gap-3 border-t border-line px-5 py-3 text-xs">
-        <span class="mr-auto text-fg2">{m.rewrite_private()}</span>
+        <span class="mr-auto min-w-0 max-w-full text-fg2" data-testid="studio-write-scope" data-kind="dataset">
+          <bdi class="font-medium wrap-anywhere text-fg">{datasetName}</bdi> · {m.rewrite_private()}
+        </span>
         {#if started}
           <label>
             <input

@@ -352,70 +352,75 @@
 </script>
 
 {#snippet addButtons(size: "sm" | "default")}
-  <Button variant={size === "default" ? "primary" : "outline"} {size} onclick={pickFolder} data-testid="collect-add-folder">
+  <Button variant={size === "default" ? "primary" : "ghost"} {size} onclick={pickFolder} data-testid="collect-add-folder">
     <FolderPlusIcon />{m.collect_add_folder()}
   </Button>
-  <Button variant="outline" {size} onclick={() => (libraryOpen = true)} data-testid="collect-add-library">
+  <Button variant={size === "default" ? "outline" : "ghost"} {size} onclick={() => (libraryOpen = true)} data-testid="collect-add-library">
     <LibraryIcon />{m.collect_add_library()}
   </Button>
-  <Button variant="outline" {size} href={resolve("/datasets/[id]/collect/online", { id })} data-testid="collect-add-crawl">
+  <Button variant="ghost" {size} href={resolve("/datasets/[id]/collect/online", { id })} data-testid="collect-add-crawl">
     <GlobeIcon />{m.collect_add_crawl()}
   </Button>
 {/snippet}
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="collect">
-  {#if roots.isSuccess && !hasSources}
-    {#if subList.length > 0 && subSummary}
-      <SubscriptionStrip
-        datasetId={id}
-        items={subList}
-        summary={subSummary}
-        checking={checkingSubs}
-        cancelling={cancellingSubs}
-        oncheck={() => void checkSubscriptions()}
-        oncancel={(jobId) => void cancelSubscriptions(jobId)}
-      />
-    {/if}
-    <div class="flex flex-1 flex-col items-start justify-center gap-3 px-7" data-testid="collect-empty">
-      <h2 class="text-base font-medium">{m.collect_empty_title()}</h2>
-      <p class="max-w-[520px] text-sm text-fg2">{m.collect_empty_hint()}</p>
-      {#if subList.length === 0}
-        <p class="max-w-[520px] text-xs text-fg3" data-testid="collect-empty-subs-hint">{m.collect_empty_subs_hint()}</p>
-      {/if}
-      <div class="flex flex-wrap gap-2">{@render addButtons("default")}</div>
+<div class="@container flex min-h-0 flex-1 flex-col" data-testid="collect">
+  {#if subList.length > 0 && subSummary}
+    <SubscriptionStrip
+      datasetId={id}
+      items={subList}
+      summary={subSummary}
+      checking={checkingSubs}
+      cancelling={cancellingSubs}
+      oncheck={() => void checkSubscriptions()}
+      oncancel={(jobId) => void cancelSubscriptions(jobId)}
+    />
+  {/if}
+  {#if roots.isPending || (roots.isSuccess && !rootList.length && crawls.isPending)}
+    <p class="px-4 py-3 text-sm text-fg2" role="status">{m.collect_loading()}</p>
+  {:else if roots.isSuccess && !hasSources}
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-6" data-testid="collect-empty">
+      <div class="mx-auto my-auto flex w-full max-w-[640px] flex-col items-start gap-3">
+        <h2 class="text-lg font-semibold">{m.collect_empty_title()}</h2>
+        <p class="max-w-[68ch] text-sm leading-6 text-fg2">{m.collect_empty_hint()}</p>
+        <div class="flex flex-wrap items-center gap-2 py-1">{@render addButtons("default")}</div>
+        {#if subList.length === 0}
+          <p class="max-w-[68ch] border-t border-line pt-3 text-xs leading-5 text-fg3" data-testid="collect-empty-subs-hint">{m.collect_empty_subs_hint()}</p>
+        {/if}
+      </div>
     </div>
   {:else}
-    <div class="flex items-center gap-3 border-b border-line bg-bg1/25 px-7 py-2">
-      <div class="min-w-0 flex-1">
+    <div class="flex flex-none flex-wrap items-center gap-x-3 border-b border-line bg-bg1 px-4 py-1">
+      <div class="min-w-48 flex-1">
         {#if roots.isError}
           <p class="text-xs text-danger" role="alert">{apiErrorMessage(roots.error)}</p>
         {:else}
           <RootsBar roots={rootList} crawls={crawls.data ?? []} onremove={(root) => (removing = root)} />
         {/if}
       </div>
-      <div class="flex flex-none gap-1.5">
+      {#if hashing.data && (hashing.data.pending > 0 || hashing.data.hashed_count < hashing.data.member_count)}
+        {@const status = hashing.data}
+        <span class="flex items-center gap-1.5 text-xs text-fg2 tabular-nums" data-testid="collect-hashing">
+          {#if status.pending > 0}
+            <LoaderCircleIcon class="size-3 animate-spin" />
+            {m.collect_hashing_running({ done: status.hashed_count, total: status.member_count })}
+          {:else}
+            <HashIcon class="size-3" />
+            {m.collect_hashing_partial({ done: status.hashed_count, total: status.member_count })}
+            <Button variant="ghost" size="sm" onclick={hash}>{m.collect_hashing_start()}</Button>
+          {/if}
+        </span>
+      {/if}
+      <div class="ml-auto flex flex-wrap items-center gap-1">
         {@render addButtons("sm")}
         {#if collect && collect.output > 0 && dataset.stage("clean")?.status === "idle"}
-          <Button size="sm" variant="primary" href={resolve("/datasets/[id]/clean", { id })} data-testid="collect-next">
+          <Button class="ml-2" variant="primary" href={resolve("/datasets/[id]/clean", { id })} data-testid="collect-next">
             {m.collect_next({ count: collect.output })}
           </Button>
         {/if}
       </div>
     </div>
 
-    {#if subList.length > 0 && subSummary}
-      <SubscriptionStrip
-        datasetId={id}
-        items={subList}
-        summary={subSummary}
-        checking={checkingSubs}
-        cancelling={cancellingSubs}
-        oncheck={() => void checkSubscriptions()}
-        oncancel={(jobId) => void cancelSubscriptions(jobId)}
-      />
-    {/if}
-
-    <div class="flex h-10 flex-none items-center gap-3 border-b border-line px-7" data-testid="collect-toolbar">
+    <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2" data-testid="collect-toolbar">
       <Segmented
         options={filters}
         value={filter}
@@ -427,40 +432,28 @@
         size="sm"
         data-testid="collect-filter"
       />
-      {#if selection.size > 0}
-        <span
-          class="rounded-full border border-gold/30 bg-gold-12/70 px-2.5 py-0.5 text-2xs font-medium text-fg tabular-nums"
-          data-testid="collect-selection"
-        >
-          {m.collect_selected({ count: selection.size })}
-        </span>
-        <Button variant="outline" size="sm" onclick={() => selectionExcluded(true)}>
-          {m.collect_exclude()} <Kbd>X</Kbd>
-        </Button>
-        <Button variant="outline" size="sm" onclick={() => selectionExcluded(false)}>{m.collect_restore()}</Button>
-        <Button variant="ghost" size="sm" onclick={() => selection.clear()}>{m.collect_clear_selection()} <Kbd>Esc</Kbd></Button>
-      {/if}
-      <div class="ml-auto flex items-center gap-3">
-        {#if hashing.data && (hashing.data.pending > 0 || hashing.data.hashed_count < hashing.data.member_count)}
-          {@const status = hashing.data}
-          <span class="flex items-center gap-1.5 text-2xs text-fg3" data-testid="collect-hashing">
-            {#if status.pending > 0}
-              <LoaderCircleIcon class="size-3 animate-spin" />
-              {m.collect_hashing_running({ done: status.hashed_count, total: status.member_count })}
-            {:else if status.hashed_count < status.member_count}
-              <HashIcon class="size-3" />
-              {m.collect_hashing_partial({ done: status.hashed_count, total: status.member_count })}
-              <Button variant="ghost" size="xs" onclick={hash}>{m.collect_hashing_start()}</Button>
-            {/if}
+      <div class="order-last flex h-control min-w-0 basis-full items-center gap-1 @min-[900px]:order-none @min-[900px]:flex-1">
+        {#if selection.size > 0}
+          <span class="mr-1 text-sm font-medium whitespace-nowrap text-fg tabular-nums" role="status" data-testid="collect-selection">
+            {m.collect_selected({ count: selection.size })}
           </span>
+          <Button variant="ghost" size="sm" onclick={() => selectionExcluded(true)}>{m.collect_exclude()}</Button>
+          <Button variant="ghost" size="sm" onclick={() => selectionExcluded(false)}>{m.collect_restore()}</Button>
+          <Button variant="ghost" size="sm" onclick={() => selection.clear()}>
+            {m.collect_clear_selection()}<Kbd class="hidden @min-[1024px]:inline-flex">Esc</Kbd>
+          </Button>
+        {:else}
+          <span class="flex items-center gap-1 text-xs text-fg3"><Kbd>X</Kbd>{m.collect_key_exclude()}</span>
         {/if}
-        <div class="relative w-[200px]">
+      </div>
+      <div class="ml-auto flex items-center gap-3">
+        <div class="relative w-40 @min-[1024px]:w-48">
           <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
           <Input
             bind:ref={searchInput}
             bind:value={search}
             type="search"
-            class="h-7 pl-7 text-xs"
+            class="h-control pl-7 text-sm"
             placeholder={m.collect_search()}
             aria-label={m.collect_search()}
             onkeydown={(event) => {
@@ -476,6 +469,7 @@
           value={String(thumbSize) as "96" | "128" | "176"}
           onchange={(next) => (thumbSize = Number(next))}
           label={m.collect_size()}
+          size="sm"
         />
       </div>
     </div>
@@ -503,6 +497,9 @@
           {#snippet cell({ item })}
             {@const excluded = isExcluded(item)}
             <ThumbCell
+              fit="contain"
+              imageWidth={item.width}
+              imageHeight={item.height}
               src={thumb(item)}
               alt={item.name}
               dimmed={excluded}

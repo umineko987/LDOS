@@ -12,6 +12,8 @@
   import { draftOp, EMPTY_DRAFT, type OpDraft } from "#lib/domain/studio.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import WriteScope from "./write-scope.svelte";
+  import { writeAction, type WriteTarget } from "./write-target.ts";
 
   // 对选中的图做一个批量操作（加 / 删 / 替换 / 合并 / 置顶）：表单一变，本地先算会改几张，
   // 停顿后跑一次后端 dry-run 拿真实的统计和差异样例；dry-run 和当前表单一致时才能写入。
@@ -22,6 +24,7 @@
     initial?: OpDraft;
     /** Already selected exact tags, not user-entered comma-separated text. */
     removeTags?: readonly string[];
+    target: WriteTarget;
     targets: readonly CaptionTarget[];
     triggerWord: string;
     nameOf: (assetId: string) => string;
@@ -29,7 +32,7 @@
     apply: (op: CaptionOp) => Promise<void>;
   }
 
-  let { open = $bindable(), initial = EMPTY_DRAFT, removeTags, targets, triggerWord, nameOf, preview, apply }: Props = $props();
+  let { open = $bindable(), initial = EMPTY_DRAFT, removeTags, target, targets, triggerWord, nameOf, preview, apply }: Props = $props();
 
   const DEBOUNCE_MS = 250;
 
@@ -109,15 +112,16 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="sm:max-w-[560px]" data-testid="studio-op-dialog" showCloseButton={!applying}
+  <Dialog.Content class="top-[6vh] max-h-[88vh] grid-cols-1 gap-3 overflow-y-auto bg-bg1 p-5 sm:max-w-[560px]" data-testid="studio-op-dialog" showCloseButton={!applying}
     escapeKeydownBehavior={applying ? "ignore" : "close"} interactOutsideBehavior={applying ? "ignore" : "close"}>
     <Dialog.Header>
       <Dialog.Title>{m.studio_op_title({ count: targets.length })}</Dialog.Title>
-      <Dialog.Description>{removeTags ? m.studio_op_remove_hint() : m.studio_op_hint()}</Dialog.Description>
+      <Dialog.Description class="text-xs text-fg2">{removeTags ? m.studio_op_remove_hint() : m.studio_op_hint()}</Dialog.Description>
     </Dialog.Header>
+    <WriteScope {target} extension=".txt" />
 
     <form
-      class="flex flex-col gap-3"
+      class="flex min-w-0 flex-col gap-3"
       onsubmit={(event) => {
         event.preventDefault();
         void confirm();
@@ -158,7 +162,7 @@
             {#if result.stats.conflicts}<span class="text-xs text-warn"> · {m.studio_op_conflicts({ count: result.stats.conflicts })}</span>{/if}
           </p>
           {#if result.samples.length}
-            <ul class="flex max-h-[240px] flex-col overflow-y-auto border-y border-line" data-testid="studio-op-samples">
+            <ul class="flex max-h-[min(24vh,240px)] flex-col overflow-y-auto border-y border-line" data-testid="studio-op-samples">
               {#each result.samples as sample (sample.asset_id)}
                 <li class="flex flex-col gap-0.5 border-b border-line py-1.5 last:border-b-0">
                   <span class="truncate text-xs text-fg2">{nameOf(sample.asset_id)}</span>
@@ -176,7 +180,7 @@
       <Dialog.Footer>
         <Button variant="ghost" disabled={applying} onclick={() => (open = false)}>{m.common_cancel()}</Button>
         <Button type="submit" variant="primary" disabled={!fresh || changes === 0 || applying} data-testid="studio-op-apply">
-          {!fresh ? m.studio_op_waiting() : changes ? m.studio_op_apply({ count: changes }) : m.studio_op_nothing()}
+          {!fresh ? m.studio_op_waiting() : changes ? writeAction(target, changes, ".txt") : m.studio_op_nothing()}
         </Button>
       </Dialog.Footer>
     </form>

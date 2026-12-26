@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createApi } from "../client.ts";
 import {
   applyCaptionEdit,
-  assetContentPath,
-  assetThumbnailPath,
   captionBatchesQuery,
   captionKeys,
   captionOps,
@@ -85,16 +83,6 @@ it("keeps prose text, ETags, versions, history and sync independent of tags", as
   expect(requests[2]?.body).toEqual({ text, expected_version: "p1" });
   expect(requests.map(({ request }) => new URL(request.url).searchParams.get("track"))).toEqual([null, "prose", "prose", "prose", "prose"]);
 });
-describe("图片地址", () => {
-  it("缩略图和原图按 asset id 编码并强制限制缩略图尺寸为 256 或 512", () => {
-    expect(assetThumbnailPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/thumbnail?size=256");
-    expect(assetThumbnailPath("a", 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
-    expect(assetThumbnailPath("a", 128 as 256)).toBe("/api/v1/gallery/assets/a/thumbnail?size=256");
-    expect(assetThumbnailPath("a", 1024 as 512)).toBe("/api/v1/gallery/assets/a/thumbnail?size=512");
-    expect(assetContentPath("a/b")).toBe("/api/v1/gallery/assets/a%2Fb/content");
-  });
-});
-
 describe("captionsQuery", () => {
   it("带上一次的 ETag；304 时沿用同一个缓存对象", async () => {
     let calls = 0;

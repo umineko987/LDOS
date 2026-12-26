@@ -1,5 +1,6 @@
 <script lang="ts">
   import ClipboardCheckIcon from "@lucide/svelte/icons/clipboard-check";
+  import FolderClosedIcon from "@lucide/svelte/icons/folder-closed";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
   import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
@@ -27,6 +28,7 @@
     type LibrarySource,
     type TrashUnregisterAction,
   } from "#lib/api/queries/library.ts";
+  import ContactSheet from "#lib/components/contact-sheet.svelte";
   import { useScans } from "#lib/components/library/scans.svelte.ts";
   import SourcePathDialog from "#lib/components/library/source-path-dialog.svelte";
   import PageHeader from "#lib/components/shell/page-header.svelte";
@@ -39,6 +41,7 @@
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { formatAgo } from "#lib/domain/elapsed.ts";
   import { libraryPath, SOURCE_DOT, sourceState, type SourceAvailability } from "#lib/domain/library.ts";
+  import { assetThumbnailPath } from "#lib/domain/thumbnail.ts";
   import { i18n } from "#lib/i18n/locale.svelte.ts";
   import { useBindings, useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -53,6 +56,7 @@
 
   const sources = createQuery(() => librarySourcesQuery(api));
   const list = $derived(sources.data ?? []);
+  const empty = $derived(sources.isSuccess && !list.length);
 
   let importOpen = $state(false);
   let relinkOpen = $state(false);
@@ -232,138 +236,148 @@
   useOverlay(() => removing !== null, { id: "library-remove" });
 </script>
 
-<PageHeader title={m.nav_library()} subtitle={sources.isSuccess ? m.library_source_count({ count: list.length }) : undefined}>
+{#snippet addButton()}
+  <Button variant="primary" onclick={pickFolder} data-testid="library-add">
+    <FolderPlusIcon />{m.library_add_folder()}
+  </Button>
+{/snippet}
+
+<PageHeader title={m.nav_library()} subtitle={list.length ? m.library_source_count({ count: list.length }) : undefined}>
   {#snippet actions()}
-    <Button variant="ghost" size="sm" href={resolve("/library/trash")} data-testid="library-trash-link">
+    <Button variant="ghost" href={resolve("/library/trash")} data-testid="library-trash-link">
       <Trash2Icon />{m.library_trash()}
     </Button>
-    <Button variant="primary" size="sm" onclick={pickFolder} data-testid="library-add">
-      <FolderPlusIcon />{m.library_add_folder()}
-    </Button>
+    {#if !empty}{@render addButton()}{/if}
   {/snippet}
 </PageHeader>
 
-<div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-7 py-5" data-testid="library">
+<div class="min-h-0 flex-1 overflow-y-auto px-7 py-6" data-testid="library">
   {#if sources.isPending}
-    <p class="text-sm text-fg3" role="status">{m.library_loading()}</p>
+    <div class="flex items-center gap-5 text-sm text-fg3" role="status">
+      <div class="h-32 w-72 rounded-sm bg-bg1"></div>
+      {m.library_loading()}
+    </div>
   {:else if sources.isError}
     <div class="flex max-w-[600px] items-center gap-3 rounded-lg border border-danger/30 bg-danger-12/50 px-4 py-3 text-sm text-danger" role="alert">
       <span class="min-w-0 flex-1">{apiErrorMessage(sources.error)}</span>
       <Button variant="outline" size="sm" onclick={() => sources.refetch()}>{m.common_retry()}</Button>
     </div>
-  {:else if list.length === 0}
-    <div class="flex max-w-[520px] flex-col items-start gap-3 rounded-lg border border-dashed border-line2 bg-bg1/55 p-6" data-testid="library-empty">
-      <h2 class="text-base font-semibold text-fg">{m.library_empty_title()}</h2>
-      <p class="text-sm leading-relaxed text-fg2">{m.library_empty_hint()}</p>
-      <Button variant="primary" onclick={pickFolder}><FolderPlusIcon />{m.library_add_folder()}</Button>
+  {:else if empty}
+    <div class="mx-auto flex min-h-4/5 max-w-[424px] flex-col items-start justify-center gap-3" data-testid="library-empty">
+      <h2 class="text-lg font-semibold text-fg">{m.library_empty_title()}</h2>
+      <p class="mb-2 text-base text-pretty text-fg2">{m.library_empty_hint()}</p>
+      {@render addButton()}
     </div>
   {:else}
-    <ul
-      class="flex max-w-[1120px] flex-col overflow-hidden rounded-lg border border-line bg-bg1/75"
-      aria-label={m.library_sources()}
-      data-testid="library-sources"
-    >
+    <ul class="@container max-w-[1560px] divide-y divide-line" aria-label={m.library_sources()} data-testid="library-sources">
       {#each list as source (source.source_id)}
         {@const state = stateOf(source)}
         {@const job = scans.job(source.source_id)}
+        {@const offline = source.availability === "offline"}
         <li
-          class="grid min-h-[60px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-4 py-3 transition-colors last:border-b-0 hover:bg-bg2/55"
+          class="grid items-center gap-x-4 gap-y-3 py-4 first:pt-0 last:pb-0 [--sheet:clamp(208px,30cqi,420px)] @min-[1000px]:grid-cols-[minmax(0,1fr)_auto]"
           data-source={source.source_id}
           data-state={state}
         >
-          <div class="flex min-w-0 flex-col gap-1">
-            <div class="flex min-w-0 items-center gap-2">
-              <StatusDot status={SOURCE_DOT[state]} />
-              <a
-                class="min-w-0 truncate text-sm font-semibold text-fg underline-offset-4 hover:underline"
-                href={`#${libraryPath(source.source_id)}`}
-                data-testid="library-source-link"
-              >
-                {source.display_name}
-              </a>
-              {#if source.kind === "crawl_batch"}
-                <span class="flex-none rounded-full border border-ok/25 bg-ok-12 px-2 py-px text-2xs font-medium text-ok">
-                  {m.library_kind_crawl()}
-                </span>
-              {/if}
-            </div>
-            {#if source.root_path}
-              <div class="flex min-w-0 items-center gap-1.5 pl-4">
+          <a
+            class="group grid min-w-0 grid-cols-[var(--sheet)_minmax(0,1fr)] items-center gap-5 rounded-sm transition-colors hover:bg-bg1 focus-visible:bg-bg1 active:bg-bg2"
+            href={`#${libraryPath(source.source_id)}`}
+            aria-label={source.display_name}
+            aria-describedby={`source-info-${source.source_id}`}
+            data-testid="library-source-link"
+          >
+            <ContactSheet
+              class="h-[clamp(96px,13cqi,176px)]"
+              paths={offline ? undefined : source.cover_asset_ids?.map((id) => assetThumbnailPath(id))}
+            >
+              {#snippet fallback()}
+                {#if offline}
+                  <FolderClosedIcon class="size-5" />
+                {:else if !source.asset_count || state === "scanning"}
+                  <FolderIcon class="size-5" />
+                {:else}
+                  {m.home_card_missing()}
+                {/if}
+              {/snippet}
+            </ContactSheet>
+            <div class="grid min-w-0 gap-2">
+              <div class="flex min-w-0 items-center gap-3">
+                <h2 class="truncate text-base font-semibold text-fg underline-offset-4 group-hover:underline" title={source.display_name}>
+                  {source.display_name}
+                </h2>
+                {#if source.kind === "crawl_batch"}
+                  <span class="shrink-0 text-xs text-fg3">{m.library_kind_crawl()}</span>
+                {/if}
+              </div>
+              {#if source.root_path}
                 <span
-                  class="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg0/65 px-1.5 py-0.5 font-mono text-2xs text-fg2"
+                  class="truncate font-mono text-xs text-fg3"
                   title={`${m.library_location_label()}: ${source.root_path}`}
                   aria-label={`${m.library_location_label()}: ${source.root_path}`}
                   data-testid="library-source-path"
-                >
-                  <FolderIcon class="size-3 flex-none text-fg3" aria-hidden="true" />
-                  <span class="min-w-0 truncate">{source.root_path}</span>
-                </span>
-                {#if platform.capabilities.revealInFileManager && source.availability !== "offline"}
-                  <button
-                    type="button"
-                    class="inline-flex size-5 flex-none items-center justify-center rounded text-fg3 transition-colors hover:bg-bg3 hover:text-fg"
-                    title={m.library_location_open()}
-                    aria-label={m.library_location_open()}
-                    onclick={() => void revealLocation(source.root_path!)}
-                    data-testid="library-source-reveal"
-                  >
-                    <FolderOpenIcon class="size-3" aria-hidden="true" />
-                  </button>
-                {/if}
-              </div>
-            {/if}
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-4 text-2xs text-fg3">
-              <span class="font-medium text-fg2" data-testid="library-source-state">{STATES[state]()}</span>
-              <span aria-hidden="true">·</span>
-              <span class="font-mono text-fg2 tabular-nums" data-testid="library-source-count">{m.library_asset_count({ count: source.asset_count })}</span>
-              {#if state === "scanning"}
-                <!-- 遍历文件夹时只有已读张数；开始写索引时才有总数，这时才画进度条。 -->
-                <span class="flex items-center gap-1 text-info" role="status" data-testid="library-scan-progress">
-                  <LoaderCircleIcon class="size-3 animate-spin" />
-                  {#if job?.total}
-                    {m.library_scan_progress({ done: job.current ?? 0, total: job.total })}
-                  {:else if job?.current}
-                    {m.library_scan_read({ count: job.current })}
+                >{source.root_path}</span>
+              {/if}
+              <div id={`source-info-${source.source_id}`} class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg2 tabular-nums">
+                <span data-testid="library-source-count">{m.library_asset_count({ count: source.asset_count })}</span>
+                <span class="inline-flex items-center gap-2" data-testid="library-source-state">
+                  {#if state === "scanning"}
+                    <span class="inline-flex items-center gap-1 text-info" role="status" data-testid="library-scan-progress">
+                      <LoaderCircleIcon class="size-3.5 animate-spin" aria-hidden="true" />
+                      {#if job?.total}
+                        {m.library_scan_progress({ done: job.current ?? 0, total: job.total })}
+                      {:else if job?.current}
+                        {m.library_scan_read({ count: job.current })}
+                      {:else}
+                        {job?.message || m.library_scanning()}
+                      {/if}
+                    </span>
                   {:else}
-                    {job?.message || m.library_scanning()}
+                    <StatusDot status={SOURCE_DOT[state]} />{STATES[state]()}
                   {/if}
                 </span>
-                {#if job?.total}
+                {#if state !== "scanning"}
+                  <span class="text-fg3">{lastScan(source)}</span>
+                {:else if job?.total}
                   <Progress
                     class="w-24"
                     value={Math.min(job.current ?? 0, job.total)}
                     max={job.total}
+                    aria-label={m.library_state_scanning()}
                     data-testid="library-scan-bar"
                   />
                 {/if}
-              {:else}
-                <span aria-hidden="true">·</span>
-                <span>{lastScan(source)}</span>
-              {/if}
+              </div>
             </div>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <Button variant="outline" size="xs" href={`#${galleryStudioPath(source.source_id)}`} data-testid="library-source-review">
+          </a>
+          <div class="flex flex-wrap items-center gap-1 @max-[1000px]:pl-[calc(var(--sheet)+20px)]" role="group" aria-label={source.display_name}>
+            <Button variant="outline" href={`#${galleryStudioPath(source.source_id)}`} data-testid="library-source-review">
               <ClipboardCheckIcon data-icon="inline-start" />{m.studio_gallery_review()}
             </Button>
-            {#if source.availability === "offline"}
-              <Button variant="outline" size="xs" onclick={() => relink(source)} data-testid="library-relink">
+            {#if offline}
+              <Button variant="outline" onclick={() => relink(source)} data-testid="library-relink">
                 <LinkIcon />{m.library_relink()}
+              </Button>
+            {/if}
+            <Button variant="ghost" onclick={() => scan(source)} disabled={state === "scanning"} data-testid="library-scan">
+              <RefreshCwIcon />{source.last_scanned_at ? m.library_rescan() : m.library_scan()}
+            </Button>
+            {#if platform.capabilities.revealInFileManager && source.root_path && !offline}
+              <Button
+                variant="ghost"
+                size="icon"
+                title={m.library_location_open()}
+                aria-label={m.library_location_open()}
+                onclick={() => void revealLocation(source.root_path!)}
+                data-testid="library-source-reveal"
+              >
+                <FolderOpenIcon />
               </Button>
             {/if}
             <Button
               variant="ghost"
-              size="xs"
-              onclick={() => scan(source)}
-              disabled={state === "scanning"}
-              data-testid="library-scan"
-            >
-              <RefreshCwIcon />{source.last_scanned_at ? m.library_rescan() : m.library_scan()}
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
+              size="icon"
               onclick={() => askRemove(source)}
+              title={m.library_remove_label({ name: source.display_name })}
               aria-label={m.library_remove_label({ name: source.display_name })}
               data-testid="library-remove"
             >

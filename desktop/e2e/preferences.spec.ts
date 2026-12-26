@@ -13,10 +13,14 @@ test("偏好写进本机存储，立即作用到 <html>，刷新后保持", asyn
   await expect(html).not.toHaveAttribute("data-motion", /.+/);
   await expect(html).not.toHaveAttribute("data-density", /.+/);
   expect(await page.evaluate(rowHeight)).toBe("32px");
+  const selectedTab = page.locator('[data-nav="settings.preferences"]');
+  await expect(selectedTab).toHaveCSS("height", "32px");
 
   await prefs.getByRole("button", { name: "舒适（40px 行高）" }).click();
   await expect(html).toHaveAttribute("data-density", "comfortable");
   expect(await page.evaluate(rowHeight)).toBe("40px");
+  await expect(selectedTab).toHaveCSS("height", "40px");
+  await expect(page.getByTestId("sidebar").locator('[data-nav="settings"]')).toHaveCSS("height", "40px");
 
   await prefs.locator('[data-pref="motion"]').getByRole("button", { name: "开" }).click();
   await expect(html).toHaveAttribute("data-motion", "reduced");

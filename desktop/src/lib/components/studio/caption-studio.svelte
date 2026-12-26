@@ -4,6 +4,10 @@
   import * as ContextMenu from "#lib/components/ui/context-menu/index.ts";
   import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
+  import ChartBarIcon from "@lucide/svelte/icons/chart-bar";
+  import CheckIcon from "@lucide/svelte/icons/check";
+  import PanelRightIcon from "@lucide/svelte/icons/panel-right";
+  import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import SearchIcon from "@lucide/svelte/icons/search";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
@@ -16,6 +20,7 @@
     type CaptionBatchSummary,
   } from "#lib/api/queries/captions.ts";
   import { GridSelection, ThumbCell, VirtualGrid } from "#lib/components/grid/index.ts";
+  import { gridLayout } from "#lib/components/grid/grid-model.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
@@ -44,6 +49,8 @@
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
+  import BatchHistory from "./batch-history.svelte";
+  import type { WriteTarget } from "./write-target.ts";
   import FrequencyPane from "./frequency-pane.svelte";
   import {
     matchesReviewFilter,
@@ -79,6 +86,7 @@
   type StudioActions = ReturnType<typeof createGalleryReviewActions>;
 
   let {
+    target,
     items,
     ready,
     error,
@@ -118,6 +126,7 @@
     review,
     onfocusAsset,
   }: {
+    target: WriteTarget;
     items: readonly StudioItem[];
     ready: boolean;
     error: unknown;
@@ -168,16 +177,23 @@
 
   const LEFT = { min: 220, max: 460 };
   const RIGHT = { min: 260, max: 480 };
-  let leftWidth = $state(260);
-  let rightWidth = $state(284);
+  const GRID = { minCellWidth: 172, gap: 8, aspect: 1.35, padding: 12 };
+  let leftWidth = $state(256);
+  let rightWidth = $state(312);
+  let bulk = $state(false);
+  let triage = $state(false);
+  let showFrequency = $state(false);
+  let width = $state(0);
+  const compact = $derived(width < 960);
+  const frequencyVisible = $derived(triage ? showFrequency : !bulk || !compact);
+  const inspectorVisible = $derived(triage ? !showFrequency || !compact : bulk);
+  let gridScroll = 0;
   let search = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let addInput = $state<HTMLInputElement | null>(null);
-  let triageInput = $state<HTMLInputElement | null>(null);
   let triageHost = $state<HTMLDivElement | null>(null);
   let gridHost = $state<HTMLDivElement | null>(null);
   let focus = $state(-1);
-  let triage = $state(false);
   let triageId = $state<string | null>(null);
   let triageHint = $state(0);
   const selection = new GridSelection();
@@ -191,11 +207,18 @@
   const parsed = $derived(parseQuery(search));
   const categoryUnavailable = $derived(!categoryOf && parsed.terms.some((term) => term.kind === "category"));
   let evidence = $state.raw<Set<string> | null>(null);
-  let original: { search: string; selected: ReadonlySet<string>; focus: number; scroll: number; triage: boolean; current: string | null; hint: number } | null = null;
+  let original: {
+    search: string; selected: ReadonlySet<string>; focus: number; scroll: number; triage: boolean;
+    current: string | null; hint: number; bulk: boolean; showFrequency: boolean;
+  } | null = null;
   function scrollHost() { return gridHost?.querySelector<HTMLElement>('[data-testid="virtual-grid"]'); }
   async function inspectEvidence(ids: readonly string[]) {
-    original ??= {search, selected: selection.ids, focus, scroll: scrollHost()?.scrollTop ?? 0, triage, current: triageId, hint: triageHint};
+    original ??= {
+      search, selected: selection.ids, focus, scroll: scrollHost()?.scrollTop ?? gridScroll,
+      triage, current: triageId, hint: triageHint, bulk, showFrequency,
+    };
     triage = false;
+    bulk = false;
     search = "";
     evidence = new Set(ids);
     focus = 0;
@@ -211,6 +234,9 @@
     original = null;
     search = saved.search;
     triage = saved.triage;
+    bulk = saved.bulk;
+    showFrequency = saved.showFrequency;
+    gridScroll = saved.scroll;
     triageId = saved.current;
     triageHint = saved.hint;
     focus = saved.focus;
@@ -218,7 +244,8 @@
     selection.clear();
     if (saved.selected.size) selection.selectAll(order.filter(id => saved.selected.has(id)));
     await tick();
-    requestAnimationFrame(() => { const grid = scrollHost(); if (grid) {grid.scrollTop = saved.scroll; grid.focus({preventScroll:true});} });
+    if (triage) triageHost?.focus({ preventScroll: true });
+    else restoreGrid(saved.scroll);
   }
   $effect(() => {
     const req = workspace.request;
@@ -273,7 +300,8 @@
   }
 
   async function enterTriage(index = focus) {
-    if (!ready || saving || !order.length) return;
+    if (triage || !ready || saving || !order.length) return;
+    gridScroll = scrollHost()?.scrollTop ?? 0;
     const start = index >= 0 ? index : Math.max(0, order.findIndex((assetId) => selection.has(assetId)));
     pointAt(order[start] ?? order[0]!, start);
     triage = true;
@@ -281,17 +309,43 @@
     triageHost?.focus();
   }
 
+  // The virtualizer remounts on return. Restore the exact offset unless the new cursor is outside it.
+  async function restoreGrid(scroll: number, reveal = -1) {
+    await tick();
+    const grid = scrollHost();
+    if (!grid) return;
+    // Wait for the same first layout notification that sizes the virtual rows.
+    const observer = new ResizeObserver(async () => {
+      observer.disconnect();
+      await tick();
+      if (grid !== scrollHost()) return;
+      if (reveal >= 0) {
+        const layout = gridLayout(grid.clientWidth, GRID);
+        const top = GRID.padding + Math.floor(reveal / layout.columns) * layout.rowHeight;
+        const bottom = top + layout.cellHeight;
+        if (bottom <= scroll || top >= scroll + grid.clientHeight) scroll = top - GRID.padding;
+      }
+      grid.scrollTop = scroll;
+      grid.focus({ preventScroll: true });
+    });
+    observer.observe(grid);
+  }
+
   function exitTriage() {
-    if (saving) return;
+    if (saving || !triage) return;
     triage = false;
     focus = triageIndex;
+    restoreGrid(gridScroll, focus);
   }
 
   function step(delta: number) {
     if (saving) return;
     const index = triageIndex + delta;
     const next = order[index];
-    if (next) pointAt(next, index);
+    if (next) {
+      pointAt(next, index);
+      triageHost?.focus({ preventScroll: true });
+    }
   }
 
   function advance(index: number, next: string | undefined, removed: boolean) {
@@ -327,15 +381,17 @@
     if (!adapter || !item || !ready) return;
     const index = triageIndex;
     const next = order[index + 1];
+    const failureId = `studio-trash:${item.asset_id}`;
     try {
       await actions.run(async () => {
         const operation = await adapter.ontrash(item);
+        toast.dismiss(failureId);
         actions.remember({ kind: "trash", assetId: item.asset_id, operationId: operation.operationId });
         advance(index, next, true);
         toast(m.studio_gallery_trashed({ name: item.name }));
       });
     } catch (failure) {
-      toast.error(m.studio_gallery_trash_failed({ reason: apiErrorMessage(failure) }));
+      toast.error(m.studio_gallery_trash_failed({ reason: apiErrorMessage(failure) }), { id: failureId });
     }
   }
 
@@ -499,9 +555,13 @@
   }
 
   function focusAdd() {
-    if (triage) return triageInput?.focus();
-    if (!selection.size && order[focus]) selection.click(order, order[focus]!);
-    requestAnimationFrame(() => addInput?.focus());
+    if (triage) {
+      if (compact) showFrequency = false;
+    } else {
+      if (!selection.size && order[focus]) selection.click(order, order[focus]!);
+      bulk = true;
+    }
+    void tick().then(() => addInput?.focus());
   }
 
   useEscape("selection", () => {
@@ -591,65 +651,70 @@
   ]);
 </script>
 
+{#snippet history()}
+  {#if batchesError}
+    <p class="flex flex-wrap items-center gap-2 border-t border-line p-3 text-xs text-danger" role="alert">
+      {m.studio_gallery_history_failed({ reason: apiErrorMessage(batchesError) })}
+      <Button variant="outline" size="sm" onclick={onretryBatches}>{m.common_retry()}</Button>
+    </p>
+  {:else}
+    <BatchHistory {batches} label={historyLabel} locked={saving || !ready} onundo={(batchId) => onundoBatch(batchId)} />
+  {/if}
+{/snippet}
+
 <div
-  class="flex min-h-0 flex-1"
+  bind:clientWidth={width}
+  class="@container/studio flex min-h-0 min-w-0 flex-1 flex-col bg-bg0"
   data-testid="studio"
   data-source={dataSource ?? undefined}
   data-directory={dataDirectory ?? undefined}
   data-dataset={dataDataset ?? undefined}
 >
-  <aside class="flex flex-none flex-col border-r border-line bg-bg1/45" style:width="min({leftWidth}px, 26vw)" aria-label={m.studio_frequency()}>
-    <FrequencyPane {results} {triggerWord} {categoryOf} query={parsed} {blacklist} ontoggle={toggleTag}
-      oninspect={inspectEvidence} {onblacklist} {gallery} {settings} />
-  </aside>
-  <PaneGutter bind:width={leftWidth} limits={LEFT} side="left" label={m.studio_resize_left()} />
-
-  <section class="flex min-w-0 flex-1 flex-col bg-bg0" aria-label={workspaceLabel}>
-    <fieldset disabled={saving} class="flex min-w-0 flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-line bg-bg1/30 px-4 py-1.5" data-testid="studio-toolbar">
-      <legend class="sr-only">{viewControlsLabel}</legend>
-      <Segmented options={modes} value={triage ? "triage" : "grid"} onchange={(next) => (next === "triage" ? enterTriage() : exitTriage())}
-        label={m.studio_mode()} size="sm" data-testid="studio-mode" />
-      <div class="relative min-w-32 flex-1">
-        <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
-        <Input bind:ref={searchInput} bind:value={search} type="search" class="h-7 pl-7 font-mono text-xs"
-          placeholder={queryPlaceholder} aria-label={m.studio_query()} aria-invalid={parsed.errors.length > 0 || categoryUnavailable}
-          data-testid="studio-query" oninput={() => (focus = -1)}
-          onkeydown={(event) => {
-            if (event.key === "Escape" && search) {
-              event.stopPropagation();
-              search = "";
-            }
-          }} />
-      </div>
-      <Button variant="outline" size="xs" aria-pressed={parsed.terms.some((term) => term.kind === "untagged" && !term.negate)}
-        onclick={() => toggleNoTags()} data-testid={noTagsTestId}>{m.studio_gallery_no_tags()}</Button>
-      {#if !review}
-        <span class="text-xs text-fg2 tabular-nums" data-testid="studio-count" data-count={results.length}>
-          {m.studio_results({ count: results.length, total: items.length })}
-        </span>
-        <Button variant="ghost" size="xs" disabled={!undoEnabled || saving} onclick={() => void undoAction()} data-testid={undoTestId}>
-          <Undo2Icon data-icon="inline-start" />{undoLabel} <Kbd>Z</Kbd>
-        </Button>
-      {/if}
-    </fieldset>
+  <fieldset disabled={saving} class="flex min-w-0 flex-none flex-wrap items-center gap-2 border-b border-line bg-bg1 px-3 py-2" data-testid="studio-toolbar">
+    <legend class="sr-only">{viewControlsLabel}</legend>
+    <Segmented options={modes} value={triage ? "triage" : "grid"} onchange={(next) => (next === "triage" ? enterTriage() : exitTriage())}
+      label={m.studio_mode()} size="sm" class="shrink-0 [&>button]:text-sm" data-testid="studio-mode" />
+    <div class="relative min-w-28 flex-1">
+      <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg3" />
+      <Input bind:ref={searchInput} bind:value={search} type="search" class="h-control pl-7 text-sm"
+        placeholder={queryPlaceholder} aria-label={m.studio_query()} aria-invalid={parsed.errors.length > 0 || categoryUnavailable}
+        data-testid="studio-query" oninput={() => (focus = -1)}
+        onkeydown={(event) => {
+          if (event.key === "Escape" && search) {
+            event.stopPropagation();
+            search = "";
+          }
+        }} />
+    </div>
+    <Button variant="outline" size="sm" class="h-control aria-pressed:bg-bg3" aria-pressed={parsed.terms.some((term) => term.kind === "untagged" && !term.negate)}
+      onclick={() => toggleNoTags()} data-testid={noTagsTestId}>{m.studio_gallery_no_tags()}</Button>
     {#if review}
-      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-bg1/15 px-4 py-1.5">
-        <fieldset disabled={saving || !ready} class="min-w-0">
-          <legend class="sr-only">{m.studio_gallery_status()}</legend>
-          <Segmented options={statuses} value={status} onchange={changeStatus} label={m.studio_gallery_status()} data-testid="studio-gallery-status" />
-        </fieldset>
-        <span class="text-xs text-fg2 tabular-nums" data-testid="studio-count" data-count={results.length}>
-          {m.studio_results({ count: results.length, total: items.length })}
-        </span>
-        <span class="flex items-center gap-1.5 text-2xs text-fg3" data-testid="studio-reviewed" data-count={reviewed}>
-          <Progress value={reviewed} max={Math.max(1, items.length)} class="w-10" aria-label={m.studio_reviewed_label()} />
-          {m.studio_reviewed({ count: reviewed, total: items.length })}
-        </span>
-        <Button variant="ghost" size="xs" class="ml-auto" disabled={!undoEnabled || saving} onclick={() => void undoAction()} data-testid={undoTestId}>
-          <Undo2Icon data-icon="inline-start" />{undoLabel} <Kbd>Z</Kbd>
-        </Button>
-      </div>
+      <fieldset disabled={!ready} class="flex shrink-0">
+        <legend class="sr-only">{m.studio_gallery_status()}</legend>
+        <Segmented options={statuses} value={status} onchange={changeStatus} size="sm" label={m.studio_gallery_status()} data-testid="studio-gallery-status" />
+      </fieldset>
     {/if}
+    <span class="shrink-0 text-xs text-fg2 tabular-nums" class:sr-only={triage && results.length === items.length} data-testid="studio-count" data-count={results.length}>
+      {m.studio_results({ count: results.length, total: items.length })}
+    </span>
+    {#if review}
+      <span class="flex shrink-0 items-center gap-2 text-xs text-fg2 tabular-nums" data-testid="studio-reviewed" data-count={reviewed}>
+        <Progress value={reviewed} max={Math.max(1, items.length)} class="hidden w-10 @min-[1100px]/studio:block" aria-label={m.studio_reviewed_label()} />
+        {m.studio_reviewed({ count: reviewed, total: items.length })}
+      </span>
+    {/if}
+    <Button variant="ghost" size="sm" class="h-control" disabled={!undoEnabled || saving} aria-label={undoLabel} title={undoLabel}
+      onclick={() => void undoAction()} data-testid={undoTestId}>
+      <Undo2Icon /><span class="hidden @min-[1000px]/studio:inline">{undoLabel}</span><Kbd>Z</Kbd>
+    </Button>
+    {#if triage}
+      <Button variant="outline" size="sm" class="h-control" aria-expanded={showFrequency} aria-label={m.studio_frequency()} title={m.studio_frequency()}
+        onclick={() => (showFrequency = !showFrequency)} data-testid="studio-frequency-toggle">
+        <ChartBarIcon /><span class="hidden @min-[1000px]/studio:inline">{m.studio_frequency()}</span>
+      </Button>
+    {/if}
+  </fieldset>
+
     {#if evidence}
       <div class="flex flex-none flex-wrap items-center justify-between gap-1 border-b border-line bg-bg2 px-4 py-1 text-xs text-fg2" data-testid="evidence-filter">
         <span>{m.ai_temporary({count:results.length})}</span>
@@ -657,19 +722,22 @@
       </div>
     {/if}
     {#if parsed.errors.length || categoryUnavailable}
-      <p class="flex-none border-b border-line px-4 py-1 text-2xs text-warn" role="status" data-testid="studio-query-errors">
+      <p class="flex-none border-b border-line px-4 py-1 text-xs text-warn" role="status" data-testid="studio-query-errors">
         {[...parsed.errors.map(queryError), ...(categoryUnavailable ? [categoryUnavailableMessage] : [])].join(" · ")}
       </p>
     {/if}
-    {#if selectedIds.length > 0 && !triage}
-      <div class="flex h-9 flex-none items-center gap-2 border-b border-line px-4 text-xs" data-testid="studio-selection">
-        <span class="text-fg2">{m.studio_selected({ count: selectedIds.length })}</span>
-        {#if dataDataset}
-          <Button variant="outline" size="xs" disabled={saving} onclick={() => repair(selectedIds)} data-testid="studio-edit"><Brush />{m.dark_edit()}</Button>
-        {/if}
-        <Button variant="ghost" size="xs" onclick={() => selection.clear()}>{m.studio_clear_selection()} <Kbd>Esc</Kbd></Button>
-      </div>
+  <div class="flex min-h-0 min-w-0 flex-1">
+    <aside class={cn("min-h-0 min-w-0 flex-none flex-col bg-bg1", frequencyVisible ? "flex" : "hidden")}
+      style:width="min({leftWidth}px, max(220px, 30%))" aria-label={m.studio_frequency()}>
+      <FrequencyPane {results} {triggerWord} {categoryOf} query={parsed} {blacklist} ontoggle={toggleTag}
+        oninspect={inspectEvidence} {onblacklist} {gallery} {settings} />
+      {#if !inspectorVisible && (batchesError || batches?.length)}{@render history()}{/if}
+    </aside>
+    {#if frequencyVisible}
+      <PaneGutter bind:width={leftWidth} limits={LEFT} side="left" label={m.studio_resize_left()} />
     {/if}
+
+    <section class="flex min-w-0 flex-1 flex-col" aria-label={workspaceLabel}>
     {#if error}
       <div class="flex items-center gap-3 px-4 py-4 text-sm text-danger" role="alert">
         {apiErrorMessage(error)}
@@ -682,24 +750,8 @@
     {:else if triage}
       {#if triageItem}
         <div bind:this={triageHost} role="region" aria-label={m.studio_mode_triage()} tabindex="-1" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none">
-          {#key triageItem.asset_id}
-            <TriageView
-              item={triageItem}
-              position={triageIndex}
-              total={order.length}
-              approved={approved.has(triageItem.asset_id)}
-              {triggerWord}
-              {categoryOf}
-              src={imageURL(triageItem.asset_id)}
-              {saving}
-              bind:addInput={triageInput}
-              onrepair={dataDataset ? () => repair([triageItem!.asset_id]) : undefined}
-              onedit={editCurrent}
-              onapprove={review ? () => void keepCurrent() : undefined}
-              ontrash={review ? () => void trashCurrent() : undefined}
-              onstep={step}
-            />
-          {/key}
+          <TriageView item={triageItem} {results} position={triageIndex} approved={approved.has(triageItem.asset_id)}
+            src={imageURL(triageItem.asset_id)} {thumb} {saving} onstep={step} />
         </div>
       {:else}
         <p class="px-4 py-6 text-sm text-fg3">{review && status !== "all" ? review.filterEmptyMessage : emptyMessage}</p>
@@ -713,8 +765,11 @@
           itemLabel={(item) => (approved.has(item.asset_id) ? m.studio_item_approved({ name: item.name }) : item.name)}
           {selection}
           bind:focus
-          thumbSize={152}
-          aspect={1.35}
+          thumbSize={GRID.minCellWidth}
+          aspect={GRID.aspect}
+          gap={GRID.gap}
+          padding={GRID.padding}
+          paddingY={GRID.padding}
           onopen={(_item, index) => enterTriage(index)}
           onpreview={(_item, index) => {
             viewerIndex = index;
@@ -725,7 +780,7 @@
             {#snippet tile()}
               <div class="flex size-full flex-col">
                 <div class="min-h-0 flex-1">
-                  <ThumbCell src={thumb(item.asset_id)} alt={item.name}>
+                  <ThumbCell src={thumb(item.asset_id)} alt={item.name} fit="contain">
                     {#snippet bottomLeft()}
                       {#if item.image_version_id}<EditedBadge />{/if}
                     {/snippet}
@@ -738,7 +793,7 @@
                 </div>
                 <p
                   class={cn(
-                    "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-words",
+                    "line-clamp-2 h-9 flex-none px-2 pt-1 text-xs leading-4 wrap-anywhere",
                     item.tags.length ? "text-fg2" : "text-fg3 italic",
                   )}
                   data-caption
@@ -777,36 +832,63 @@
         </VirtualGrid>
       </div>
     {/if}
-  </section>
+    </section>
 
-  <PaneGutter bind:width={rightWidth} limits={RIGHT} side="right" label={m.studio_resize_right()} />
-  <aside class="flex min-h-0 flex-none flex-col border-l border-line bg-bg1/45" style:width={`min(${rightWidth}px, 29vw)`} aria-label={m.studio_inspector()}>
-    <div class="flex min-h-0 flex-1 flex-col">
-    {#if batchesError}
-      <p class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-danger" role="alert">
-        {m.studio_gallery_history_failed({ reason: apiErrorMessage(batchesError) })}
-        <Button variant="outline" size="xs" onclick={onretryBatches}>{m.common_retry()}</Button>
-      </p>
+    {#if inspectorVisible}
+      <PaneGutter bind:width={rightWidth} limits={RIGHT} side="right" label={m.studio_resize_right()} />
+      <aside class="flex min-h-0 min-w-0 flex-none flex-col bg-bg1" style:width="min({rightWidth}px, max(260px, 40%))" aria-label={m.studio_inspector()}>
+        {#key triage}
+          <Inspector {summary}
+            scope={triage ? "current" : selectedIds.length ? "selection" : "results"}
+            item={triage ? triageItem : undefined}
+            {categoryOf} approved={scopeApproved} locked={saving || !ready}
+            bind:addInput onop={openOp} onedit={editCurrent}
+            onapprove={review ? (kept) => void decide(scopeIds, kept) : undefined} />
+        {/key}
+        {@render history()}
+        {#if triage && triageItem}
+          {@const current = triageItem}
+          <div class="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-line p-3">
+            {#if dataDataset}
+              <Button variant="outline" class="w-full" disabled={saving} onclick={() => repair([current.asset_id])} data-testid="studio-triage-edit"><Brush />{m.dark_edit()}</Button>
+            {/if}
+            {#if review}
+              <Button variant="ghost" size="sm" class="h-control" aria-label={m.studio_gallery_trash()} title={m.studio_gallery_trash()}
+                disabled={saving} onclick={() => void trashCurrent()} data-testid="studio-gallery-trash">
+                <Trash2Icon />{m.studio_gallery_trash()} <Kbd>Del</Kbd>
+              </Button>
+              <Button variant="primary" class="flex-1" disabled={saving} onclick={() => void keepCurrent()} data-testid="studio-triage-approve">
+                <CheckIcon />{m.studio_gallery_keep_next()} <Kbd>Enter</Kbd>
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      </aside>
     {/if}
-    <Inspector
-      {summary}
-      scope={triage ? "current" : selectedIds.length > 0 ? "selection" : "results"}
-      {categoryOf}
-      approved={scopeApproved}
-      {batches}
-      {historyLabel}
-      locked={saving || !ready}
-      quickAdd={!triage}
-      bind:addInput
-      onop={openOp}
-      onapprove={review ? (kept) => void decide(scopeIds, kept) : undefined}
-      onundo={(batchId) => onundoBatch(batchId)}
-    />
+  </div>
+
+  {#if !triage}
+    <div class="flex min-h-control flex-none items-center gap-3 border-t border-line bg-bg1 px-3 py-2 text-xs text-fg2">
+      {#if selectedIds.length}
+        <div class="flex min-w-0 items-center gap-2" data-testid="studio-selection">
+          <span class="truncate text-sm text-fg tabular-nums">{m.studio_selected({ count: selectedIds.length })}</span>
+          {#if dataDataset}
+            <Button variant="outline" size="sm" class="h-control" disabled={saving} onclick={() => repair(selectedIds)} data-testid="studio-edit"><Brush />{m.dark_edit()}</Button>
+          {/if}
+          <Button variant="ghost" size="sm" class="h-control" onclick={() => selection.clear()}>{m.studio_clear_selection()} <Kbd>Esc</Kbd></Button>
+        </div>
+      {:else}
+        <span class="flex items-center gap-2"><Kbd>Enter</Kbd>{m.studio_mode_triage()}<Kbd class="ml-2">T</Kbd>{m.studio_key_add()}</span>
+      {/if}
+      <Button class="ml-auto" variant="outline" aria-expanded={bulk} onclick={() => (bulk = !bulk)} data-testid="studio-inspector-toggle">
+        <PanelRightIcon />{selectedIds.length ? m.studio_bulk_selection() : m.studio_bulk_results()}
+      </Button>
     </div>
-  </aside>
+  {/if}
 </div>
 
 <OpDialog
+  {target}
   bind:open={opOpen}
   initial={opDraft}
   targets={opTargets}

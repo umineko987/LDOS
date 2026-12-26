@@ -39,6 +39,7 @@ interface FakeDataset {
   readonly created_at: number;
   updated_at: number;
   readonly roots: Root[];
+  readonly runs: Schemas["DatasetStageRunResponse"][];
   members: Member[];
   config: Record<string, unknown>;
 }
@@ -79,6 +80,7 @@ export class FakeDatasets {
       created_at: TIME,
       updated_at: TIME,
       roots: [],
+      runs: [],
       members: [],
       config: { ...init.config },
     });
@@ -145,16 +147,18 @@ export class FakeDatasets {
         if (decision === "exclude") excluded++;
         if (decision === "approve") approved++;
       }
-      const row = {
+      const run = dataset.runs.find((entry) => entry.stage === stage);
+      const digest = `${stage}-${stage === "export" ? input - excluded : input}`;
+      const row: Schemas["DatasetFunnelStageResponse"] = {
         stage,
         input,
         excluded,
         approved,
         output: input - excluded,
-        status: "idle" as const,
-        stale: false,
-        input_digest: `${stage}-${input}`,
-        last_run: null,
+        status: run?.status ?? "idle",
+        stale: run?.status === "succeeded" && run.input_digest !== digest,
+        input_digest: digest,
+        last_run: run ?? null,
       };
       input = row.output;
       return row;
@@ -166,6 +170,11 @@ export class FakeDatasets {
     const dataset = this.require(id);
     const { stages, member_count } = this.funnel(id);
     const cover = dataset.members[0];
+    const thumbnails: string[] = [];
+    for (const member of dataset.members) {
+      if (entersStage(member, STAGES.length)) thumbnails.push(member.thumbnail_url);
+      if (thumbnails.length === 3) break;
+    }
     return {
       dataset_id: id,
       name: dataset.name,
@@ -180,6 +189,7 @@ export class FakeDatasets {
       stage_outputs: stages.map(({ stage, output, stale }) => ({ stage, output, stale })),
       cover_asset_id: cover?.asset_id ?? null,
       cover_thumbnail_url: cover?.thumbnail_url ?? null,
+      cover_thumbnail_urls: thumbnails,
     };
   }
 
@@ -314,8 +324,13 @@ export class FakeDatasets {
           }
         : missing(),
     );
-    await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/stage-runs", (request) =>
-      this.datasets.has(idOf(request)) ? { body: { items: [] } } : missing(),
-    );
+    await mockApi(page, "get", "/api/v1/datasets/{dataset_id}/stage-runs", (request) => {
+      const dataset = this.datasets.get(idOf(request));
+      if (!dataset) return missing();
+      const params = new URL(request.url()).searchParams;
+      const stage = params.get("stage");
+      const runs = stage ? dataset.runs.filter((run) => run.stage === stage) : dataset.runs;
+      return { body: { items: runs.slice(0, Number(params.get("limit") ?? 50)) } };
+    });
   }
 }

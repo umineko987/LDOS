@@ -35,6 +35,54 @@ async function setup(page: Page, init: FakeTriageInit = {}, missingModel?: "sscd
 const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-stage="dedup"] [data-removed]');
 const card = (page: Page, index: number) => page.getByTestId("compare-deck").locator(`[data-testid="deck-card"][data-index="${index}"]`);
 
+test("八图比对不裁切、不同选择同亮度，同步放大时末行和确认操作仍在视窗内", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await setup(page, {
+    ready: ["dedup"],
+    dedup: [{
+      id: "eight",
+      members: Array.from({ length: 8 }, (_, i) => `a2-00${i + 1}`),
+      keep: ["a2-001"],
+    }],
+  });
+  const deck = page.getByTestId("compare-deck");
+  const images = deck.locator("img");
+  const adopt = page.getByTestId("dedup-adopt");
+  await expect(images).toHaveCount(8);
+  await expect(images.first()).toHaveAttribute("src", /\/gallery\/assets\/a2-001\/thumbnail\?size=512\b/);
+  const layout = await deck.evaluate((element) => {
+    const proofs = [...element.querySelectorAll("img")].map((image) => image.getBoundingClientRect());
+    return {
+      rows: new Set(proofs.map((rect) => rect.top)).size,
+      columns: new Set(proofs.map((rect) => rect.left)).size,
+      height: Math.min(...proofs.map((rect) => rect.height)),
+      scroll: element.scrollHeight - element.clientHeight,
+    };
+  });
+  expect(layout).toMatchObject({ rows: 2, columns: 4, scroll: 0 });
+  expect(layout.height).toBeGreaterThan(200);
+  await expect(card(page, 7)).toBeInViewport({ ratio: 1 });
+  await expect(adopt).toBeInViewport({ ratio: 1 });
+  await expect(adopt).toContainText("保留 1 · 排除 7");
+  await expect(images.last()).toHaveCSS("object-fit", "contain");
+  await expect(images.last()).toHaveCSS("opacity", "1");
+  await images.first().hover();
+  await page.mouse.wheel(0, -240);
+  await expect(deck).toHaveAttribute("data-zoomed", "true");
+  const zoom = await images.first().evaluate((image) => getComputedStyle(image).transform);
+  expect(zoom).not.toBe("none");
+  await expect(images.last()).toHaveCSS("transform", zoom);
+  await expect(images.last()).toHaveCSS("opacity", "1");
+  await page.mouse.wheel(0, -400);
+  await expect(images.first()).toHaveAttribute("src", /\/thumbnail\?size=1024\b/);
+  await expect(images.last()).toHaveAttribute("src", /\/thumbnail\?size=1024\b/);
+  await page.keyboard.press("8");
+  await expect(adopt).toContainText("保留 2 · 排除 6");
+  await expect(images.last()).toHaveCSS("opacity", "1");
+  await page.keyboard.press("0");
+  await expect(images.last()).toHaveCSS("transform", "none");
+});
+
 test("运行去重，键盘比对一组并采用，漏斗减少，撤销后恢复", async ({ page }) => {
   const triage = await setup(page);
 
@@ -102,6 +150,11 @@ test("重新去重先调整选项，取消或操作隐藏的卡组不会提交",
   ]);
 });
 test("每组至少留一张；空格在查看器里看原图", async ({ page }) => {
+  const originals: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.includes("/images/") || pathname.endsWith("/content")) originals.push(pathname);
+  });
   await setup(page, { ready: ["dedup"] });
   await expect(page.getByTestId("dedup-counter")).toHaveText("第 1 / 2 组");
 
@@ -114,11 +167,14 @@ test("每组至少留一张；空格在查看器里看原图", async ({ page }) 
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
   await expect(card(page, 2)).toHaveAttribute("data-focused", "true");
+  await expect(card(page, 2).locator("img")).toHaveAttribute("src", /\/a2-003\/thumbnail\?size=(512|768|1024)\b/);
+  expect(originals).toEqual([]);
   await page.keyboard.press(" ");
   const viewer = page.getByTestId("viewer");
   await expect(viewer).toBeVisible();
   await expect(viewer).toHaveAttribute("data-index", "2");
   await expect(viewer).toContainText("角色 A-003.png");
+  await expect.poll(() => originals.some((path) => path.endsWith("/images/a2-003"))).toBe(true);
   await page.keyboard.press(" ");
   await expect(viewer).toBeHidden();
 });

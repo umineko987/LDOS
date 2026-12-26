@@ -6,6 +6,7 @@
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
   import XIcon from "@lucide/svelte/icons/x";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import type { AtlasModel } from "#lib/domain/atlas-model.ts";
@@ -20,7 +21,7 @@
     marked: boolean;
     overridden?: boolean;
     removedMode?: boolean;
-    thumbUrl: (index: number, size?: 256 | 512) => string;
+    thumbUrl: (index: number) => string;
     clusterLabel: (cluster: number) => string;
     clusterSwatch: (cluster: number) => string;
     tagsOf: (index: number) => readonly string[];
@@ -140,12 +141,11 @@
         title={m.atlas_viewer_open()}
         onclick={() => oninspect(focusIndex)}
       >
-        <img
-          crossorigin="anonymous"
-          src={thumbUrl(focusIndex, 512)}
+        <AdaptiveThumbnail
+          src={thumbUrl(focusIndex)}
           alt={focusName}
           class={cn(
-            "size-full object-contain transition-opacity duration-(--t-color)",
+            "size-full transition-opacity duration-(--t-color)",
             !removedMode && marked && "opacity-70",
           )}
         />
@@ -230,12 +230,7 @@
           title={m.atlas_viewer_open()}
           onclick={() => oninspect(peer.index)}
         >
-          <img
-            crossorigin="anonymous"
-            src={thumbUrl(peer.index, 512)}
-            alt={peerName}
-            class="size-full object-contain"
-          />
+          <AdaptiveThumbnail src={thumbUrl(peer.index)} alt={peerName} class="size-full" />
         </button>
 
         <div class="flex flex-none flex-col gap-1 border-t border-line/75 px-3 py-2 text-2xs">

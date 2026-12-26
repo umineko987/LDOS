@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import { createApi } from "../client.ts";
 import {
-  assetContentPath,
-  assetThumbnailPath,
   DIRECTORY_PAGE_SIZE,
   emptyTrash,
   ENTRIES_PAGE_SIZE,
@@ -68,14 +66,6 @@ describe("library queries", () => {
     });
     expect(libraryKeys.trash()).toEqual(["library", "trash"]);
     expect(libraryKeys.annotation("a1")).toEqual(["library", "annotation", "a1"]);
-  });
-
-  it("资源路径转义 id 并强制限制缩略图尺寸为 256 或 512", () => {
-    expect(assetThumbnailPath("a/1")).toBe("/api/v1/gallery/assets/a%2F1/thumbnail?size=256");
-    expect(assetThumbnailPath("a1", 512)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=512");
-    expect(assetThumbnailPath("a1", 128 as 256)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=256");
-    expect(assetThumbnailPath("a1", 1024 as 512)).toBe("/api/v1/gallery/assets/a1/thumbnail?size=512");
-    expect(assetContentPath("a1")).toBe("/api/v1/gallery/assets/a1/content");
   });
 
   it("来源列表、详情和扫描状态都带 view=desktop", async () => {

@@ -81,18 +81,6 @@ const sourcePath = (source_id: string) => ({ params: { path: { source_id } } });
 const assetPath = (asset_id: string) => ({ params: { path: { asset_id } } });
 const operationPath = (operation_id: string) => ({ params: { path: { operation_id } } });
 
-export type ThumbnailSize = 256 | 512;
-
-/** 缩略图和原图的接口路径（交给 `api.resourceUrl()`，后端仅接受 256 / 512）。 */
-export function assetThumbnailPath(assetId: string, size: ThumbnailSize = 256): string {
-  const validSize: ThumbnailSize = size >= 512 ? 512 : 256;
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${validSize}`;
-}
-
-export function assetContentPath(assetId: string): string {
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/content`;
-}
-
 // ---- 来源 ----
 
 export function librarySourcesQuery(api: Api) {

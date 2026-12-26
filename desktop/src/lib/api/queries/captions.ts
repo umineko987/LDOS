@@ -46,18 +46,6 @@ export const captionKeys = {
 
 const path = (dataset_id: string) => ({ path: { dataset_id } });
 
-export type ThumbnailSize = 256 | 512;
-
-/** caption 列表不带图片地址：缩略图和原图按 asset id 走图库接口（后端仅接受 256 / 512）。 */
-export function assetThumbnailPath(assetId: string, size: ThumbnailSize = 256): string {
-  const validSize: ThumbnailSize = size >= 512 ? 512 : 256;
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/thumbnail?size=${validSize}`;
-}
-
-export function assetContentPath(assetId: string): string {
-  return `/api/v1/gallery/assets/${encodeURIComponent(assetId)}/content`;
-}
-
 export function proseCaptionsQuery(api: Api, datasetId: string) {
   return captionsQuery(api, datasetId, "prose");
 }

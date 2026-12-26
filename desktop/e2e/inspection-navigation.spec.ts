@@ -51,10 +51,12 @@ test("体检只显示一张低分辨率图时，排除和撤销都不触及同�
   await ui("evidence-filter-back").click();
   await expect(ui("studio-query")).toHaveValue("hat");
   await expect(selected).toHaveAttribute("aria-selected", "true");
+  await ui("studio-inspector-toggle").click();
   await expect(ui("studio-tags-all").locator('[data-tag="hat"]')).toBeVisible();
 });
 
 test("连续查看体检线索后，网格位置、选择和逐张校对游标都可恢复", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const datasets = new FakeDatasets();
   const count = 120;
   const dataset = datasets.add({ name: "Focus", members: count });
@@ -109,7 +111,7 @@ test("连续查看体检线索后，网格位置、选择和逐张校对游标�
   await expect(ui("studio-query")).toHaveValue("hat");
   await expect(cell).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => grid.evaluate((el) => el.scrollTop)).toBe(scroll);
-  await cell.click();
+  await expect(grid).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(ui("studio-triage")).toHaveAttribute("data-asset", "a2-120");
   await inspect("untagged", 2);
@@ -117,5 +119,15 @@ test("连续查看体检线索后，网格位置、选择和逐张校对游标�
   await expect(ui("studio-triage")).toHaveAttribute("data-asset", "a2-120");
   await expect(ui("studio-triage-position")).toHaveText("118 / 118");
   await expect(ui("studio-query")).toHaveValue("hat");
+  const strip = ui("studio-filmstrip");
+  await expect(strip.locator('[aria-current="true"]')).toHaveAttribute("data-asset", "a2-120");
+  expect(await strip.locator("button").count()).toBeLessThanOrEqual(15);
+  await strip.locator('[data-asset="a2-119"]').click();
+  await expect(ui("studio-triage-position")).toHaveText("117 / 118");
+  await page.keyboard.press("Escape");
+  await expect(grid).toBeFocused();
+  await expect(grid.locator('[data-index="116"]')).toHaveAttribute("data-focused", "true");
+  await expect.poll(() => grid.evaluate((el) => el.scrollTop)).toBe(scroll);
+  await expect(cell).toHaveAttribute("aria-selected", "true");
   expect(captions.requests).toHaveLength(0);
 });

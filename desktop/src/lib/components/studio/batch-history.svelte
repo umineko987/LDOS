@@ -56,15 +56,15 @@
   }
 </script>
 
-<section class="flex max-h-[40%] flex-none flex-col gap-1 border-t border-line px-4 py-2.5" data-testid="studio-history">
-  <h3 class="text-2xs font-medium text-fg3">{label}</h3>
+<section class="flex max-h-[26%] flex-none flex-col gap-1 border-t border-line px-3 py-2" data-testid="studio-history">
+  <h3 class="text-xs font-medium text-fg2">{label}</h3>
   {#if rows.length === 0}
-    <p class="text-2xs text-fg3">{m.studio_history_empty()}</p>
+    <p class="text-xs text-fg3">{m.studio_history_empty()}</p>
   {:else}
     <ul class="flex min-h-0 flex-col overflow-y-auto">
       {#each rows as batch (batch.batch_id)}
         {@const undone = batch.undone_at !== null}
-        <li class="flex h-7 items-center gap-2 text-xs" data-batch={batch.batch_id} data-kind={batch.kind} data-undone={undone}>
+        <li class="flex h-control shrink-0 items-center gap-2 text-xs" data-batch={batch.batch_id} data-kind={batch.kind} data-undone={undone}>
           <span class={cn("min-w-0 flex-1 truncate", undone ? "text-fg3 line-through" : "text-fg2")}>
             {batchLabel(batch)}
             <span class="text-fg3 tabular-nums">· {batch.kind === "blacklist" ? m.audit_blacklist_change({count:batch.changed_count}) : m.studio_history_changed({ count: batch.changed_count })}</span>

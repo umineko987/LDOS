@@ -21,14 +21,15 @@
   } from "#lib/api/queries/gallery-studio.ts";
   import { invalidateLibrary, librarySourceQuery, trashItems, undoOperation } from "#lib/api/queries/library.ts";
   import { useCaptionFeedback } from "#lib/components/captions/batch-feedback.svelte.ts";
-  import PageHeader from "#lib/components/shell/page-header.svelte";
+  import { apiErrorMessage } from "#lib/api/messages.ts";
+  import type { FileTarget } from "./write-target.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import ProseStudio from "./prose-studio.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import { Textarea } from "#lib/components/ui/textarea/index.ts";
   import { normalizeTag, type CaptionOp } from "#lib/domain/captions.ts";
-  import { libraryPath } from "#lib/domain/library.ts";
+  import { joinSourcePath, libraryPath } from "#lib/domain/library.ts";
   import { toggleBlacklist } from "#lib/domain/studio.ts";
   import { useEvent } from "#lib/events/context.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
@@ -51,9 +52,16 @@
   const client = useQueryClient();
   const source = createQuery(() => librarySourceQuery(api, sourceId));
   const directory = createQuery(() => ({ ...galleryStudioDirectoryQuery(api, directoryId ?? ""), enabled: directoryId !== null }));
-  const scopeName = $derived(directory.data?.source_id === sourceId ? directory.data.name : source.data?.display_name);
+  const folder = $derived(directory.data?.source_id === sourceId && directory.data.directory_id === directoryId ? directory.data : null);
   const exported = createQuery(() => galleryStudioExportQuery(api, directoryId ? props.exportId ?? "" : ""));
   const reviewingCopy = $derived(exported.isSuccess && exported.data?.source_id === sourceId && exported.data.directory_id === directoryId);
+  const checkingCopy = $derived(Boolean(directoryId && props.exportId && exported.isPending));
+  const target = $derived.by((): FileTarget | null => {
+    if (!source.data || (directoryId && !folder) || checkingCopy) return null;
+    const path = joinSourcePath(source.data.root_path, folder?.relative_path);
+    if (!path) return null;
+    return { kind: reviewingCopy ? "copy" : "source", name: source.data.display_name, path };
+  });
   const captions = createQuery(() => galleryCaptionsQuery(api, sourceId, directoryId));
   const batches = createQuery(() => galleryCaptionBatchesQuery(api, sourceId));
   const approvals = createQuery(() => galleryKeptQuery(api, sourceId));
@@ -126,38 +134,56 @@
   }
 </script>
 
-<PageHeader title={m.studio_gallery_review()}>
-  {#snippet actions()}
+<header class="flex flex-none flex-col gap-1 border-b border-line bg-bg1 px-4 py-2" data-testid="studio-gallery-scope">
+  <div class="flex items-center gap-3">
+    <h1 class="shrink-0 text-sm font-semibold">{m.studio_gallery_review()}</h1>
+    <span class="min-w-0 flex-1 truncate text-sm text-fg2" title={target?.path}>
+      {source.data?.display_name}{#if target} <span class="ml-2 text-xs text-fg3" dir="ltr">{target.path}</span>{/if}
+    </span>
+    <fieldset class="flex min-w-0 disabled:opacity-60" disabled={proseLocked || saving}>
+      <Segmented size="sm" label={m.prose_track_label()} value={track} data-testid="studio-track"
+        options={[{ value: "tags" as const, label: m.prose_tags() }, { value: "prose" as const, label: m.prose_track() }]}
+        onchange={(value) => (track = value)} />
+    </fieldset>
     <Button variant="ghost" size="sm" href={`#${back}`} data-testid="studio-gallery-back">
       <ArrowLeftIcon data-icon="inline-start" />{m.studio_gallery_back()}
     </Button>
-  {/snippet}
-  <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg2" data-testid="studio-gallery-scope">
-    <span class="max-w-full truncate font-medium text-fg">{scopeName ?? source.data?.display_name}</span>
+  </div>
+  <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs leading-5 text-fg2">
+    {#if target}
+      <span class="font-medium text-fg" data-testid="studio-gallery-edit-scope">
+        {reviewingCopy ? m.studio_gallery_edit_copy() : m.studio_gallery_edit_source()}
+      </span>
+      {#if track === "tags"}<span>{m.studio_gallery_shared_txt()}</span>{/if}
+    {/if}
     {#if directoryId}
       <span>{m.studio_gallery_subtree()}</span>
       <a class="underline underline-offset-2 hover:text-fg" href={`#${galleryStudioPath(sourceId)}`} data-testid="studio-gallery-source-scope">{m.studio_gallery_source_scope()}</a>
     {:else}
       <span>{m.studio_gallery_entire_source()}</span>
     {/if}
-    <fieldset class="min-w-0 disabled:opacity-60" disabled={proseLocked || saving}>
-    <Segmented size="sm" label={m.prose_track_label()} value={track} data-testid="studio-track"
-      options={[{ value: "tags" as const, label: m.prose_tags() }, { value: "prose" as const, label: m.prose_track() }]}
-      onchange={(value) => (track = value)} />
-    </fieldset>
-    <span class="font-medium text-fg" data-testid="studio-gallery-edit-scope">
-      {reviewingCopy ? m.studio_gallery_edit_copy() : m.studio_gallery_edit_source()}
-    </span>
-    {#if track === "tags"}<span>{m.studio_gallery_shared_txt()}</span>{/if}
   </div>
-</PageHeader>
+</header>
 
-{#if track === "prose"}
-  <ProseStudio gallery ownerId={sourceId} items={prose.data?.items} tags={items} terms={preferences.blacklist}
+{#if !target}
+  {#if source.isPending || (directoryId && directory.isPending) || checkingCopy}
+    <p class="p-4 text-sm text-fg2" role="status">{m.studio_loading()}</p>
+  {:else}
+    <div class="flex items-center gap-3 p-4 text-sm text-danger" role="alert">
+      {source.error || directory.error ? apiErrorMessage(source.error ?? directory.error) : m.studio_target_unavailable()}
+      <Button variant="outline" size="sm" onclick={() => {
+        void source.refetch();
+        if (directoryId) void directory.refetch();
+      }}>{m.common_retry()}</Button>
+    </div>
+  {/if}
+{:else if track === "prose"}
+  <ProseStudio fileTarget={target} ownerId={sourceId} items={prose.data?.items} tags={items} terms={preferences.blacklist}
     initialAsset={focusAsset} bind:locked={proseLocked} error={prose.error ?? captions.error}
     retry={() => Promise.all([prose.refetch(), captions.refetch()])} />
 {:else}
 <CaptionStudio
+  {target}
   {items}
   {ready}
   error={captions.isError || approvals.isError ? (captions.error ?? approvals.error) : null}

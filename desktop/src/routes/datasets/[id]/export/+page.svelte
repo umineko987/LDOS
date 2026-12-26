@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
+  import FolderIcon from "@lucide/svelte/icons/folder";
   import FolderSearchIcon from "@lucide/svelte/icons/folder-search";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
@@ -51,6 +52,7 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import ExportPlanView from "#lib/components/export/export-plan-view.svelte";
   import ExportRecord from "#lib/components/export/export-record.svelte";
+  import ExportSamples from "#lib/components/export/export-samples.svelte";
   import PreflightRadar from "#lib/components/export/preflight-radar.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { galleryStudioPath } from "#lib/components/studio/gallery-studio-state.ts";
@@ -161,11 +163,19 @@
   let plan = $state.raw<ExportPlan | null>(null);
   let planKey = $state<string | null>(null);
   let planning = $state(false);
-  let planError = $state<string | null>(null);
+  let planError = $state.raw<{ key: string; code: string; message: string } | null>(null);
+  // Only a signed plan provides counts for the exact manifest that was copied.
+  let receipt = $state.raw<{ id: string; captions: number; prose: number } | null>(null);
   let starting = $state(false);
   let acting = $state(false);
   let currentId = $state<string | null>(null);
   let reportPane = $state<HTMLDivElement | null>(null);
+  let targetInput = $state<HTMLInputElement | null>(null);
+  let folderInput = $state<HTMLInputElement | null>(null);
+  let fileOptions = $state<HTMLDetailsElement>();
+  let captionOptionsPanel = $state<HTMLDetailsElement>();
+  let missingPolicy = $state<HTMLSelectElement>();
+  let captionMode = $state<HTMLSelectElement>();
 
   $effect(() => {
     owner = scope;
@@ -182,6 +192,7 @@
     starting = false;
     acting = false;
     currentId = null;
+    receipt = null;
   });
 
   // 选项默认沿用本数据集的上一次导出；只初始化一次。
@@ -217,7 +228,16 @@
   const outputTarget = $derived(!form.captions ? brief.annotationTarget
     : form.captionMode === "nl_txt" ? "prose" : form.captionMode === "tags_txt" ? "tags" : "both");
   const issue = $derived(exportFormIssue(form));
+  const targetIssue = $derived(issue === "target_required" || issue === "target_not_absolute");
+  const triggerRequired = $derived(form.layout === "kohya" && !form.folder.trim());
   const hint = $derived(folderHint(form, dataset.name));
+  const destination = $derived.by(() => {
+    if (!hint || issue === "repeats_invalid") return null;
+    const path = request.target_path;
+    if (issue) return hint;
+    const separator = path.startsWith("\\\\") || /^[A-Za-z]:\\/.test(path) ? "\\" : "/";
+    return `${path.endsWith("/") || path.endsWith(separator) ? path : path + separator}${hint}`;
+  });
   const exportStage = $derived(dataset.funnel.find(({ stage }) => stage === "export"));
   const previewKey = $derived(JSON.stringify([
     request, inputRevision, exportStage?.input_digest, exportStage?.output, preflightMembers.data?.total,
@@ -232,10 +252,12 @@
   const current = $derived(
     records.find((record) => record.export_id === currentId) ?? records.find((record) => isActiveExport(record.status)) ?? null,
   );
-  const resumable = $derived(current ? null : (records.find((record) => record.resumable && record.status === "interrupted") ?? null));
+  const resumable = $derived(current ? null : (records.find((record) => record.resumable) ?? null));
   const pinned = $derived(current ?? resumable);
   const past = $derived(records.filter((record) => record.export_id !== pinned?.export_id));
   const exporting = $derived(records.some((record) => isActiveExport(record.status)));
+  const showReceipt = $derived(pinned?.status === "succeeded");
+  const recordPrimary = $derived(!plan && !!pinned && (showReceipt || pinned.resumable));
   const canPreview = $derived(owner === scope && initialized && issue === null && !planning && !starting);
   const canStart = $derived(
     canPreview && !acting && !exporting &&
@@ -341,7 +363,6 @@
     workspace.blockers = fresh ? plan?.blockers : undefined;
     return () => { workspace.blockers = undefined; };
   });
-  const hasSucceededExport = $derived(records.some((record) => record.status === "succeeded"));
 
   // ---- 保存为本地实体模板 ----
   let cardDialogOpen = $state(false);
@@ -432,8 +453,38 @@
     }
   }
 
+  function editFolder() {
+    if (fileOptions) fileOptions.open = true;
+    folderInput?.focus();
+    folderInput?.select();
+  }
+
+  function editCaptions() {
+    if (missingPolicy && captionOptionsPanel) {
+      captionOptionsPanel.open = true;
+      missingPolicy.focus();
+    } else {
+      captionMode?.focus();
+    }
+  }
+
+  function anotherExport() {
+    currentId = null;
+    reportPane?.scrollTo({ top: 0 });
+    targetInput?.focus();
+    targetInput?.select();
+  }
+
+  function reportFailure(error: unknown, key: string, startFailed = false) {
+    const code = isApiError(error) ? error.code : "";
+    const reason = code === "export_empty" ? m.export_plan_empty() : apiErrorMessage(error);
+    planError = { key, code, message: startFailed ? m.export_start_failed({ reason }) : reason };
+    reportPane?.scrollTo({ top: 0 });
+  }
+
   async function preview() {
     if (!canPreview) return;
+    if (showReceipt) currentId = null;
     reportPane?.scrollTo({ top: 0 });
     const visit = scope;
     planning = true;
@@ -447,7 +498,7 @@
       planKey = key;
     } catch (error) {
       if (!isCurrent(visit)) return;
-      planError = apiErrorMessage(error);
+      reportFailure(error, key);
       plan = null;
       planKey = null;
     } finally {
@@ -460,27 +511,34 @@
     const visit = scope;
     starting = true;
     planError = null;
+    const key = previewKey;
+    const signed = fresh && plan?.preview_token ? plan : null;
     try {
-      const body = fresh && plan?.preview_token ? { ...request, preview_token: plan.preview_token } : request;
+      const body = signed ? { ...request, preview_token: signed.preview_token } : request;
       const record = await startExport(api, visit.id, body);
       // 页面自己给反馈：成功时不再弹通用的任务完成提示。
       jobs.silence(record.job_id);
       upsertExport(client, record);
       if (!isCurrent(visit)) return;
       currentId = record.export_id;
+      receipt = signed
+        ? { id: record.export_id, captions: signed.caption_count, prose: signed.prose_count ?? 0 }
+        : null;
       plan = null;
       planKey = null;
-      toast(m.export_started());
     } catch (error) {
       if (!isCurrent(visit)) return;
       // 导出开始时已重算；之前的预览不再代表当前状态。
       planKey = null;
-      if (isApiError(error) && error.code === "approval_expired") {
+      if (isApiError(error) && [
+        "approval_expired", "export_target_exists", "export_source_offline",
+        "export_caption_unreadable", "export_prose_unreadable", "export_missing_prose",
+      ].includes(error.code)) {
         starting = false;
-        toast.warning(m.export_plan_review_required());
+        if (error.code === "approval_expired") toast.warning(m.export_plan_review_required());
         await preview();
       } else {
-        toast.error(m.export_start_failed({ reason: apiErrorMessage(error) }));
+        reportFailure(error, key, true);
       }
     } finally {
       if (isCurrent(visit)) starting = false;
@@ -539,9 +597,9 @@
     { value: "sequential" as const, label: m.export_rename_sequential() },
   ];
 
-  const selectClass = "h-8 w-full min-w-0 rounded-md border border-line2 bg-bg2 px-2 text-xs text-fg hover:border-line3";
-  const optionClass = "grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-xs text-fg2";
-  const summaryClass = "cursor-pointer py-1.5 text-xs font-medium text-fg2 hover:text-fg";
+  const selectClass = "h-row w-full min-w-0 rounded-md border border-line2 bg-bg2 px-2 text-sm text-fg hover:border-line3";
+  const optionClass = "grid grid-cols-[minmax(80px,32%)_minmax(0,1fr)] items-center gap-2 text-xs text-fg2";
+  const summaryClass = "cursor-pointer py-2 text-sm font-medium text-fg2 hover:text-fg";
   const group = m.keys_group_export;
   useBindings("page", () => [
     { id: "export.preview", label: m.export_preview, group, palette: true, when: () => canPreview, run: () => void preview() },
@@ -552,67 +610,10 @@
   ]);
 </script>
 
-{#snippet field(label: string, control: import("svelte").Snippet, note?: string)}
-  <div class="grid grid-cols-[112px_minmax(0,1fr)] items-start gap-3">
-    <span class="pt-1.5 text-xs text-fg2">{label}</span>
-    <div class="flex min-w-0 flex-col gap-1">
-      {@render control()}
-      {#if note}<span class="text-2xs text-fg3">{note}</span>{/if}
-    </div>
-  </div>
-{/snippet}
-
-{#snippet targetControl()}
-  <div class="flex gap-2">
-    <Input
-      bind:value={form.target}
-      class="h-8 min-w-0 flex-1 font-mono text-xs"
-      placeholder={m.export_target_placeholder()}
-      aria-label={m.export_target()}
-      spellcheck={false}
-      data-testid="export-target"
-    />
-    {#if platform.capabilities.selectDirectory}
-      <Button variant="outline" size="sm" onclick={pickTarget} data-testid="export-pick"><FolderSearchIcon />{m.export_target_pick()}</Button>
-    {/if}
-  </div>
-{/snippet}
-
-{#snippet imageSourceControl()}
-  <label class="flex items-center gap-2 text-xs text-fg2">
-    <input class="accent-gold" type="checkbox" bind:checked={originalImages} data-testid="export-original-images" />
-    {m.ai_original()}
-  </label>
-{/snippet}
-
-{#snippet layoutControl()}
-  <Segmented options={layouts} value={form.layout} onchange={(next: ExportLayout) => (form.layout = next)} label={m.export_layout()} size="sm" class="self-start" data-testid="export-layout" />
-{/snippet}
-
-{#snippet repeatsControl()}
-  <Input
-    type="number"
-    min={EXPORT_REPEATS_MIN}
-    max={EXPORT_REPEATS_MAX}
-    step={1}
-    value={String(form.repeats)}
-    oninput={(event) => (form.repeats = Number((event.currentTarget as HTMLInputElement).value))}
-    class="h-8 w-24 text-xs tabular-nums"
-    aria-label={m.export_repeats()}
-    data-testid="export-repeats"
-  />
-{/snippet}
-
-{#snippet triggerControl()}
-  <Input bind:value={form.trigger} class="h-8 text-xs" placeholder={m.export_trigger_placeholder()} aria-label={m.export_trigger()} data-testid="export-trigger" />
-{/snippet}
-
-{#snippet folderControl()}
-  <Input bind:value={form.folder} class="h-8 font-mono text-xs" placeholder={m.export_folder_placeholder()} aria-label={m.export_folder()} data-testid="export-folder" />
-{/snippet}
-
-{#snippet renameControl()}
-  <Segmented options={renames} value={form.rename} onchange={(next: ExportRename) => (form.rename = next)} label={m.export_rename()} size="sm" class="self-start" data-testid="export-rename" />
+{#snippet formIssue()}
+  {#if issue}
+    <p class="text-xs {issue === 'target_required' ? 'text-fg2' : 'text-warn'}" role="status" id="export-issue" data-testid="export-issue">{ISSUES[issue]()}</p>
+  {/if}
 {/snippet}
 
 {#snippet check(checked: boolean, onchange: (value: boolean) => void, label: string, testid: string)}
@@ -625,6 +626,8 @@
 {#snippet captionControl()}
   <select
     class={selectClass}
+    bind:this={captionMode}
+    id="export-caption-mode"
     aria-label={m.export_annotation_mode()}
     data-testid="export-caption-mode"
     value={form.captions ? form.captionMode : "images"}
@@ -642,9 +645,9 @@
     <option value="images">{m.export_mode_images()}</option>
   </select>
   {#if form.captions && form.captionMode === "separate_files"}
-    <span class="text-2xs text-fg3">{m.export_separate_hint()}</span>
+    <span class="text-xs text-fg2">{m.export_separate_hint()}</span>
   {:else if form.captions && form.captionMode === "hybrid_txt"}
-    <span class="text-2xs text-fg3">{m.export_hybrid_hint()}</span>
+    <span class="text-xs text-fg2">{m.export_hybrid_hint()}</span>
   {/if}
 {/snippet}
 
@@ -672,7 +675,7 @@
     {/if}
     {#if form.captionMode === "nl_txt"}
       <label class={optionClass}>{m.export_missing_prose()}
-        <select class={selectClass} bind:value={form.missingProse} data-testid="export-missing-prose">
+        <select class={selectClass} bind:this={missingPolicy} bind:value={form.missingProse} data-testid="export-missing-prose">
           <option value="block">{m.export_missing_block()}</option>
           <option value="empty">{m.export_missing_empty()}</option>
           <option value="fallback_tags">{m.export_missing_fallback()}</option>
@@ -697,96 +700,238 @@
         <Input
           bind:value={form.blacklist}
           oninput={() => (blacklistEdited = true)}
-          class="h-8 text-xs text-fg"
+          class="h-row text-sm text-fg"
           placeholder={m.export_blacklist_placeholder()}
           data-testid="export-blacklist"
         />
-        <span class="text-2xs text-fg3" data-testid="export-blacklist-hint">{m.export_blacklist_sync_hint()}</span>
+        <span class="text-xs text-fg2" data-testid="export-blacklist-hint">{m.export_blacklist_sync_hint()}</span>
       </label>
     {/if}
   </div>
 {/snippet}
 
 {#if owner === scope}
-<div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] grid-rows-[fit-content(40%)_minmax(0,1fr)] overflow-hidden" data-testid="export">
+<div class="@container grid min-h-0 min-w-0 flex-1 grid-cols-[clamp(292px,36%,416px)_minmax(0,1fr)] grid-rows-[fit-content(50%)_minmax(0,1fr)] overflow-hidden bg-bg0" data-testid="export">
   <form
-    class="row-span-2 flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
+    class="row-span-2 flex min-h-0 min-w-0 flex-col border-r border-line bg-bg1"
     onsubmit={(event) => {
       event.preventDefault();
       void preview();
     }}
     data-testid="export-form"
   >
-    {@render field(m.export_target(), targetControl)}
-    {@render field(m.export_layout(), layoutControl, form.layout === "kohya" ? m.export_layout_kohya_hint() : m.export_layout_flat_hint())}
-    {@render field(m.ai_image_source(), imageSourceControl, originalImages ? undefined : m.ai_effective())}
-    {@render field(m.export_annotation_mode(), captionControl)}
-    <details class="border-t border-line pt-2">
-      <summary class={summaryClass} data-testid="export-file-options">
-        {m.export_file_options()}
-        {#if hint}<span class="ml-2 text-2xs break-all text-fg3">{m.export_folder_hint({ name: hint })}</span>{/if}
-      </summary>
-      <div class="flex flex-col gap-3 pt-2">
-        {#if form.layout === "kohya"}
-          {@render field(m.export_repeats(), repeatsControl)}
-        {/if}
-        {#if form.layout === "kohya" || form.captions}
-          {@render field(m.export_trigger(), triggerControl)}
-        {/if}
-        {@render field(m.export_folder(), folderControl)}
-        {@render field(m.export_rename(), renameControl, form.rename === "sequential" ? m.export_rename_sequential_hint() : undefined)}
+    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-5 @4xl:px-5">
+      <div class="space-y-1">
+        <h2 class="text-base font-semibold">{pinned ? m.export_next() : m.export_settings()}</h2>
+        <p class="text-xs text-fg2" data-testid="export-copy-hint">{m.export_copy_hint()}</p>
       </div>
-    </details>
-    {#if form.captions}
-      <details class="border-t border-line pt-2">
-        <summary class={summaryClass} data-testid="export-caption-options">
-          {m.export_annotation_options()}
-          {#if form.metadata}<span class="ml-2 text-2xs text-fg2">metadata.jsonl</span>{/if}
-        </summary>
-        <div class="pt-2">{@render captionOptions()}</div>
-      </details>
-    {/if}
+      <div class="space-y-1">
+        <label for="export-target" class="block text-sm font-medium">{m.export_target()}</label>
+        <div class="flex gap-2">
+          <Input
+            id="export-target"
+            bind:ref={targetInput}
+            bind:value={form.target}
+            class="h-row min-w-0 flex-1 font-mono text-sm"
+            placeholder={m.export_target_placeholder()}
+            aria-invalid={issue === "target_not_absolute"}
+            aria-describedby={targetIssue ? "export-issue" : undefined}
+            aria-required="true"
+            spellcheck={false}
+            data-testid="export-target"
+          />
+          {#if platform.capabilities.selectDirectory}
+            <Button
+              class="h-row"
+              variant={issue === "target_required" && !recordPrimary ? "primary" : "outline"}
+              onclick={pickTarget}
+              data-testid="export-pick"
+            ><FolderSearchIcon />{m.export_target_pick()}</Button>
+          {/if}
+        </div>
+        {#if targetIssue}{@render formIssue()}{/if}
+      </div>
 
-    <!-- 还没填目录只是提示；其余是填错了。 -->
-    {#if issue}
-      <p class="text-xs {issue === 'target_required' ? 'text-fg3' : 'text-warn'}" role="status" data-testid="export-issue">{ISSUES[issue]()}</p>
-    {/if}
-    {#if planError}<p class="text-xs text-danger" role="alert" data-testid="export-plan-error">{planError}</p>{/if}
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-medium">{m.export_layout()}</span>
+          <Segmented options={layouts} value={form.layout} onchange={(next: ExportLayout) => (form.layout = next)} label={m.export_layout()} size="sm" class="min-h-row" data-testid="export-layout" />
+        </div>
+        {#if form.layout === "kohya" || form.captions}
+          <div class="flex items-start gap-3">
+            <label class="flex min-w-0 flex-1 flex-col gap-1 text-sm text-fg2">
+              <span>
+                {m.export_trigger()}
+                {#if triggerRequired && !form.trigger.trim()}
+                  <span class="ml-1 text-xs text-fg" aria-hidden="true">{m.export_required()}</span>
+                {/if}
+              </span>
+              <Input
+                bind:value={form.trigger}
+                class="h-row"
+                placeholder={m.export_trigger_placeholder()}
+                aria-label={m.export_trigger()}
+                aria-required={triggerRequired}
+                aria-invalid={issue === "trigger_required"}
+                aria-describedby={issue === "trigger_required" ? "export-issue" : undefined}
+                data-testid="export-trigger"
+              />
+            </label>
+            {#if form.layout === "kohya"}
+              <label class="flex w-20 flex-col gap-1 text-sm text-fg2">
+                {m.export_repeats()}
+                <Input
+                  type="number"
+                  min={EXPORT_REPEATS_MIN}
+                  max={EXPORT_REPEATS_MAX}
+                  step={1}
+                  value={String(form.repeats)}
+                  oninput={(event) => (form.repeats = Number((event.currentTarget as HTMLInputElement).value))}
+                  class="h-row tabular-nums"
+                  aria-label={m.export_repeats()}
+                  aria-invalid={issue === "repeats_invalid"}
+                  aria-describedby={issue === "repeats_invalid" ? "export-issue" : undefined}
+                  data-testid="export-repeats"
+                />
+              </label>
+            {/if}
+          </div>
+        {/if}
+        {#if issue === "trigger_required" || issue === "repeats_invalid"}
+          {@render formIssue()}
+        {/if}
+        <details bind:this={fileOptions}>
+          <summary class={summaryClass} data-testid="export-file-options">
+            {m.export_file_options()}
+            {#if hint && issue !== "repeats_invalid"}<span class="ml-2 text-xs wrap-anywhere text-fg3">{m.export_folder_hint({ name: hint })}</span>{/if}
+          </summary>
+          <div class="flex flex-col gap-2 pt-1">
+            <label class={optionClass}>
+              {m.export_folder()}
+              <Input bind:ref={folderInput} bind:value={form.folder} class="h-row font-mono text-sm" placeholder={m.export_folder_placeholder()} data-testid="export-folder" />
+            </label>
+            <p class="text-xs text-fg2">{form.layout === "kohya" ? m.export_layout_kohya_hint() : m.export_layout_flat_hint()}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs text-fg2">{m.export_rename()}</span>
+              <Segmented options={renames} value={form.rename} onchange={(next: ExportRename) => (form.rename = next)} label={m.export_rename()} size="sm" class="min-h-row" data-testid="export-rename" />
+            </div>
+            {#if form.rename === "sequential"}<p class="text-xs text-fg2">{m.export_rename_sequential_hint()}</p>{/if}
+          </div>
+        </details>
+      </div>
 
-    <div class="mt-1 flex items-center gap-2 border-t border-line/80 pt-4">
-      <Button type="submit" variant="outline" disabled={!canPreview} data-testid="export-preview">
-        {#if planning}<LoaderCircleIcon class="animate-spin" />{/if}{m.export_preview()}
+      <div class="space-y-2 border-t border-line pt-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-medium">{m.ai_image_source()}</span>
+          <label class="flex min-h-control items-center gap-2 text-xs">
+            <input class="size-3.5 accent-gold" type="checkbox" bind:checked={originalImages} data-testid="export-original-images" />
+            {m.ai_original()}
+          </label>
+        </div>
+        <label class="block text-sm font-medium" for="export-caption-mode">{m.export_annotation_mode()}</label>
+        {@render captionControl()}
+        {#if form.captions}
+          <details bind:this={captionOptionsPanel}>
+            <summary class={summaryClass} data-testid="export-caption-options">
+              {m.export_annotation_options()}
+              {#if form.metadata}<span class="ml-2 text-xs text-fg2">metadata.jsonl</span>{/if}
+            </summary>
+            <div class="py-2">{@render captionOptions()}</div>
+          </details>
+        {/if}
+      </div>
+    </div>
+
+    <div class="flex shrink-0 flex-wrap gap-2 border-t border-line px-4 py-4 @4xl:px-5">
+      <Button type="submit" class="h-row flex-1" variant={canPreview && !fresh && !recordPrimary ? "primary" : "outline"} disabled={!canPreview} data-testid="export-preview">
+        {#if planning}<LoaderCircleIcon class="animate-spin" />{/if}
+        {plan && !fresh ? m.export_refresh() : m.export_preview()}
       </Button>
-      <Button type="button" variant="primary" disabled={!canStart} onclick={start} data-testid="export-start">
+      <Button type="button" class="h-row flex-1" variant={fresh && canStart && !recordPrimary ? "primary" : "outline"} disabled={!canStart} onclick={start} data-testid="export-start">
         {#if starting}<LoaderCircleIcon class="animate-spin" />{/if}{m.export_start()}
       </Button>
     </div>
-    <p class="text-xs leading-5 text-fg2" data-testid="export-copy-hint">{m.export_copy_hint()}</p>
   </form>
 
-  <!-- 当前记录留在检查列表之外，任务完成时不改变用户正在查看的位置。 -->
+  <!-- Keep progress and the receipt independent of the draft and history scroll position. -->
   {#if pinned}
-    <div class="min-h-0 overflow-y-auto px-7 pt-5">
+    <div class="col-start-2 row-start-1 min-h-0 overflow-y-auto border-b border-line px-4 py-5 @4xl:px-6">
       <ExportRecord
         record={pinned}
         job={isActiveExport(pinned.status) ? jobs.get(pinned.job_id) : null}
         prominent
+        primary={recordPrimary}
+        counts={pinned.export_id === receipt?.id ? receipt : null}
         canReveal={platform.capabilities.revealInFileManager}
         reviewHref={reviewHrefFor(pinned)}
         busy={acting}
         oncancel={cancel}
         onresume={resume}
         onreveal={reveal}
+        onanother={anotherExport}
       />
     </div>
   {/if}
 
-  <div bind:this={reportPane} class="col-start-2 row-start-2 flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
-    {#if plan}
-      {#key plan}
-        <ExportPlanView {plan} stale={!fresh} busy={planning || starting} bind:approvedToken />
-      {/key}
+  <div bind:this={reportPane} class="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col gap-5 overflow-y-auto px-4 py-5 @4xl:px-6">
+    {#if planError?.key === previewKey}
+      <div class="flex flex-wrap items-center gap-2 text-sm" role="alert">
+        <p class="wrap-anywhere text-danger" data-testid="export-plan-error">{planError.message}</p>
+        {#if planError.code === "export_empty"}
+          <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/collect`}>{m.stage_collect()}</Button>
+        {:else if planError.code === "export_folder_name_invalid"}
+          <Button variant="outline" size="sm" onclick={editFolder}>{m.export_edit_folder()}</Button>
+        {:else if planError.code.startsWith("target_")}
+          <Button variant="outline" size="sm" onclick={() => targetInput?.focus()}>{m.export_target()}</Button>
+        {:else}
+          <Button variant="outline" size="sm" disabled={!canPreview} onclick={preview}>{m.export_preview()}</Button>
+        {/if}
+      </div>
     {/if}
+    {#if plan}
+      {#if !fresh && destination && !issue && destination !== plan.output_path}
+        <div class="space-y-1 border-b border-line pb-4">
+          <h2 class="text-base font-semibold">{m.export_destination()}</h2>
+          <p class="font-mono text-base wrap-anywhere select-text" data-testid="export-destination">{destination}</p>
+        </div>
+      {/if}
+      {#key plan}
+        <ExportPlanView
+          {plan}
+          stale={!fresh}
+          busy={planning || starting}
+          bind:approvedToken
+          oneditfolder={editFolder}
+          oneditcaptions={editCaptions}
+        />
+      {/key}
+    {:else if !pinned}
+      <section class="flex flex-col gap-4" data-testid="export-plan-empty">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 class="text-base font-semibold">{m.export_destination()}</h2>
+          {#if preflightMembers.data}
+            <span class="text-sm tabular-nums" data-testid="export-draft-count">{m.export_preflight_total_images({ count: preflightMembers.data.total })}</span>
+          {/if}
+        </div>
+        {#if destination}
+          <p class="flex min-w-0 items-start gap-2 font-mono text-base text-fg select-text" data-testid="export-destination">
+            <FolderIcon class="mt-1 size-4 shrink-0 text-fg2" /><span class="wrap-anywhere">{destination}</span>
+          </p>
+        {/if}
+        {#if preflightMembers.data?.items.length}
+          <ExportSamples datasetId={id} items={preflightMembers.data.items} {originalImages} />
+        {:else if preflightMembers.data?.total === 0}
+          <div class="flex flex-wrap items-center gap-2 text-sm text-fg2">
+            {m.export_plan_empty()}
+            <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/collect`}>{m.stage_collect()}</Button>
+          </div>
+        {:else if preflightMembers.isPending}
+          <p role="status" class="text-xs text-fg2">{m.export_preflight_loading()}</p>
+        {/if}
+        <p class="text-xs leading-5 text-fg2">{m.export_preview_guide_body()}</p>
+      </section>
+    {/if}
+
     <PreflightRadar
       report={preflightReport}
       loading={preflightLoading}
@@ -798,7 +943,7 @@
       triggerWord={form.trigger}
       {resolvedByTag}
       backfillQueries={coverageReport?.backfillQueries ?? []}
-      {hasSucceededExport}
+      onretry={() => void preflightMembers.refetch()}
       onapplyRepeats={(repeats) => (form.repeats = repeats)}
       onaddBlacklist={(tags) => {
         form.blacklist = appendTagList(form.blacklist, tags);
@@ -811,17 +956,9 @@
       onsavePersonalCard={openPersonalCardDialog}
     />
 
-    {#if !plan && !pinned}
-      <div class="flex max-w-[540px] flex-col gap-1.5 rounded-lg border border-dashed border-line2 bg-bg1/50 px-5 py-4" data-testid="export-plan-empty">
-        <h2 class="text-sm font-semibold text-fg">{m.export_preview_guide_title()}</h2>
-        <p class="text-xs leading-5 text-fg2">{m.export_plan_hint()}</p>
-        <p class="text-xs leading-5 text-fg3">{m.export_preview_guide_body()}</p>
-      </div>
-    {/if}
-
     {#if history.isPending || history.isError || past.length > 0 || !pinned}
       <section class="flex flex-col gap-2" data-testid="export-history">
-        <h2 class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.export_history()}</h2>
+        <h2 class="text-sm font-semibold text-fg">{m.export_history()}</h2>
         {#if history.isPending}
           <span class="text-xs text-fg3" role="status">{m.export_history_loading()}</span>
         {:else if history.isError}
@@ -832,7 +969,7 @@
         {:else if past.length === 0}
           <span class="text-xs text-fg3">{m.export_history_empty()}</span>
         {:else}
-          <div class="overflow-hidden rounded-lg border border-line bg-bg1/60 px-4">
+          <div class="divide-y divide-line">
             {#each past as record (record.export_id)}
               <ExportRecord
                 {record}

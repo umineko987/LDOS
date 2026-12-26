@@ -4,7 +4,6 @@
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
-  import Undo2Icon from "@lucide/svelte/icons/undo-2";
   import { createInfiniteQuery, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
 
@@ -28,23 +27,22 @@
   import { useDataset } from "#lib/components/dataset/context.ts";
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
+  import DeckActions from "#lib/components/triage/deck-actions.svelte";
   import DeckCard from "#lib/components/triage/deck-card.svelte";
   import GroupStrip from "#lib/components/triage/group-strip.svelte";
-  import KeyHints from "#lib/components/triage/key-hints.svelte";
   import ReferencePicker from "#lib/components/triage/reference-picker.svelte";
   import { toggleAt, useTriageKeys } from "#lib/components/triage/triage-keys.svelte.ts";
   import { TriageSession } from "#lib/components/triage/triage-session.svelte.ts";
   import TriageStatus from "#lib/components/triage/triage-status.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
-  import { CLEAN_BATCH, cleanBatches, cleanDecisions } from "#lib/domain/triage-groups.ts";
+  import { CLEAN_BATCH, cleanBatches, cleanDecisions, memberKept } from "#lib/domain/triage-groups.ts";
   import { currentGroup, groupStatus, keepOf } from "#lib/keys/triage.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 清洗段：用模型标出黑白图、线稿、角色不符的图，一批 8 张逐批确认。命中的图默认移除，数字键改为保留。
-  // 移除的图进回收区，可以恢复。标题和阶段导航在 ../+layout.svelte。
+  // 只排除当前数据集的成员，不移动原文件。标题和阶段导航在 ../+layout.svelte。
   const api = useApi();
   const client = useQueryClient();
   const dataset = useDataset();
@@ -188,12 +186,6 @@
     filter_character: m.clean_reason_filter_character,
     unreadable: m.clean_reason_unreadable,
   };
-  const reasonTone: Record<CleanReason, string> = {
-    monochrome: "border-info/30 bg-info-12 text-info",
-    rough: "border-warn/30 bg-warn-12 text-warn",
-    filter_character: "border-danger/30 bg-danger-12 text-danger",
-    unreadable: "border-danger/40 bg-danger-12 text-danger",
-  };
   const reasonOptions = $derived([
     { value: "all" as const, label: m.clean_reason_all() },
     ...CLEAN_REASONS.map((value) => ({ value, label: reasonLabels[value]() })),
@@ -259,7 +251,7 @@
   {@const modelKey = FILTER_MODELS[key]}
   <div class="flex flex-col gap-1">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <label class="flex items-center gap-2 text-sm text-fg">
+      <label class="flex cursor-pointer items-center gap-2 text-sm font-medium text-fg">
         <Checkbox
           checked={filters[key]}
           onCheckedChange={(value) => (filters = { ...filters, [key]: value === true })}
@@ -297,7 +289,7 @@
           {m.clean_models_combined()}
         {/if}
       </p>
-      <details class="ps-6 text-2xs text-fg3" data-testid={`clean-tech-${key}`}>
+      <details class="ps-6 text-xs text-fg3" data-testid={`clean-tech-${key}`}>
         <summary class="w-fit cursor-pointer select-none hover:text-fg2">{m.clean_tech_summary()}</summary>
         <p class="mt-0.5 font-mono leading-4 text-fg3">{modelTech[modelKey]()}</p>
       </details>
@@ -306,14 +298,14 @@
 {/snippet}
 
 {#snippet runOptions()}
-  <div class="flex w-full flex-col gap-3 rounded-lg border border-line bg-bg1 px-4 py-3" data-testid="clean-options">
-    <div class="flex flex-col gap-2">
+  <div class="flex w-full flex-col gap-3 text-xs" data-testid="clean-options">
+    <div class="divide-y divide-line border-t border-line [&>div]:py-3">
       {@render filterRow("filter_monochrome", m.clean_filter_monochrome())}
       {@render filterRow("filter_sketch", m.clean_filter_sketch())}
       {#if memberCount > 0}
         {@render filterRow("filter_character", m.clean_filter_character())}
       {:else}
-        <p class="text-xs text-fg3" data-testid="clean-character-unavailable">{m.clean_character_unavailable()}</p>
+        <p class="py-3 text-xs text-fg3" data-testid="clean-character-unavailable">{m.clean_character_unavailable()}</p>
       {/if}
     </div>
     {#if modelKeys.length}
@@ -329,7 +321,7 @@
   </div>
 {/snippet}
 
-<div class="flex min-h-0 flex-1 flex-col" data-testid="clean">
+<div class="@container flex min-h-0 flex-1 flex-col" data-testid="clean">
   {#if !ready || summary.isError || configuring}
     <TriageStatus
       {phase}
@@ -347,7 +339,7 @@
       options={runOptions}
     />
   {:else}
-    <div class="flex h-10 flex-none items-center gap-3 border-b border-line bg-bg1/30 px-7" data-testid="clean-toolbar">
+    <div class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2" data-testid="clean-toolbar">
       <Segmented
         options={reasonOptions}
         value={reason}
@@ -356,12 +348,17 @@
         size="sm"
         data-testid="clean-reason"
       />
+      {#if batch}
+        <h2 class="text-sm font-semibold tabular-nums" data-testid="clean-counter">
+          {m.triage_group_counter({ n: triage.group + 1, total: totalBatches })}
+        </h2>
+        <GroupStrip state={triage} total={totalBatches} ongoto={(index) => session.dispatch({ type: "goto", group: index })} />
+      {/if}
       <span class="text-xs text-fg2 tabular-nums" data-testid="clean-progress">
         {m.clean_counts({ flagged: counts?.flagged ?? 0, pending: counts?.pending_groups ?? 0 })}
       </span>
-      {#if session.pending > 0}<span class="text-2xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
-      <span class="grow"></span>
-      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="clean-rerun">
+      {#if session.pending > 0}<span class="text-xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
+      <Button variant="ghost" class="ml-auto" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="clean-rerun">
         <RotateCcwIcon />{m.triage_rerun()}
       </Button>
     </div>
@@ -380,8 +377,8 @@
         <Button variant="outline" href={`#/datasets/${encodeURIComponent(id)}/dedup`}>{m.clean_next_stage()}<ArrowRightIcon /></Button>
       </div>
     {:else}
-      {#if finished}
-        <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="clean-done">
+      {#if finished && status === "decided"}
+        <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line px-4 py-2 text-xs" role="status" data-testid="clean-done">
           <span class="font-medium text-ok">{m.clean_done_title()}</span>
           {#if counts}
             {@const removed = counts.rejected + counts.automatic_excluded}
@@ -391,56 +388,33 @@
           <Button variant="primary" size="sm" href={`#/datasets/${encodeURIComponent(id)}/dedup`}>{m.clean_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
-      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="clean-deckbar">
-        <h2 class="text-sm font-semibold tabular-nums" data-testid="clean-counter">
-          {m.triage_group_counter({ n: triage.group + 1, total: totalBatches })}
-        </h2>
-        <span class="text-xs text-fg3">{m.clean_batch_hint({ count: CLEAN_BATCH })}</span>
-        <span class="grow"></span>
-        <Button variant="ghost" size="sm" onclick={() => setAll(true)} disabled={!batch}>{m.clean_keep_all()}</Button>
-        <Button variant="ghost" size="sm" onclick={() => setAll(false)} disabled={!batch}>{m.clean_drop_all()}</Button>
-        <Button variant="ghost" size="sm" onclick={() => session.undo()} disabled={session.undoing} data-testid="clean-undo">
-          <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
-        </Button>
-        <Button variant={finished ? "outline" : "primary"} size="sm" onclick={() => session.adopt()}
-          disabled={!batch || session.undoing || (finished && status === "decided")} data-testid="clean-adopt">
-          {finished ? m.triage_update() : m.triage_adopt()} <Kbd class="border-current/25 bg-transparent text-current shadow-none">Enter</Kbd>
-        </Button>
-      </div>
-      <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
-      <div class="min-h-0 flex-1 overflow-y-auto px-7">
-        {#if batch}
-          <div class="grid max-w-[1240px] grid-cols-2 gap-3 md:grid-cols-4" data-testid="clean-deck">
-            {#each batch.members as member, index (member.asset_id)}
-              <DeckCard
-                {index}
-                src={api.resourceUrl(member.thumbnail_url)}
-                alt={member.name}
-                kept={keep.has(member.asset_id)}
-                {status}
-                focused={index === triage.item}
-                failed={member.disposition === "failed"}
-                onclick={() => toggleAt(session, index)}
-              >
-                {#snippet chips()}
-                  {#each member.reasons as item (item)}
-                    <span
-                      class="rounded-sm border px-1.5 py-px text-2xs font-medium {reasonTone[item as CleanReason] ?? 'border-line2 bg-bg2 text-fg2'}"
-                      data-testid="clean-reason-chip"
-                    >
-                      {reasonLabels[item as CleanReason]?.() ?? item}
-                    </span>
-                  {/each}
-                {/snippet}
-                {#snippet meta()}
-                  <span class="font-mono text-2xs text-fg3 tabular-nums">{member.width}×{member.height}</span>
-                {/snippet}
-              </DeckCard>
-            {/each}
-          </div>
-        {/if}
-      </div>
-      <div class="border-t border-line/70 px-7 py-2"><KeyHints count={batch?.members.length ?? 0} /></div>
+      {#if batch}
+        <div
+          class="proof-sheet grid min-h-0 flex-1 auto-rows-[minmax(120px,1fr)] gap-2 overflow-y-auto px-3 py-2 @min-[960px]:gap-3 @min-[960px]:px-4 @min-[960px]:py-3"
+          style:--columns={Math.min(4, batch.members.length)}
+          data-testid="clean-deck"
+        >
+          {#each batch.members as member, index (member.asset_id)}
+            {@const kept = keep.has(member.asset_id)}
+            <DeckCard
+              {index}
+              fill
+              src={api.resourceUrl(member.thumbnail_url)}
+              imageWidth={member.width}
+              imageHeight={member.height}
+              alt={member.name}
+              {kept}
+              status={status === "pending" && member.decided && memberKept(member) === kept ? "decided" : status}
+              focused={index === triage.item}
+              failed={member.disposition === "failed"}
+              reasons={member.reasons.map((item) => reasonLabels[item as CleanReason]?.() ?? item)}
+              resolution={member.width && member.height ? `${member.width}×${member.height}` : undefined}
+              onclick={() => toggleAt(session, index)}
+            />
+          {/each}
+        </div>
+        <DeckActions stage="clean" {session} {finished} />
+      {/if}
     {/if}
   {/if}
 </div>
@@ -456,3 +430,15 @@
   onsubmit={(ids) => (references = ids)}
 />
 <Viewer datasetId={id} items={viewerItems} bind:index={viewerIndex} bind:open={viewerOpen} onclose={(index) => session.dispatch({ type: "select", index })} />
+
+<style>
+  .proof-sheet {
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  }
+
+  @container (width < 740px) {
+    .proof-sheet {
+      grid-template-columns: repeat(min(2, var(--columns)), minmax(0, 1fr));
+    }
+  }
+</style>

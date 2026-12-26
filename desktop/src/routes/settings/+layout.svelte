@@ -33,14 +33,14 @@
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
-  <div class="flex flex-none items-center gap-4 overflow-x-auto border-b border-line bg-bg1/80 px-7 py-2">
-    <span class="text-2xs font-medium tracking-[0.06em] text-fg3 uppercase">{m.nav_settings()}</span>
+  <div class="flex flex-none items-center gap-5 overflow-x-auto border-b border-line bg-bg1 px-4 py-2 lg:px-7">
+    <span class="hidden shrink-0 border-r border-line2 pr-5 text-sm font-medium text-fg2 lg:block">{m.nav_settings()}</span>
     <nav aria-label={m.nav_settings_section()} class="relative flex items-center gap-1">
       {#each links as link (link.id)}
         {#snippet icon()}
           {@render tabIcon(link.id)}
         {/snippet}
-        <NavItem href={link.href} active={current === link.id} data-nav={link.id} {icon} class="h-8 pr-5 pl-2.5">
+        <NavItem href={link.href} active={current === link.id} data-nav={link.id} {icon} class="pr-5">
           {link.label()}
         </NavItem>
       {/each}

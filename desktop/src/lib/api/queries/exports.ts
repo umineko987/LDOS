@@ -10,7 +10,7 @@ import { PREFLIGHT_MEMBER_CAP } from "#lib/domain/preflight.ts";
 
 import { data, type Api } from "../client.ts";
 import type { components } from "../schema";
-import { datasetKeys, MEMBER_PAGE_SIZE, type DatasetMember, type DatasetMemberPage } from "./datasets.ts";
+import { datasetKeys, MEMBER_PAGE_SIZE, type DatasetDetail, type DatasetMember, type DatasetMemberPage } from "./datasets.ts";
 import { invalidateLibrary, libraryKeys } from "./library.ts";
 
 type Schemas = components["schemas"];
@@ -69,6 +69,22 @@ export function isActiveExport(status: ExportStatus): boolean {
   return status === "queued" || status === "running";
 }
 
+function stageStatus(status: ExportStatus) {
+  if (status === "queued") return "running";
+  return status === "interrupted" ? "failed" : status;
+}
+
+async function refreshExportStage(client: QueryClient, item: DatasetExport) {
+  const queryKey = datasetKeys.detail(item.dataset_id);
+  // Join an overlapping SSE refresh. It may still carry the pre-transition run.
+  if (client.getQueryState(queryKey)?.fetchStatus === "fetching") {
+    await client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false });
+  }
+  const stage = client.getQueryData<DatasetDetail>(queryKey)?.funnel.find(({ stage }) => stage === "export");
+  if (stage?.last_run?.ref_id === item.export_id && stage.status === stageStatus(item.status)) return;
+  await client.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+}
+
 export function datasetExportsQuery(api: Api, id: string, limit = EXPORT_HISTORY_LIMIT) {
   return queryOptions({
     queryKey: exportKeys.list(id),
@@ -76,11 +92,14 @@ export function datasetExportsQuery(api: Api, id: string, limit = EXPORT_HISTORY
       const { items } = await data(
         api.client.GET("/api/v1/datasets/{dataset_id}/exports", { params: { path: { dataset_id: id }, query: { limit } }, signal }),
       );
-      // The backend finishes the gallery handoff before reporting success.
-      // Refresh cached sources even if polling picked up the completion without SSE.
       const previous = client.getQueryData<DatasetExport[]>(queryKey);
-      if (previous?.some((prior) => isActiveExport(prior.status) && items.some((item) => item.export_id === prior.export_id && item.status === "succeeded"))) {
-        void invalidateLibrary(client);
+      for (const prior of previous ?? []) {
+        if (!isActiveExport(prior.status)) continue;
+        const item = items.find((row) => row.export_id === prior.export_id);
+        if (!item || isActiveExport(item.status)) continue;
+        void refreshExportStage(client, item);
+        // Only a successful export has handed its copy to the gallery.
+        if (item.status === "succeeded") void invalidateLibrary(client);
       }
       return items;
     },
@@ -116,12 +135,13 @@ export function resumeExport(api: Api, exportId: string): Promise<DatasetExport>
 
 /** 写回一条导出记录（开始、取消、续传的响应），列表里没有时插到最前面。 */
 export function upsertExport(client: QueryClient, item: DatasetExport): void {
-  client.setQueryData<DatasetExport[]>(exportKeys.list(item.dataset_id), (items) => {
-    if (!items) return [item];
-    const index = items.findIndex((existing) => existing.export_id === item.export_id);
-    if (index < 0) return [item, ...items];
-    return items.map((existing, position) => (position === index ? item : existing));
-  });
+  const key = exportKeys.list(item.dataset_id);
+  const items = client.getQueryData<DatasetExport[]>(key) ?? [];
+  const previous = items.find((row) => row.export_id === item.export_id);
+  client.setQueryData(key, previous ? items.map((row) => row === previous ? item : row) : [item, ...items]);
+  if (previous && stageStatus(previous.status) === stageStatus(item.status)) return;
+  void refreshExportStage(client, item);
+  if (item.status === "succeeded") void invalidateLibrary(client);
   if (isActiveExport(item.status)) {
     // A user may leave before the history observes completion. Mark the
     // cached gallery stale now so its next mount fetches instead of reusing it.

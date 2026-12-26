@@ -62,8 +62,7 @@
     provenanceByAsset: Readonly<Record<string, { readonly published_at?: number | null; readonly site?: string | null; readonly author?: string | null }>>;
     tagsOf: (index: number) => readonly string[];
     clusterLabel: (cluster: number) => string;
-    thumbUrl: (index: number, size?: 256 | 512) => string;
-    contentUrl: (index: number) => string;
+    thumbUrl: (index: number) => string;
     onselectqueue: (queue: AttentionQueue) => void;
     onselectcluster: (clusterId: number) => void;
     onsubview: (view: ReviewSubView) => void;
@@ -99,7 +98,6 @@
     tagsOf,
     clusterLabel,
     thumbUrl,
-    contentUrl,
     onselectqueue,
     onselectcluster,
     onsubview,
@@ -720,7 +718,6 @@
           {customPinned}
           {clusterLabel}
           {thumbUrl}
-          {contentUrl}
           {tagsOf}
           {dateOf}
           {authorOf}
@@ -764,7 +761,7 @@
                           focused={idx === effectiveFocus}
                           isReferencePeer={idx === activePeerIndex}
                           fit={fitMode}
-                          thumbUrl={thumbUrl(idx, 512)}
+                          thumbUrl={thumbUrl(idx)}
                           clusterLabel={clusterLabel(cluster)}
                           clusterColor={swatch(cluster)}
                           dateLabel={dateOf(idx)}
@@ -807,7 +804,7 @@
                           isReferencePeer={idx === activePeerIndex}
                           pairedKeepName={pairedKeepNameOf(idx)}
                           fit={fitMode}
-                          thumbUrl={thumbUrl(idx, 512)}
+                          thumbUrl={thumbUrl(idx)}
                           clusterLabel={clusterLabel(cluster)}
                           clusterColor={swatch(cluster)}
                           dateLabel={dateOf(idx)}
@@ -853,7 +850,7 @@
                       isReferencePeer={idx === activePeerIndex}
                       pairedKeepName={marked && !removedMode ? pairedKeepNameOf(idx) : null}
                       fit={fitMode}
-                      thumbUrl={thumbUrl(idx, 512)}
+                      thumbUrl={thumbUrl(idx)}
                       clusterLabel={clusterLabel(cluster)}
                       clusterColor={swatch(cluster)}
                       dateLabel={dateOf(idx)}

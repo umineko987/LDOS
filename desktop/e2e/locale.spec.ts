@@ -1,3 +1,4 @@
+import { FakeDatasets } from "./fixtures/datasets";
 import { expect, test } from "./fixtures/test";
 
 test("默认中文，切到英文后不刷新页面，重启后保持", async ({ page }) => {
@@ -23,4 +24,26 @@ test("默认中文，切到英文后不刷新页面，重启后保持", async ({
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.getByText("Dataset workbench")).toBeVisible();
+});
+
+test("紧凑视口在图标轨切换语言，长名称不挤掉阶段、操作或数量", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const id = backend.add({ name: "Long dataset name ".repeat(6), trigger_word: "sample_word_".repeat(8), members: 8 });
+  await backend.install(page);
+  await page.setViewportSize({ width: 880, height: 800 });
+  await page.goto(`/#/datasets/${id}/collect`);
+  const header = page.getByTestId("dataset-header");
+  const rail = page.getByTestId("stage-rail");
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar).toHaveCSS("width", "56px");
+  await sidebar.getByTestId("locale-switch").getByRole("button", { name: "EN" }).click();
+  await expect(header.getByTestId("dataset-export-direct")).toHaveAccessibleName("Go to export");
+  await expect(rail.locator('[data-stage="collect"] [data-count]')).toHaveText("8");
+  await expect(rail.locator('[data-stage="collect"] [data-yield]')).toHaveText("100%");
+  await page.keyboard.press("Control+b");
+  await expect(sidebar).toHaveCSS("width", "208px");
+  await expect(header.getByTestId("dataset-editor")).toBeInViewport({ ratio: 1 });
+  await expect(rail.locator('[data-stage="export"]')).toBeInViewport({ ratio: 1 });
+  expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  expect(await rail.locator("a").evaluateAll((links) => links.every((link) => link.scrollWidth <= link.clientWidth))).toBe(true);
 });

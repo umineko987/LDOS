@@ -1,5 +1,6 @@
 import type { Locator } from "@playwright/test";
 
+import { mockApi } from "./fixtures/api";
 import { FakeDatasets } from "./fixtures/datasets";
 import { mockEvents, sseBody } from "./fixtures/jobs";
 import { expect, test } from "./fixtures/test";
@@ -18,6 +19,8 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await expect(page.getByTestId("dataset-empty")).toBeVisible();
   await page.getByRole("button", { name: "跳过教程" }).click();
   await expect(page.getByTestId("dataset-tutorial")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /新建数据集/ })).toHaveCount(1);
+  await expect(page.getByTestId("dataset-empty").getByTestId("dataset-create")).toBeVisible();
 
   // N 打开新建对话框，焦点在名称上。
   await page.keyboard.press("n");
@@ -53,6 +56,9 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await expect(page.getByTestId("collect-filter").getByRole("button", { name: "全部 24" })).toBeVisible();
 
   // 单击选中第 3 张，Ctrl 加选第 5 张，X 排除。
+  const third = grid.locator('[data-index="2"] img');
+  await expect(third).toHaveJSProperty("naturalWidth", 1);
+  const thirdUrl = await third.getAttribute("src");
   await grid.locator('[data-index="2"]').click();
   await grid.locator('[data-index="4"]').click({ modifiers: ["Control"] });
   await expect(page.getByTestId("collect-selection")).toHaveText("已选 2 张");
@@ -62,6 +68,10 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await expect(rail.locator('[data-stage="collect"] [data-removed]')).toHaveText("−2");
   await expect(grid.locator("[data-stamp]")).toHaveCount(2);
   await expect(grid.locator('[data-index="2"] [data-stamp]')).toHaveText("已排除");
+  // 排除只改变亮度和印章，更新属性不能清掉已加载的图片。
+  await expect(third).toHaveAttribute("src", thirdUrl!);
+  await expect(third).toHaveJSProperty("currentSrc", thirdUrl);
+  await expect(third).toHaveJSProperty("naturalWidth", 1);
   expect(backend.decisions).toEqual([
     { stage: "collect", decision: "exclude", reason: "", asset_ids: ["a2-003", "a2-005"] },
   ]);
@@ -82,8 +92,76 @@ test("新建数据集，导入 24 张图的文件夹，排除 2 张后漏斗剩 
   await expect(card).toHaveCount(1);
   await expect(card).toContainText("角色 A");
   await expect(card.getByTestId("dataset-output")).toHaveText("22");
+  const samples = card.getByTestId("contact-sheet").locator("img");
+  await expect(samples).toHaveCount(3);
+  await expect(samples.nth(2)).toHaveAttribute("src", /\/a2-004\/thumbnail\?size=512$/);
   await expect(card.getByTestId("funnel-chart").locator("[data-stage]")).toHaveCount(5);
   await expect(card.getByTestId("funnel-chart").locator('[data-stage="review"]')).toHaveCount(0);
+});
+
+test("首页只使用摘要的采用版预览，全部排除后不再展示旧封面，旧版摘要仍支持单图", async ({ page }) => {
+  const backend = new FakeDatasets();
+  const active = backend.add({ name: "采用版", members: 3 });
+  const excluded = backend.add({ name: "全部排除", members: 1 });
+  const legacy = backend.add({ name: "旧版摘要", members: 1 });
+  backend.datasets.get(excluded)!.members[0]!.decisions.push({ stage: "clean", decision: "exclude", reason: "", origin: "user" });
+  await backend.install(page);
+  const summary = backend.summary(active);
+  const adopted = `/api/v1/datasets/${active}/assets/${summary.cover_asset_id}/thumbnail?size=256&rev=2`;
+  summary.cover_thumbnail_urls![0] = adopted;
+  summary.stage_outputs.find((item) => item.stage === "export")!.stale = true;
+  const old = backend.summary(legacy);
+  delete old.cover_thumbnail_urls;
+  await mockApi(page, "get", "/api/v1/datasets", { items: [summary, backend.summary(excluded), old] });
+  const detailRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/v1\/datasets\/[^/]+(?:\/members)?$/.test(pathname)) detailRequests.push(pathname);
+  });
+  await page.goto("/");
+
+  const cards = page.getByTestId("dataset-card");
+  await expect(cards).toHaveCount(3);
+  const first = cards.first().locator("img").first();
+  await expect(first).toHaveAttribute("src", new RegExp(`/datasets/${active}/assets/${summary.cover_asset_id}/thumbnail[?]size=512&rev=2$`));
+  await expect(cards.first().getByTestId("dataset-stale")).toHaveText("导出结果已过期");
+  await expect(cards.first().getByTestId("dataset-resume")).toContainText("导出");
+  await expect(cards.nth(1).getByTestId("dataset-output")).toHaveText("0");
+  await expect(cards.nth(1).locator("img")).toHaveCount(0);
+  await expect(cards.last().locator("img")).toHaveCount(1);
+  await cards.nth(1).focus();
+  await page.keyboard.press("j");
+  await expect(cards.last()).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(cards.nth(1)).toBeFocused();
+  expect(detailRequests).toEqual([]);
+
+  // 只变屏幕像素比，不变 CSS 布局。采用版随之升档，版本参数必须保留。
+  const cdp = await page.context().newCDPSession(page);
+  expect(await page.evaluate(() => window.devicePixelRatio)).toBe(1);
+  const frame = await first.boundingBox();
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+  expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+  await expect(first).toHaveAttribute("src", new RegExp(`/datasets/${active}/assets/${summary.cover_asset_id}/thumbnail[?]size=768&rev=2$`));
+  expect(await first.boundingBox()).toEqual(frame);
+  await cdp.detach();
+});
+
+test.describe("高像素密度首页", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("首屏封面直接取高分辨率缩略图", async ({ page }) => {
+    const backend = new FakeDatasets();
+    const id = backend.add({ name: "线稿", members: 3 });
+    await backend.install(page);
+    const cover = backend.summary(id).cover_asset_id;
+    const initial = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === `/api/v1/gallery/assets/${cover}/thumbnail`,
+    );
+    await page.goto("/");
+    expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+    expect(new URL((await initial).url()).searchParams.get("size")).toBe("768");
+  });
 });
 
 test("哈希进度跟着 dataset.updated（reason=hashing）刷新，不轮询", async ({ page }) => {
@@ -170,6 +248,8 @@ test("网格方向键移动焦点，Space 打开查看器，←/→ 翻页，Esc
 
   const grid = page.getByTestId("virtual-grid");
   await expect(grid.getByRole("option")).toHaveCount(30);
+  await expect(grid.getByRole("img", { name: "画风 B-001.png" })).toHaveCSS("object-fit", "contain");
+  await expect(grid.getByRole("img", { name: "画风 B-001.png" })).toHaveAttribute("src", /\/thumbnail\?size=512$/);
   const columns = Number(await grid.getAttribute("data-columns"));
   expect(columns).toBeGreaterThan(1);
   const focused = grid.locator("[data-focused]");
@@ -276,6 +356,7 @@ test("记住上次访问的阶段：首页卡片和 /datasets/[id] 直接落回�
   await page.getByTestId("sidebar").getByRole("link", { name: "数据集" }).click();
   const card = page.getByTestId("dataset-card");
   await expect(card).toHaveAttribute("href", `#/datasets/${id}/tag`);
+  await expect(card.getByTestId("dataset-resume")).toContainText("打标");
   await card.click();
   await expect(page).toHaveURL(new RegExp(`#/datasets/${id}/tag$`));
 

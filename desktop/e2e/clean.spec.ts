@@ -13,11 +13,11 @@ const FLAGS: FakeTriageInit["clean"] = [
   { asset: "a2-013", reasons: ["filter_character"] },
 ];
 
-async function setup(page: Page, init: Omit<FakeTriageInit, "clean"> = {}, models?: ModelItem[]) {
+async function setup(page: Page, init: FakeTriageInit = {}, models?: ModelItem[]) {
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "角色 A", members: 24 });
   await datasets.install(page);
-  const triage = new FakeTriage(datasets, id, { ...init, clean: FLAGS });
+  const triage = new FakeTriage(datasets, id, { clean: FLAGS, ...init });
   await triage.install(page);
   if (models) await mockModelsBackend(page, { models: () => models });
   await page.goto(`/#/datasets/${id}/clean`);
@@ -26,6 +26,81 @@ async function setup(page: Page, init: Omit<FakeTriageInit, "clean"> = {}, model
 
 const removed = (page: Page) => page.getByTestId("stage-rail").locator('[data-stage="clean"] [data-removed]');
 const card = (page: Page, index: number) => page.getByTestId("clean-deck").locator(`[data-testid="deck-card"][data-index="${index}"]`);
+
+test("单张清洗印样按画布放大，保留数据集采用版本的修订号", async ({ page }) => {
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "Revised", members: 1 });
+  const member = datasets.datasets.get(id)!.members[0]!;
+  member.thumbnail_url = `/api/v1/datasets/${id}/assets/${member.asset_id}/thumbnail?size=256&rev=7`;
+  await datasets.install(page);
+  await new FakeTriage(datasets, id, {
+    ready: ["clean"], clean: [{ asset: member.asset_id, reasons: ["rough"] }],
+  }).install(page);
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.goto(`/#/datasets/${id}/clean`);
+  await expect(card(page, 0).locator("img")).toHaveAttribute("src", /\/datasets\/ds1\/assets\/a2-001\/thumbnail\?size=1024&rev=7$/);
+});
+
+test("舒适密度下整批八张原亮度完整显示，确认数量跟随选择和末批", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(() => localStorage.setItem("ldos.density", "comfortable"));
+  await setup(page, {
+    ready: ["clean"],
+    clean: Array.from({ length: 10 }, (_, i) => ({
+      asset: `a2-${String(i + 1).padStart(3, "0")}`,
+      reasons: ["monochrome", "rough"],
+    })),
+  });
+
+  const deck = page.getByTestId("clean-deck");
+  const cards = deck.getByTestId("deck-card");
+  const adopt = page.getByTestId("clean-adopt");
+  await expect(cards).toHaveCount(8);
+  await expect(adopt).toBeInViewport({ ratio: 1 });
+  await expect(adopt).toContainText("保留 0 · 排除 8");
+  await expect(adopt).toContainText("下一组");
+  const sheet = await cards.evaluateAll((buttons) => buttons.map((button) => {
+    const image = button.querySelector("img")!;
+    const caption = button.querySelector('[data-testid="deck-caption"]')!;
+    const style = getComputedStyle(image);
+    return {
+      row: button.getBoundingClientRect().top,
+      fit: style.objectFit,
+      opacity: style.opacity,
+      outside: image.getBoundingClientRect().bottom <= caption.getBoundingClientRect().top,
+    };
+  }));
+  expect(new Set(sheet.map((item) => item.row)).size).toBe(2);
+  for (const proof of sheet) expect(proof).toMatchObject({ fit: "contain", opacity: "1", outside: true });
+  await page.keyboard.press("8");
+  await expect(cards.last()).toHaveAttribute("data-focused", "true");
+  await expect(cards.last()).toBeInViewport({ ratio: 1 });
+  await expect(adopt).toContainText("保留 1 · 排除 7");
+  await page.keyboard.press("Enter");
+  await expect(adopt).toContainText("保留 0 · 排除 2");
+  await expect(adopt).toContainText("确认本组");
+  await expect(adopt).not.toContainText("下一组");
+});
+
+test("英文舒适密度的小窗口同时显示首尾印样和提交栏", async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 680 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ldos.locale", "en");
+    localStorage.setItem("ldos.density", "comfortable");
+  });
+  await setup(page, {
+    ready: ["clean"],
+    clean: Array.from({ length: 8 }, (_, i) => ({ asset: `a2-00${i + 1}`, reasons: ["monochrome", "rough"] })),
+  });
+  await expect(page.getByTestId("clean-adopt")).toContainText("Keep 0 · Exclude 8");
+  await page.keyboard.press("8");
+  await expect(card(page, 7)).toHaveAttribute("data-focused", "true");
+  await expect(card(page, 7)).toHaveAccessibleDescription(/Monochrome.*Rough/);
+  await expect(card(page, 0)).toBeInViewport({ ratio: 1 });
+  await expect(card(page, 7)).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("clean-deckbar")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("clean-adopt")).toContainText("Keep 1 · Exclude 7");
+});
 
 test("按默认勾选运行清洗，标记的图逐批确认：留下两张、剔除两张", async ({ page }) => {
   const triage = await setup(page);

@@ -19,8 +19,6 @@
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import type { DatasetRootCreate } from "#lib/api/queries/datasets.ts";
   import {
-    assetContentPath,
-    assetThumbnailPath,
     invalidateLibrary,
     libraryEntriesQuery,
     libraryKeys,
@@ -36,6 +34,7 @@
     type LibraryAsset,
     type LibrarySearchScope,
   } from "#lib/api/queries/library.ts";
+  import { assetContentPath, assetThumbnailPath } from "#lib/domain/thumbnail.ts";
   import { GridSelection, ThumbCell, VirtualGrid } from "#lib/components/grid/index.ts";
   import AddToDatasetDialog from "#lib/components/library/add-to-dataset-dialog.svelte";
   import AnnotationPanel from "#lib/components/library/annotation-panel.svelte";
@@ -493,7 +492,14 @@
           onpreview={openViewer}
         >
           {#snippet cell({ item })}
-            <ThumbCell src={thumb(item)} alt={item.name} dimmed={item.lifecycle_state !== "active"} />
+            <ThumbCell
+              fit="contain"
+              imageWidth={item.width}
+              imageHeight={item.height}
+              src={thumb(item)}
+              alt={item.name}
+              dimmed={item.lifecycle_state !== "active"}
+            />
           {/snippet}
           {#snippet empty()}
             {#if source.isPending || active.isPending}

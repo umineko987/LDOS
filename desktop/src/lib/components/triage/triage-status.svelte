@@ -45,8 +45,8 @@
   const failure = $derived(summary?.review_error || summary?.run?.error_code || m.triage_failed_unknown());
 </script>
 
-<div class="flex flex-1 justify-center overflow-y-auto px-7 py-10" data-testid="triage-status" data-phase={loading ? "loading" : error ? "error" : phase}>
-  <div class="flex w-full max-w-[560px] flex-col items-start gap-3">
+<div class="min-h-0 flex-1 overflow-y-auto px-6 py-6" data-testid="triage-status" data-phase={loading ? "loading" : error ? "error" : phase}>
+  <div class="mx-auto flex w-full max-w-[680px] flex-col items-start gap-3">
     {#if loading}
       <span class="text-sm text-fg3" role="status">{m.triage_loading()}</span>
     {:else if error}
@@ -63,11 +63,11 @@
       {:else if phase === "expired"}
         <p class="text-sm text-warn" role="alert" data-testid="triage-expired">{m.triage_expired()}</p>
       {:else}
-        <h2 class="text-base font-medium">{title}</h2>
+        <h2 class="text-lg font-semibold">{title}</h2>
       {/if}
-      <p class="text-xs leading-5 text-fg2">{hint}</p>
+      <p class="max-w-[68ch] text-sm leading-5 text-fg2">{hint}</p>
       {@render options?.()}
-      <div class="flex items-center gap-2">
+      <div class="flex w-full items-center gap-2 border-t border-line pt-4">
         <Button variant="primary" onclick={onrun} disabled={busy || !canRun} data-testid="triage-run">
           {#if busy}<LoaderCircleIcon class="animate-spin" />{/if}
           {phase === "idle" ? runLabel : m.triage_rerun()}

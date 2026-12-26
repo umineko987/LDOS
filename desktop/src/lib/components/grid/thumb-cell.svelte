@@ -2,6 +2,8 @@
   import ImageOffIcon from "@lucide/svelte/icons/image-off";
   import type { Snippet } from "svelte";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
+  import type { ThumbnailFit } from "#lib/domain/thumbnail.ts";
   import { cn } from "#lib/utils.ts";
 
   // 缩略图格子的默认内容：铺满的图、四角徽标、可选的印章（例如“已排除”）。
@@ -9,6 +11,9 @@
   let {
     src,
     alt,
+    fit = "cover",
+    imageWidth,
+    imageHeight,
     dimmed = false,
     stamp,
     topLeft,
@@ -20,6 +25,9 @@
     /** 缩略图地址；null 时显示占位图标。 */
     src: string | null;
     alt: string;
+    fit?: ThumbnailFit;
+    imageWidth?: number | null;
+    imageHeight?: number | null;
     /** 变暗（被排除、被去重淘汰）。 */
     dimmed?: boolean;
     /** 居中的状态印章文字。 */
@@ -40,14 +48,13 @@
 
 <div class={cn("relative size-full", className)}>
   {#if src && !failed}
-    <img
-      crossorigin="anonymous"
+    <AdaptiveThumbnail
       {src}
       {alt}
-      loading="lazy"
-      decoding="async"
-      draggable="false"
-      class="size-full object-cover transition-opacity duration-(--t-color) {dimmed ? 'opacity-30' : ''}"
+      {fit}
+      {imageWidth}
+      {imageHeight}
+      class="size-full transition-opacity duration-(--t-color) {dimmed ? 'opacity-30' : ''}"
       onerror={() => (failed = true)}
     />
   {:else}

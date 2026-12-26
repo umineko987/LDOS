@@ -61,7 +61,13 @@ test("来源内查询、全选、预览并写入批量标签，toast 可撤销",
   await query.fill("1girl hat");
   await expect(count(page)).toHaveAttribute("data-count", String(WITH_HAT));
   const title = page.getByTestId("studio-inspector-title");
+  const toggle = page.getByTestId("studio-inspector-toggle");
+  await expect(title).toBeHidden();
+  await expect(toggle).toContainText("批量编辑全部结果");
+  await toggle.click();
   await expect(title).toHaveAttribute("data-scope", "results");
+  await expect(title).toHaveAttribute("data-count", String(WITH_HAT));
+  await expect(page.getByTestId("studio-approve")).toBeEnabled();
 
   await cell(page, 0).click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -73,6 +79,12 @@ test("来源内查询、全选、预览并写入批量标签，toast 可撤销",
 
   const dialog = page.getByTestId("studio-op-dialog");
   await expect(dialog.getByTestId("studio-op-tags")).toHaveValue("hat");
+  const target = dialog.getByTestId("studio-write-scope");
+  await expect(target).toHaveAttribute("data-kind", "source");
+  await expect(target).toContainText("图库实拍");
+  await expect(target).toContainText(`/library/${source.sourceId}`);
+  await expect(target).toContainText("数据集撤销无效");
+  await expect(dialog.getByTestId("studio-op-apply")).toHaveText(`写入原盘 ${WITH_HAT} 个 .txt 文件`);
   await expect(dialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", String(WITH_HAT));
   await expect(dialog.getByTestId("studio-op-samples").locator('[data-diff="removed"]').first()).toContainText("hat");
   const asset_ids = rootAssets.slice(0, WITH_HAT);
@@ -124,6 +136,7 @@ test("Z 撤销来源的批量写入；暂时失败的批次可重试", async ({ 
   await page.goto(review());
   await expect(count(page)).toHaveAttribute("data-count", String(TOTAL));
   const batches = page.getByTestId("studio-history").locator('[data-kind="ops"]');
+  await page.getByTestId("studio-inspector-toggle").click();
 
   async function removeFromAll(tag: string) {
     await cell(page, 0).click();
@@ -196,6 +209,126 @@ test("频率表查询、来源级触发词与黑名单、不带标签筛选", as
   await expect(page.getByTestId("studio-trigger")).toContainText("sks");
   await expect(page.getByTestId("studio-blacklist")).toContainText("solo");
   expect(studio.requests).toEqual([]);
+});
+
+test("1280 网格选图不移动，逐张显示原比例大图和可导航的胶片条", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const longTag = "portrait_" + "detail_".repeat(40);
+  studio.seed(rootAssets[1]!, `${WITH_HAT_TEXT}, ${longTag}`);
+  await install(page);
+  await page.route("**/gallery/assets/*/content", (route) => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="960"><rect width="720" height="960" fill="silver"/></svg>',
+  }));
+  await page.goto(review());
+  const grid = page.getByTestId("virtual-grid");
+  await expect.poll(async () => Number(await grid.getAttribute("data-columns"))).toBeGreaterThanOrEqual(4);
+  const first = cell(page, 0);
+  await expect(first).toBeInViewport();
+  await expect(first.locator("img")).toHaveAttribute("src", /\/gallery\/assets\/[^/]+\/thumbnail\?size=512\b/);
+  const before = await first.boundingBox();
+  await first.click();
+  await expect(page.getByTestId("studio-selection")).toBeVisible();
+  expect(await first.boundingBox()).toEqual(before);
+  await expect(page.getByTestId("studio-inspector")).toBeHidden();
+  await page.keyboard.press("Enter");
+  const canvas = page.getByTestId("studio-canvas");
+  const image = canvas.locator("img");
+  await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(720);
+  await expect(image).toHaveCSS("object-fit", "contain");
+  await expect(image).toHaveCSS("opacity", "1");
+  const art = (await image.boundingBox())!;
+  const frame = (await canvas.boundingBox())!;
+  expect(art.height).toBeGreaterThanOrEqual(500);
+  expect(art.width / art.height).toBeCloseTo(0.75, 2);
+  expect(Math.abs(art.x + art.width / 2 - frame.x - frame.width / 2)).toBeLessThan(1);
+  const inspector = page.getByTestId("studio-inspector");
+  const inspectorWidth = (await inspector.boundingBox())!.width;
+  expect(inspectorWidth).toBeGreaterThanOrEqual(300);
+  expect(inspectorWidth).toBeLessThanOrEqual(320);
+  await expect(page.getByTestId("studio-frequency")).toBeHidden();
+  await expect(page.getByTestId("studio-triage-text")).toBeHidden();
+  await expect(inspector).not.toContainText("1/1");
+  await page.keyboard.press("Shift+?");
+  await expect(page.getByTestId("shortcut-sheet").locator('[data-shortcut="studio.triage.next"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("shortcut-sheet")).toBeHidden();
+  await page.keyboard.press("Control+b");
+  await expect(page.getByTestId("sidebar")).toHaveCSS("width", "208px");
+  await page.keyboard.press("Control+b");
+  await expect(page.getByTestId("sidebar")).toHaveCSS("width", "56px");
+  const strip = page.getByTestId("studio-filmstrip");
+  const second = strip.locator(`[data-asset="${rootAssets[1]}"]`);
+  await expect(second.locator("img")).toHaveAttribute("src", /\/gallery\/assets\/[^/]+\/thumbnail\?size=256\b/);
+  await second.click();
+  await expect(second).toHaveAttribute("aria-current", "true");
+  await expect(page.getByTestId("studio-triage-tags")).toContainText(longTag);
+  await expect(page.getByTestId("studio-triage-position")).toHaveText("2 / 12");
+  await page.getByTestId("studio-triage-view").locator('[data-value="text"]').click();
+  await expect(page.getByTestId("studio-triage-tags")).toBeHidden();
+  await expect(page.getByTestId("studio-triage-text")).toHaveText(`${WITH_HAT_TEXT}, ${longTag}`);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByTestId("studio-triage")).toHaveAttribute("data-asset", rootAssets[0]!);
+  await page.getByRole("button", { name: "下一张", exact: true }).click();
+  await expect(second).toHaveAttribute("aria-current", "true");
+  await page.setViewportSize({ width: 880, height: 600 });
+  await expect(page.getByTestId("studio-triage-add")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("studio-triage-approve")).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => inspector.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const frequency = page.getByTestId("studio-frequency-toggle");
+  await frequency.click();
+  await expect(page.getByTestId("studio-frequency")).toBeVisible();
+  await page.keyboard.press("t");
+  await expect(page.getByTestId("studio-triage-add")).toBeFocused();
+  expect(studio.requests).toEqual([]);
+});
+
+test("同一目录切换导出记录：T 预览明确区分副本、原盘目录和整个来源", async ({ page }) => {
+  source = library.addSource({ name: "训练素材", rootPath: "/archive/images", tree: { "": 1, "成品": 2 } });
+  const folderId = source.directories["成品"]!;
+  const ids = assetIds(folderId);
+  ids.forEach((id) => studio.seed(id, "hat"));
+  await install(page);
+  await page.route("**/api/v1/exports/exp-*", (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-1);
+    return route.fulfill({ json: {
+      export_id: id, status: "succeeded",
+      gallery_location: { source_id: source.sourceId, directory_id: id === "exp-copy" ? folderId : source.rootId },
+    } });
+  });
+  const base = `${review()}?directory=${folderId}`;
+  const dialog = page.getByTestId("studio-op-dialog");
+  const target = dialog.getByTestId("studio-write-scope");
+  async function preview(total: number) {
+    await expect(count(page)).toHaveAttribute("data-count", String(total));
+    await page.keyboard.press("t");
+    const input = page.getByTestId("studio-add");
+    await expect(input).toBeFocused();
+    await input.fill("blue");
+    await input.press("Enter");
+    await expect(dialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", String(total));
+    await expect(target).toContainText("训练素材");
+    await expect(target).toContainText("数据集撤销无效");
+  }
+  await page.goto(`${base}&export=exp-copy`);
+  await preview(2);
+  await expect(target).toHaveAttribute("data-kind", "copy");
+  await expect(target).toContainText("/archive/images/成品");
+  await expect(dialog.getByTestId("studio-op-apply")).toHaveText("修改导出副本的 2 个 .txt 文件");
+  await page.goto(`${base}&export=exp-other`);
+  await expect(dialog).toBeHidden();
+  await preview(2);
+  await expect(target).toHaveAttribute("data-kind", "source");
+  await expect(target).toContainText("/archive/images/成品");
+  await expect(dialog.getByTestId("studio-op-apply")).toHaveText("写入原盘 2 个 .txt 文件");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("studio-gallery-source-scope").click();
+  await preview(3);
+  await expect(target).toHaveAttribute("data-kind", "source");
+  await expect(target).toContainText("/archive/images");
+  await expect(target).not.toContainText("/成品");
+  expect(studio.requests.map(({ body }) => body)).toMatchObject([
+    { dry_run: true, asset_ids: ids }, { dry_run: true, asset_ids: ids }, { dry_run: true },
+  ]);
 });
 
 test("逐张编辑使用版本，Z 按顺序撤销每次改动", async ({ page }) => {
@@ -275,6 +408,12 @@ test("图库子目录仅清理当前描述，预览后仍按原版本写入", as
   await page.getByTestId("prose-dialog").locator('[data-value="cleanup"]').click();
   await page.getByTestId("prose-submit").click();
   await expect(page.getByTestId("prose-samples")).toContainText("a bird, in flight.");
+  const target = page.getByTestId("prose-dialog").getByTestId("studio-write-scope");
+  await expect(target).toHaveAttribute("data-kind", "source");
+  await expect(target).toContainText(`/library/${source.sourceId}/here`);
+  await expect(target).toContainText(".caption");
+  await expect(target).not.toContainText(".txt");
+  await expect(page.getByTestId("prose-submit")).toHaveText("写入原盘 1 个 .caption 文件");
   version = "p2";
   await page.getByTestId("prose-submit").click();
   await expect(page.getByTestId("prose-editor")).toHaveValue("a bird, in flight.");
@@ -345,6 +484,7 @@ test("文件夹审核：保留、回收图和同名 TXT、撤销；失败时不�
 
   await trash.click();
   await expect(triage).toHaveAttribute("data-asset", descendant);
+  await expect(toast(page, "无法将图片移入回收区")).toBeHidden();
   await expect(count(page)).toHaveAttribute("data-count", "2");
   expect(library.writes.at(-1)).toEqual({ method: "POST", path: trashPath, body: { asset_ids: [second] } });
   const operation = library.trashed()[0]!;
@@ -356,6 +496,7 @@ test("文件夹审核：保留、回收图和同名 TXT、撤销；失败时不�
   await undo.click();
   await expect(triage).toHaveAttribute("data-asset", second);
   await expect(count(page)).toHaveAttribute("data-count", "3");
+  await page.getByTestId("studio-triage-view").locator('[data-value="text"]').click();
   await expect(page.getByTestId("studio-triage-text")).toHaveText(pair.content);
   expect(library.writes.at(-1)).toEqual({
     method: "POST", path: `/api/v1/gallery/file-operations/${operation.operation_id}/undo`, body: null,

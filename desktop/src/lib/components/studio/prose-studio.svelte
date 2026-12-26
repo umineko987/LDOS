@@ -24,13 +24,13 @@
   import {useWorkspace} from "../ai/workspace.svelte.ts";
   import RewriteDialog from "./rewrite-dialog.svelte";
   import ProseDialog from "./prose-dialog.svelte";
+  import type { FileTarget, WriteTarget } from "./write-target.ts";
   import { canEditProse, leakagePattern, missingProse, proseEditText } from "./prose.ts";
 
   let {
-    ownerId, gallery = false, items, tags, terms = [], retry, error, initialAsset, locked = $bindable(false),
-  }: {
+    ownerId, fileTarget, datasetName, items, tags, terms = [], retry, error, initialAsset, locked = $bindable(false),
+  }: ({ fileTarget: FileTarget; datasetName?: never } | { datasetName: string; fileTarget?: never }) & {
     ownerId: string;
-    gallery?: boolean;
     items: readonly CaptionItem[] | undefined;
     tags: readonly CaptionItem[];
     terms?: readonly string[];
@@ -40,6 +40,8 @@
     locked?: boolean;
   } = $props();
 
+  const target = $derived<WriteTarget>(fileTarget ?? { kind: "dataset", name: datasetName! });
+  const gallery = $derived(target.kind !== "dataset");
   const workspace = useWorkspace();
   const session = untrack(()=>gallery ? undefined : workspace.textTools(ownerId));
   let rewriteOpen = $state(false);
@@ -177,7 +179,7 @@
       {/if}
       <aside class="flex min-h-0 min-w-0 flex-col border-l border-line bg-bg1/40 max-lg:h-[60%] lg:w-[52%]">
         <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-          <p class="text-xs leading-5 text-fg2">{gallery ? m.prose_gallery_hint() : m.prose_private_hint()}</p>
+          <p class="text-xs leading-5 text-fg2">{target.kind === "copy" ? m.studio_target_copy_undo({ extension: ".caption" }) : gallery ? m.prose_gallery_hint() : m.prose_private_hint()}</p>
           {#if current}
             {@const item = current}
             {@const tagItem = tagMap.get(item.asset_id)}
@@ -236,12 +238,12 @@
 </section>
 
 {#if dialog}
-  <ProseDialog {ownerId} {gallery} items={dialog === "import" ? items ?? [] : targets}
+  <ProseDialog {ownerId} {target} items={dialog === "import" ? items ?? [] : targets}
     importing={dialog === "import"} onclose={() => (dialog = null)}
     onwritten={(result) => feedback.written(result, m.prose_written({ count: result.stats.written }))} />
 {/if}
 
 {#if rewriteOpen && session && items}
-  <RewriteDialog {session} {items} {filtered} {current} {pattern} onclose={()=>rewriteOpen=false}
+  <RewriteDialog datasetName={target.name} {session} {items} {filtered} {current} {pattern} onclose={()=>rewriteOpen=false}
     onwritten={(result)=>feedback.written(result,m.prose_written({count:result.stats.written}))}/>
 {/if}

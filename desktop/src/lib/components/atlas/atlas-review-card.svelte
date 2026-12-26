@@ -6,6 +6,7 @@
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
   import XIcon from "@lucide/svelte/icons/x";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import type { AtlasModel } from "#lib/domain/atlas-model.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
@@ -118,15 +119,13 @@
   >
     <div class="relative aspect-[4/5] w-full overflow-hidden bg-bg0">
       {#if !imageFailed}
-        <img
-          crossorigin="anonymous"
+        <AdaptiveThumbnail
           src={thumbUrl}
+          {fit}
           alt={name}
-          loading="lazy"
-          decoding="async"
           class={cn(
             "size-full transition-opacity duration-(--t-color)",
-            fit === "contain" ? "object-contain p-1" : "object-cover",
+            fit === "contain" && "p-1",
             dimmed && "opacity-55",
           )}
           onerror={() => (imageFailed = true)}

@@ -528,9 +528,7 @@
     return () => { workspace.lens = undefined; };
   });
   const image = useDatasetMedia(() => id);
-  const thumbnailUrl = (index: number) => image(model?.ids[index] ?? "",256);
-  const reviewThumbUrl = (index: number, size: 256 | 512 = 512) =>
-    image(model?.ids[index] ?? "",size);
+  const thumbnailUrl = (index: number) => image(model?.ids[index] ?? "", 256);
   const contentUrl = (index: number) => image(model?.ids[index] ?? "");
   const thumbnailByAssetId = (assetId: string) => image(assetId,256);
 
@@ -987,7 +985,7 @@
         id: assetId,
         name,
         src: contentUrl(idx),
-        thumb: reviewThumbUrl(idx, 512),
+        thumb: thumbnailUrl(idx),
         meta: parts.join(" · "),
       };
     });
@@ -1441,8 +1439,7 @@
         {provenanceByAsset}
         {tagsOf}
         {clusterLabel}
-        thumbUrl={reviewThumbUrl}
-        {contentUrl}
+        thumbUrl={thumbnailUrl}
         onselectqueue={(q) => activateReviewQueue(q)}
         onselectcluster={openReviewForCluster}
         onsubview={(next) => (reviewSubView = next)}

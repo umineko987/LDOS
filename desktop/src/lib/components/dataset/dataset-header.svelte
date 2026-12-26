@@ -35,7 +35,7 @@
   import DatasetDialog from "./dataset-dialog.svelte";
   import TrainingBriefDialog from "./training-brief-dialog.svelte";
 
-  // 数据集标题栏：名称 · 类型 · 触发词 · 训练简报胶囊（点击编辑），右侧菜单里是编辑和删除。阶段轨道放在 children。
+  // 名称和可编辑的训练信息共用首行；阶段轨道放在 children。
   let { dataset, showExport, children }: { dataset: DatasetContext; showExport: boolean; children?: Snippet } = $props();
 
   const api = useApi();
@@ -84,12 +84,10 @@
   });
 
   const briefTone = $derived.by(() => {
-    if (!storedBrief) return "border-line2 bg-bg2 text-fg3";
-    if (storedBrief.unlistedOc) return "border-info/35 bg-info-12 text-info";
-    if (priorTier === "strong") return "border-ok/35 bg-ok-12 text-ok";
-    if (priorTier === "moderate") return "border-info/35 bg-info-12 text-info";
-    if (priorTier === "sparse") return "border-warn/35 bg-warn-12 text-warn";
-    return "border-line2 bg-bg2 text-fg2";
+    if (storedBrief?.unlistedOc || priorTier === "moderate") return "text-info";
+    if (priorTier === "strong") return "text-ok";
+    if (priorTier === "sparse") return "text-warn";
+    return "text-fg3";
   });
 
   const KIND_LABELS = {
@@ -140,36 +138,34 @@
   useOverlay(() => deleteOpen, { id: "dataset-delete" });
 </script>
 
-<header class="flex flex-col border-b border-line bg-bg1/55 px-7 pt-3" data-testid="dataset-header">
-  <div class="flex min-h-control items-center gap-2.5">
-    <h1 class="truncate text-[17px] font-semibold tracking-[-0.01em] text-fg">{dataset.name}</h1>
+<header class="@container flex shrink-0 flex-col border-b border-line bg-bg1" data-testid="dataset-header">
+  <div class="flex h-[calc(var(--control)+16px)] items-center gap-3 border-b border-line px-4 @min-[900px]:px-7">
+    <h1 class="max-w-[44%] truncate text-[16px] leading-6 font-semibold text-fg" title={dataset.name}>{dataset.name}</h1>
     {#if dataset.detail}
-      <span class="flex min-w-0 items-center gap-2 text-xs text-fg3">
+      <div class="flex min-w-60 items-center gap-1 text-xs text-fg2">
         {#if dataset.kind}
-          <span
-            class="flex-none rounded-full border border-line2 bg-bg2 px-2 py-px text-2xs font-medium text-fg2"
-            data-testid="dataset-kind"
-          >
+          <span class="mr-1 shrink-0 border-l border-line2 pl-3 text-fg3" data-testid="dataset-kind">
             {KIND_LABELS[dataset.kind]()}
           </span>
         {/if}
         <button
           type="button"
-          class="max-w-[220px] truncate rounded-md border border-line2/80 bg-bg2/70 px-2 py-0.5 font-mono text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
-          title={m.dataset_trigger_edit()}
+          class="flex h-control min-w-16 max-w-[220px] items-center gap-1.5 rounded-sm px-2 font-mono transition-colors hover:bg-bg3 hover:text-fg active:bg-bg4"
+          title={dataset.triggerWord ? `${m.dataset_trigger_edit()} · ${dataset.triggerWord}` : m.dataset_trigger_edit()}
           data-testid="dataset-trigger"
           onclick={() => edit("trigger")}
         >
-          {dataset.triggerWord || m.dataset_trigger_empty()}
+          <PencilIcon class="size-3 shrink-0 text-fg3" aria-hidden="true" />
+          <span class="truncate">{dataset.triggerWord || m.dataset_trigger_empty()}</span>
         </button>
         <button
           type="button"
-          class="flex max-w-[300px] items-center gap-1.5 rounded-full border border-line2/80 bg-bg2/70 px-2.5 py-0.5 text-2xs text-fg2 transition-colors hover:border-line3 hover:bg-bg3 hover:text-fg"
+          class="flex h-control min-w-20 max-w-[320px] items-center gap-2 rounded-sm px-2 transition-colors hover:bg-bg3 hover:text-fg active:bg-bg4"
           title={m.brief_annotation_edit()}
           data-testid="dataset-brief"
           onclick={() => (briefOpen = true)}
         >
-          <BookOpenIcon class="size-3 shrink-0 text-fg3" aria-hidden="true" />
+          <BookOpenIcon class="size-3.5 shrink-0 text-fg3" aria-hidden="true" />
           {#if storedBrief}
             <span class="truncate text-fg">
               {#if storedBrief.unlistedOc}
@@ -184,7 +180,7 @@
               {/if}
             </span>
             {#if briefBadge}
-              <span class="shrink-0 rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium {briefTone}">
+              <span class="max-w-[55%] shrink-0 truncate text-2xs @max-[900px]:sr-only {briefTone}">
                 {briefBadge}
               </span>
             {/if}
@@ -192,15 +188,15 @@
             <span class="truncate text-fg2">{m.brief_capsule_unset()}</span>
           {/if}
         </button>
-      </span>
-      <div class="ml-auto flex items-center gap-2">
+      </div>
+      <div class="ml-auto flex shrink-0 items-center gap-1">
         {#if showExport}
-          <Button variant="outline" size="sm" href={resolve("/datasets/[id]/export", { id: dataset.id })} data-testid="dataset-export-direct">
-            <DownloadIcon data-icon="inline-start" />{m.dataset_export_direct()}
+          <Button variant="ghost" class="px-2 text-xs" title={m.dataset_export_direct()} href={resolve("/datasets/[id]/export", { id: dataset.id })} data-testid="dataset-export-direct">
+            <DownloadIcon /><span class="@max-[800px]:sr-only">{m.dataset_export_direct()}</span>
           </Button>
         {/if}
-        <Button variant="outline" size="sm" data-testid="dataset-editor" onclick={() => workspace.edit({ dataset_id: dataset.id, name: dataset.name })}>
-          <Brush />{m.ai_studio()}
+        <Button variant="outline" class="px-2 text-xs" title={m.ai_studio()} data-testid="dataset-editor" onclick={() => workspace.edit({ dataset_id: dataset.id, name: dataset.name })}>
+          <Brush /><span class="@max-[800px]:sr-only">{m.ai_studio()}</span>
         </Button>
         <DropdownMenu.Root bind:open={menuOpen}>
           <DropdownMenu.Trigger>

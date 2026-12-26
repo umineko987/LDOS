@@ -173,8 +173,15 @@ export class FakeLibrary {
 
   source(id: string): Source {
     const source = this.sources.get(id)!;
-    const count = this.active((asset) => asset.source_id === id).length;
-    return { ...source, asset_count: count, kept_count: count };
+    const assets = this.active((asset) => asset.source_id === id);
+    return {
+      ...source,
+      asset_count: assets.length,
+      kept_count: assets.length,
+      cover_asset_ids: source.availability === "offline" || !source.root_directory_id
+        ? []
+        : assets.slice(0, 3).map((asset) => asset.asset_id),
+    };
   }
 
   directory(id: string): Directory {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import Segmented from "#lib/components/segmented.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
@@ -406,11 +407,11 @@
       data-testid="atlas-tooltip"
       data-asset={model.ids[hoverAt.index]}
     >
-      <img
-        crossorigin="anonymous"
+      <AdaptiveThumbnail
         src={thumbnailUrl(hoverAt.index)}
+        fit="cover"
         alt=""
-        class="aspect-square w-full rounded-sm bg-bg3 object-cover"
+        class="aspect-square w-full rounded-sm bg-bg3"
         onerror={(event) => ((event.currentTarget as HTMLImageElement).style.visibility = "hidden")}
       />
       {#if model.names[hoverAt.index]}

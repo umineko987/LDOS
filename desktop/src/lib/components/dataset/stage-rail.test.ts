@@ -44,4 +44,17 @@ describe("stage-rail", () => {
     expect(atlasMatch![0]).not.toContain("data-removed");
     expect(atlasMatch![0]).not.toContain("scaleX(");
   });
+
+  it("keeps stale stage counts and separates the local drop from cumulative yield", async () => {
+    const stages = railStages([
+      { stage: "collect", input: 20, output: 16, excluded: 4, approved: 0, input_digest: "a", status: "idle", stale: false, last_run: null },
+      { stage: "clean", input: 16, output: 12, excluded: 4, approved: 0, input_digest: "b", status: "succeeded", stale: true, last_run: null },
+    ]);
+    const { body } = await render(StageRail, { props: { id: "ds-1", current: "clean", stages } });
+    const clean = body.match(/<a[^>]*data-stage="clean"[\s\S]*?<\/a>/)?.[0];
+    expect(clean).toContain('data-status="stale"');
+    expect(clean).toMatch(/data-count[^>]*>12</);
+    expect(clean).toMatch(/data-removed[^>]*>−4</);
+    expect(clean).toMatch(/data-yield[^>]*>60%</);
+  });
 });

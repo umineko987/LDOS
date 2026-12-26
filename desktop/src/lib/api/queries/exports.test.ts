@@ -148,6 +148,61 @@ describe("datasetExportsQuery", () => {
     expect(interval({ state: { data: undefined } })).toBe(false);
   });
 
+  it.each(["succeeded", "failed", "interrupted", "cancelled"] as const)(
+    "refreshes the visible rail on %s without SSE or a count change, not on progress",
+    async (terminal) => {
+      let item = record({ status: "queued" });
+      const { api } = fakeApi(() => ({ status: 200, body: { items: [item] } }));
+      const client = newClient();
+      const history = datasetExportsQuery(api, "d1");
+      const queryKey = datasetKeys.detail("d1");
+      const detail = (status: string) => ({
+        funnel: [{ stage: "export", output: 4, status, last_run: { ref_id: "e1" } }],
+      });
+      const queryFn = vi.fn(async () => detail(item.status === "interrupted" ? "failed" : item.status));
+      client.setQueryData(queryKey, detail("running"));
+      const unsubscribe = new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity }).subscribe(() => {});
+      try {
+        await client.fetchQuery(history);
+        item = record({ staged_items: 3 });
+        await client.fetchQuery(history);
+        expect(queryFn).not.toHaveBeenCalled();
+        item = record({ status: terminal });
+        await client.fetchQuery(history);
+        await vi.waitFor(() => expect(client.getQueryData(queryKey)).toEqual(detail(terminal === "interrupted" ? "failed" : terminal)));
+        await client.fetchQuery(history);
+        expect(queryFn).toHaveBeenCalledTimes(1);
+      } finally {
+        unsubscribe();
+        client.clear();
+      }
+    },
+  );
+
+  it.each(["running", "succeeded"])("joins an in-flight SSE detail refresh returning %s", async (status) => {
+    const client = newClient();
+    const queryKey = datasetKeys.detail("d1");
+    const detail = (state: string) => ({ funnel: [{ stage: "export", status: state, last_run: { ref_id: "e1" } }] });
+    const pending = Promise.withResolvers<string>();
+    const queryFn = vi.fn(async () => detail("succeeded")).mockReturnValueOnce(pending.promise.then(detail));
+    client.setQueryData(queryKey, detail("running"));
+    client.setQueryData(exportKeys.list("d1"), [record()]);
+    const unsubscribe = new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity }).subscribe(() => {});
+    try {
+      const sse = client.invalidateQueries({ queryKey });
+      const { api } = fakeApi(() => ({ status: 200, body: { items: [record({ status: "succeeded" })] } }));
+      await client.fetchQuery(datasetExportsQuery(api, "d1"));
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      pending.resolve(status);
+      await sse;
+      await vi.waitFor(() => expect(client.getQueryData(queryKey)).toEqual(detail("succeeded")));
+      expect(queryFn).toHaveBeenCalledTimes(status === "running" ? 2 : 1);
+    } finally {
+      unsubscribe();
+      client.clear();
+    }
+  });
+
   it("refreshes the gallery source list when an active export succeeds without SSE", async () => {
     let status: DatasetExport["status"] = "running";
     const source = { source_id: "copy", display_name: "10_miku", asset_count: 4 };
@@ -238,6 +293,26 @@ describe("缓存", () => {
       ["e2", "running"],
       ["e1", "succeeded"],
     ]);
+  });
+
+  it("refreshes only the affected header on start, immediate cancellation and resume", () => {
+    const client = newClient();
+    const key = datasetKeys.detail("d1");
+    const other = datasetKeys.detail("d2");
+    client.setQueryData(other, { funnel: [] });
+    client.setQueryData(key, { funnel: [] });
+    upsertExport(client, record({ status: "queued" }));
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    client.setQueryData(key, { funnel: [{ stage: "export", status: "running", last_run: { ref_id: "e1" } }] });
+    upsertExport(client, record({ status: "cancelled" }));
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+
+    client.setQueryData(exportKeys.list("d1"), [record({ status: "interrupted", resumable: true })]);
+    client.setQueryData(key, { funnel: [{ stage: "export", status: "failed", last_run: { ref_id: "e1" } }] });
+    upsertExport(client, record({ status: "queued" }));
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+    client.clear();
   });
 
   it("invalidateExports 只让这个数据集的历史失效", async () => {

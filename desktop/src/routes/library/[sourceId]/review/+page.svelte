@@ -8,6 +8,6 @@
   const exportId = $derived(galleryStudioExportId(page.url.hash));
 </script>
 
-{#key JSON.stringify([sourceId, directoryId])}
+{#key JSON.stringify([sourceId, directoryId, exportId])}
   <GalleryStudio {sourceId} {directoryId} {exportId} />
 {/key}

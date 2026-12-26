@@ -171,7 +171,35 @@ export class FakeExports {
       ...rest,
     };
     this.records.unshift(record);
+    this.updateRun(record);
     return record;
+  }
+
+  private updateRun(record: ExportRecord) {
+    const { runs } = this.dataset();
+    const previous = runs.find((run) => run.stage === "export" && run.ref_id === record.export_id);
+    const status = record.status === "queued" ? "running" : record.status === "interrupted" ? "failed" : record.status;
+    const result = {
+      status,
+      error_code: record.error_code ?? "",
+      stats: { export_id: record.export_id, ...(status === "succeeded" ? { exported: record.total_items } : {}) },
+      updated_at: record.finished_at ?? record.updated_at,
+      finished_at: status === "running" ? null : record.finished_at ?? record.updated_at,
+    } as const;
+    if (previous?.status === "running") {
+      Object.assign(previous, result);
+      return;
+    }
+    // A resume creates a new run against the original frozen selection.
+    runs.unshift({
+      ...result,
+      stage: "export",
+      run_id: `run-export-${runs.length + 1}`,
+      dataset_id: this.datasetId,
+      ref_id: record.export_id,
+      input_digest: previous?.input_digest ?? this.datasets.funnel(this.datasetId).stages.find((row) => row.stage === "export")!.input_digest,
+      created_at: record.updated_at,
+    });
   }
 
   private advance(): void {
@@ -184,6 +212,7 @@ export class FakeExports {
         record.status = "succeeded";
         record.finished_at = TIME + 100;
         this.existing.add(record.folder_name);
+        this.updateRun(record);
       }
     }
   }
@@ -209,12 +238,14 @@ export class FakeExports {
       const record = this.records.find((item) => item.export_id === exportId(request));
       if (!record) return { status: 404, body: errorEnvelope("export_not_found", "导出不存在") };
       Object.assign(record, { status: "cancelled", resumable: false, finished_at: TIME + 100 });
+      this.updateRun(record);
       return { body: { ...record } };
     });
     await mockApi(page, "post", "/api/v1/exports/{export_id}/resume", (request) => {
       const record = this.records.find((item) => item.export_id === exportId(request));
       if (!record?.resumable) return { status: 409, body: errorEnvelope("export_not_resumable", "这次导出不能续传") };
       Object.assign(record, { status: "running", resumable: false, error_code: null, finished_at: null });
+      this.updateRun(record);
       return { body: { ...record } };
     });
   }

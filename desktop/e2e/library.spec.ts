@@ -15,8 +15,14 @@ function grid(page: Page) {
 test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回到上一层", async ({ page }) => {
   const library = new FakeLibrary();
   const source = library.addSource({ name: "角色图", rootPath: "/mnt/art/characters", tree: { "": 3, a: 5, "a/b": 2 } });
-  library.addSource({ name: "旧硬盘", rootPath: "/mnt/old-disk/art", availability: "offline", lastScannedAt: null });
+  library.addSource({ name: "旧硬盘", rootPath: "/mnt/old-disk/art", tree: { "": 1 }, availability: "offline", lastScannedAt: null });
   await library.install(page);
+  await page.route((url) => url.pathname === `/api/v1/gallery/assets/${source.rootId}-a001/thumbnail`, (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="64"><rect width="256" height="64" fill="silver"/></svg>',
+    }),
+  );
   await page.goto("/#/library");
 
   const rows = page.getByTestId("library-sources").locator("[data-source]");
@@ -25,9 +31,16 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await expect(first).toHaveAttribute("data-state", "available");
   await expect(first.getByTestId("library-source-path")).toHaveText("/mnt/art/characters");
   await expect(first.getByTestId("library-source-count")).toHaveText("10 张图片");
+  const samples = first.getByTestId("contact-sheet").locator("img");
+  await expect(samples).toHaveCount(3);
+  // 相同竖格里，首张 4:1 的横幅要按整张图覆盖格高后的长边选档。
+  for (const [index, size] of [1024, 256, 256].entries()) {
+    await expect(samples.nth(index)).toHaveAttribute("src", new RegExp(`/gallery/assets/${source.rootId}-a00${index + 1}/thumbnail[?]size=${size}$`));
+  }
   const offline = rows.filter({ hasText: "旧硬盘" });
   await expect(offline.getByTestId("library-source-path")).toHaveText("/mnt/old-disk/art");
   await expect(offline.getByTestId("library-source-state")).toHaveText("离线");
+  await expect(offline.getByTestId("contact-sheet").locator("img")).toHaveCount(0);
   await expect(offline).toContainText("尚未扫描");
   await expect(offline.getByTestId("library-relink")).toBeVisible();
 
@@ -37,6 +50,12 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await expect(page.getByTestId("library-directory-path")).toHaveText("/mnt/art/characters");
   await expect(grid(page).getByRole("option")).toHaveCount(3);
   await expect(page.getByTestId("library-count")).toHaveText("3 张图片");
+  // 横幅放进竖格也要完整显示，不能像来源封面那样裁掉两侧。
+  const landscape = grid(page).getByRole("img", { name: "root-001.png" });
+  await expect(landscape).toHaveJSProperty("naturalWidth", 256);
+  await expect(landscape).toHaveJSProperty("naturalHeight", 64);
+  await expect(landscape).toHaveCSS("object-fit", "contain");
+  await expect(grid(page).getByRole("img", { name: "root-002.png" })).toHaveAttribute("src", /\/thumbnail\?size=512$/);
 
   // 子文件夹 a，再进 b；面包屑和实际位置跟着变。
   await page.getByTestId("library-folders").getByRole("link", { name: /^a/ }).click();
@@ -79,6 +98,67 @@ test("来源列表 → 打开文件夹 → 查看器里改 TXT，Backspace 回�
   await expect(page).toHaveURL(new RegExp(`#/library/${source.sourceId}$`));
   await page.keyboard.press("Backspace");
   await expect(page).toHaveURL(/#\/library$/);
+});
+
+test("图库往返滚动时，重叠区域已经加载的整行缩略图保持可见", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "速写", tree: { "": 70 } });
+  await library.install(page);
+  await page.goto(`/#/library/${source.sourceId}`);
+  const gallery = grid(page);
+  await expect(gallery.locator('[data-index="0"] img')).toBeVisible();
+  const columns = Number(await gallery.getAttribute("data-columns"));
+  expect(columns).toBeGreaterThan(1);
+  const row = gallery.locator(Array.from({ length: columns }, (_, i) => `[data-index="${2 * columns + i}"] img`).join(", "));
+  const loaded = () => row.evaluateAll((images) => images.map((image) =>
+    image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0 && image.src === image.currentSrc
+      ? image.getAttribute("src")
+      : null,
+  ));
+  await expect(row.first()).toBeInViewport({ ratio: 1 });
+  await expect.poll(loaded).toEqual(Array.from({ length: columns }, () => expect.stringContaining("/thumbnail?size=")));
+  const before = await loaded();
+
+  for (const top of [352, 0]) {
+    await gallery.evaluate((node, offset) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      node.addEventListener("scrollend", () => resolve(), { once: true });
+      node.scrollTop = offset;
+      return promise;
+    }, top);
+    await expect.poll(() => gallery.evaluate((node) => node.scrollTop)).toBe(top);
+    const entering = gallery.locator(`[data-index="${top ? 4 * columns : 0}"] img`);
+    await expect(entering).toBeInViewport();
+    await expect(entering).toHaveJSProperty("naturalWidth", 1);
+    await expect(row.first()).toBeInViewport({ ratio: 1 });
+    await expect.poll(loaded).toEqual(before);
+  }
+});
+
+test("未滚到的来源不下载，进入来源后大图请求失败仍显示同一张已加载的缩略图", async ({ page }) => {
+  const library = new FakeLibrary();
+  const source = library.addSource({ name: "预览", tree: { "": 3 } });
+  for (let index = 0; index < 8; index++) library.addSource({ name: `归档 ${index}`, tree: { "": 3 } });
+  const last = library.addSource({ name: "远处的来源", tree: { "": 3 } });
+  await library.install(page);
+  const unseen: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes(`/assets/${last.rootId}-`)) unseen.push(request.url());
+  });
+  const path = `/api/v1/gallery/assets/${source.rootId}-a001/thumbnail`;
+  const upgrade = (url: URL) => url.pathname === path && url.searchParams.get("size") === "512";
+  await page.route(upgrade, (route) => route.fulfill({ status: 404 }));
+  await page.goto("/#/library");
+  const open = page.getByRole("link", { name: "预览", exact: true });
+  await expect(open.locator("img").first()).toHaveJSProperty("naturalWidth", 1);
+  expect(unseen).toEqual([]);
+  const failed = page.waitForResponse((response) => upgrade(new URL(response.url())));
+  await open.click();
+  await failed;
+  await expect(grid(page).getByRole("img", { name: "root-002.png" })).toHaveAttribute("src", /\/thumbnail\?size=512$/);
+  const retained = grid(page).getByRole("img", { name: "root-001.png" });
+  await expect(retained).toHaveAttribute("src", new RegExp(`${path}[?]size=256$`));
+  await expect(retained).toHaveJSProperty("naturalWidth", 1);
 });
 
 test("TXT 保存回包保留后来编辑，冲突后用重读版本继续保存", async ({ page }) => {
@@ -668,5 +748,7 @@ test("离线来源可以重新关联，移出来源要确认", async ({ page }) 
   await expect(confirm.getByRole("checkbox")).toHaveCount(0);
   await confirm.getByTestId("library-remove-confirm").click();
   await expect(page.getByTestId("library-empty")).toBeVisible();
+  await expect(page.getByRole("button", { name: "添加文件夹" })).toHaveCount(1);
+  await expect(page.getByTestId("library-empty").getByTestId("library-add")).toBeVisible();
   expect(library.writes.at(-1)?.path).toBe(`/api/v1/gallery/sources/${offline.sourceId}?delete_files=false`);
 });

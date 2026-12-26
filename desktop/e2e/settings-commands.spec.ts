@@ -11,6 +11,18 @@ async function runCommand(page: Page, id: string, label: string | RegExp) {
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
 }
 
+test("命令面板仍可直接打开网络和偏好，两者各自高亮", async ({ page }) => {
+  await page.goto("/#/settings");
+  await expect(page.getByTestId("preferences")).toBeVisible();
+  const tabs = page.getByRole("navigation", { name: "设置分区" });
+  await runCommand(page, "nav.settings.network", "设置 › 网络");
+  await expect(page).toHaveURL(/#\/settings\/network$/);
+  await expect(tabs.getByRole("link", { name: "网络" })).toHaveAttribute("aria-current", "page");
+  await runCommand(page, "nav.settings.preferences", "设置 › 偏好");
+  await expect(page).toHaveURL(/#\/settings\/preferences$/);
+  await expect(tabs.getByRole("link", { name: "偏好" })).toHaveAttribute("aria-current", "page");
+});
+
 test("命令面板：切换减少动效、密度和界面语言", async ({ page }) => {
   await page.goto("/#/settings/preferences");
   await expect(page.getByTestId("preferences")).toBeVisible();

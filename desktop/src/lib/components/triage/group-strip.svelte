@@ -4,37 +4,36 @@
   import { cn } from "#lib/utils.ts";
 
   // 组进度条：每组一小段，当前组最亮，已定夺的次之。组很多时只画当前组附近的一段（DOM 预算）。
-  const WINDOW = 60;
-
-  let { state, ongoto }: { state: TriageState; ongoto: (group: number) => void } = $props();
+  let { state: triage, total, ongoto }: { state: TriageState; total: number; ongoto: (group: number) => void } = $props();
+  let width = $state(0);
+  const capacity = $derived(Math.max(1, Math.min(60, Math.floor(width / 20))));
 
   const range = $derived.by(() => {
-    const total = state.groups.length;
-    const start = Math.max(0, Math.min(state.group - WINDOW / 2, total - WINDOW));
-    return { start, end: Math.min(total, start + WINDOW) };
+    const start = Math.max(0, Math.min(triage.group - Math.floor(capacity / 2), triage.groups.length - capacity));
+    return { start, end: start + capacity };
   });
-  const visible = $derived(state.groups.slice(range.start, range.end));
+  const visible = $derived(triage.groups.slice(range.start, range.end));
 </script>
 
-<div class="flex flex-wrap gap-1" role="group" aria-label={m.triage_strip()} data-testid="triage-strip">
+<div class="flex min-w-12 flex-1 items-center" bind:clientWidth={width} role="group" aria-label={m.triage_strip()} data-testid="triage-strip">
   {#each visible as group, offset (group.id)}
     {@const index = range.start + offset}
-    {@const status = groupStatus(state, group.id)}
+    {@const status = groupStatus(triage, group.id)}
+    {@const current = index === triage.group}
+    {@const label = `${m.triage_group_counter({ n: index + 1, total })} · ${status === "pending" ? m.triage_group_pending() : status === "changed" ? m.triage_group_changed() : m.triage_group_decided()}`}
     <button
       type="button"
-      tabindex="-1"
-      class={cn(
-        "h-1.5 rounded-full transition-[background-color,width] duration-(--t-color)",
-        index === state.group
-          ? "w-7 bg-fg"
-          : status === "pending"
-            ? "w-4 bg-line2 hover:bg-line3"
-            : "w-4 bg-ok/70 hover:bg-ok",
-      )}
-      title={m.triage_group_counter({ n: index + 1, total: state.groups.length })}
-      aria-label={m.triage_group_counter({ n: index + 1, total: state.groups.length })}
-      aria-current={index === state.group || undefined}
+      class="group flex h-control w-5 items-center justify-center"
+      title={label}
+      aria-label={label}
+      aria-current={current || undefined}
       onclick={() => ongoto(index)}
-    ></button>
+    >
+      <span class={cn(
+        "w-4 transition-colors group-hover:bg-fg",
+        current ? "h-2 bg-gold" : "h-1",
+        !current && (status === "pending" ? "bg-line3" : status === "changed" ? "bg-warn" : "bg-ok"),
+      )}></span>
+    </button>
   {/each}
 </div>

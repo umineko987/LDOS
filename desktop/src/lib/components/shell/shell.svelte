@@ -25,7 +25,7 @@
   import { createJobToasts } from "./job-toasts.ts";
   import { navCommands, type NavLink } from "./nav.ts";
   import ShortcutSheet from "./shortcut-sheet.svelte";
-  import { setShell, ShellState } from "./shell-state.svelte.ts";
+  import { GALLERY_REVIEW_ROUTE, setShell, ShellState } from "./shell-state.svelte.ts";
   import Sidebar from "./sidebar.svelte";
 
   // 外壳：侧栏 + 页面 + 浮层。启动门就绪后才挂载，所以这里的 Api 一定可用。
@@ -35,13 +35,19 @@
   // svelte-ignore state_referenced_locally
   setApi(api);
   const workspace = setWorkspace(new WorkspaceState());
+  const shell = setShell(new ShellState(page.route.id));
+  const sidebarWidth = $derived(shell.sidebarCollapsed ? 56 : 208);
+  const reviewingGallery = $derived(page.route.id === GALLERY_REVIEW_ROUTE);
+  // 图库审查的右下角是保留和回收操作，底部是胶片条。通知与可撤销提示共用画布左下方。
+  const toastOffset = $derived(reviewingGallery && !workspace.open ? { left: sidebarWidth + 16, bottom: 80 } : undefined);
+
   afterNavigate(() => {
+    shell.enterRoute(page.route.id);
     const pending = workspace.request;
     if (pending && location.hash.split("?")[0] !== guideRoute(pending.to, pending.dataset)) {
       workspace.request = null;
     }
   });
-  const shell = setShell(new ShellState());
   const bus = setEvents(createEventBus());
   const jobs = setJobs(new LiveJobs());
   const queryClient = useQueryClient();
@@ -165,16 +171,15 @@
 </script>
 
 <div
-  class="grid h-screen {shell.sidebarCollapsed ? 'grid-cols-[56px_minmax(0,1fr)]' : 'grid-cols-[208px_minmax(0,1fr)]'}"
+  class="grid h-screen grid-rows-[minmax(0,1fr)]"
+  style:grid-template-columns="{sidebarWidth}px minmax(0,1fr)"
   data-shell
   data-sidebar={shell.sidebarCollapsed ? "collapsed" : "expanded"}
 >
   <Sidebar />
-  <div class="flex min-h-0 min-w-0">
-    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg0">
-      {@render children()}
-    </main>
-  </div>
+  <main class="flex min-h-0 min-w-0 flex-col bg-bg0">
+    {@render children()}
+  </main>
 </div>
 <Sheet.Root open={workspace.open} onOpenChange={open => workspace.open = open}>
   <Sheet.Content side="right" class="w-[min(420px,96vw)] gap-0 p-0 sm:max-w-[420px]" data-testid="inspection-drawer" showCloseButton={false}>
@@ -187,4 +192,8 @@
 <ShortcutSheet bind:open={shell.shortcutsOpen} />
 <ActivityDrawer bind:open={shell.activityOpen} />
 {#if workspace.editor}<Editor context={workspace.editor} />{/if}
-<Toaster position={workspace.open ? "bottom-left" : "bottom-right"} />
+<Toaster
+  position={workspace.open || reviewingGallery ? "bottom-left" : "bottom-right"}
+  offset={toastOffset}
+  containerAriaLabel={m.shell_notifications()}
+/>

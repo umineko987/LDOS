@@ -15,16 +15,19 @@
   import { m } from "#lib/paraglide/messages.js";
   import { usePlatform } from "#lib/platform/context.ts";
   import ProseDiff from "./prose-diff.svelte";
+  import WriteScope from "./write-scope.svelte";
+  import { writeAction, type WriteTarget } from "./write-target.ts";
 
-  let { ownerId, gallery, importing, items, onclose, onwritten }: {
+  let { ownerId, target, importing, items, onclose, onwritten }: {
     ownerId: string;
-    gallery: boolean;
+    target: WriteTarget;
     importing: boolean;
     items: readonly CaptionItem[];
     onclose: () => void;
     onwritten: (result: CaptionBatchResult) => Promise<void>;
   } = $props();
 
+  const gallery = $derived(target.kind !== "dataset");
   const api = useApi();
   const platform = usePlatform();
   let format = $state<ProseImportRequest["format"]>("caption");
@@ -92,12 +95,13 @@
 </script>
 
 <Dialog.Root open onOpenChange={(open) => { if (!open && !busy) onclose(); }}>
-  <Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-[640px]" data-testid="prose-dialog" showCloseButton={!busy}
+  <Dialog.Content class="top-[6vh] max-h-[88vh] grid-cols-1 gap-3 overflow-y-auto bg-bg1 p-5 sm:max-w-[640px]" data-testid="prose-dialog" showCloseButton={!busy}
     escapeKeydownBehavior={busy ? "ignore" : "close"} interactOutsideBehavior={busy ? "ignore" : "close"}>
     <Dialog.Header>
       <Dialog.Title>{importing ? m.prose_import() : m.prose_batch()}</Dialog.Title>
-      <Dialog.Description>{importing ? m.prose_import_hint() : gallery ? m.prose_gallery_hint() : m.prose_private_hint()}</Dialog.Description>
+      <Dialog.Description class="text-xs text-fg2">{importing ? m.prose_import_hint() : m.studio_op_hint()}</Dialog.Description>
     </Dialog.Header>
+    <WriteScope {target} extension=".caption" />
     <form class="flex min-w-0 flex-col gap-4 text-sm" onsubmit={submit}>
       <fieldset class="flex min-w-0 flex-col items-start gap-3" disabled={busy || !!preview}>
         {#if importing}
@@ -162,7 +166,7 @@
         {/if}
         <Button type="submit" variant={gallery && preview ? "destructive" : "primary"}
           disabled={busy || (preview ? !changes || (importing && !preview.imported?.preview_token) : !valid)} data-testid="prose-submit">
-          {preview ? m.prose_apply({ count: changes }) : m.prose_preview()}
+          {preview ? writeAction(target, changes, ".caption") : m.prose_preview()}
         </Button>
       </Dialog.Footer>
     </form>

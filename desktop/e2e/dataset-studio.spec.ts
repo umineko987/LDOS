@@ -14,9 +14,13 @@ const cell = (page: Page, index: number) => page.getByTestId("virtual-grid").loc
 const toast = (page: Page, text: string) => page.locator("[data-sonner-toast]").filter({ hasText: text });
 
 test("打标写入后直达标签工作室，自动继承 6 色词表、安全批量/逐张编辑与撤销", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   const datasets = new FakeDatasets();
   const id = datasets.add({ name: "studio-ds", members: TOTAL, trigger_word: "sks" });
   await datasets.install(page);
+  await page.route("**/datasets/*/assets/*/content", (route) => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="960"><rect width="720" height="960" fill="silver"/></svg>',
+  }));
 
   const tagger = new FakeTagger();
   tagger.models[0] = {
@@ -84,12 +88,25 @@ test("打标写入后直达标签工作室，自动继承 6 色词表、安全�
   await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", String(TOTAL));
 
   // 全选并批量删除 hat（走数据集 /captions/ops，不含图库保留按钮）。
+  const grid = page.getByTestId("virtual-grid");
+  await expect.poll(async () => Number(await grid.getAttribute("data-columns"))).toBeGreaterThanOrEqual(4);
+  await expect(page.getByTestId("studio-inspector")).toBeHidden();
+  const before = await cell(page, 0).boundingBox();
   await cell(page, 0).click();
   await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.getByTestId("studio-selection")).toContainText("已选 6 张");
+  expect(await cell(page, 0).boundingBox()).toEqual(before);
+  await page.getByTestId("studio-inspector-toggle").click();
+  await expect(page.getByTestId("studio-inspector-title")).toHaveAttribute("data-count", String(TOTAL));
   await expect(page.getByTestId("studio-approve")).toHaveCount(0);
   await page.getByTestId("studio-tags-partial").locator('[data-tag="hat"] [data-action="remove"]').click();
   const opDialog = page.getByTestId("studio-op-dialog");
   await expect(opDialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", "4");
+  const scope = opDialog.getByTestId("studio-write-scope");
+  await expect(scope).toHaveAttribute("data-kind", "dataset");
+  await expect(scope).toContainText("studio-ds");
+  await expect(scope).toContainText("原盘和已导出的副本不变");
+  await expect(opDialog.getByTestId("studio-op-apply")).toHaveText("仅更新本集 4 张标注");
   await opDialog.getByTestId("studio-op-apply").click();
   await expect(opDialog).toBeHidden();
   expect(captions.tags(assetId(0))).not.toContain("hat");
@@ -104,6 +121,14 @@ test("打标写入后直达标签工作室，自动继承 6 色词表、安全�
   await page.keyboard.press("Enter");
   const triage = page.getByTestId("studio-triage");
   await expect(triage).toBeVisible();
+  const image = page.getByTestId("studio-canvas").locator("img");
+  await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalHeight)).toBe(960);
+  await expect(image).toHaveCSS("object-fit", "contain");
+  await expect(image).toHaveCSS("opacity", "1");
+  const art = (await image.boundingBox())!;
+  expect(art.height).toBeGreaterThanOrEqual(500);
+  expect(art.width / art.height).toBeCloseTo(0.75, 2);
+  await expect(page.getByTestId("studio-frequency")).toBeHidden();
   await expect(page.getByTestId("studio-triage-approve")).toHaveCount(0);
   await expect(page.getByTestId("studio-gallery-trash")).toHaveCount(0);
   await page.keyboard.press("t");
@@ -226,6 +251,9 @@ test("导入 LabelFlow 时展示跳过的记录，确认沿用预览令牌且可
   await expect(page.getByTestId("prose-stats")).toContainText("未匹配 3 条 · 重名歧义 2 条 · 跳过布局记录 4 条 · 跳过标签记录 5 条");
   await expect(page.getByTestId("prose-samples")).toContainText(imported);
   await expect(page.getByTestId("prose-path")).toBeDisabled();
+  await expect(dialog.getByTestId("studio-write-scope")).toContainText("import");
+  await expect(dialog.getByTestId("studio-write-scope")).toContainText(".caption");
+  await expect(page.getByTestId("prose-submit")).toHaveText("仅更新本集 1 条描述");
   expect(text).toBe("");
   await page.getByTestId("prose-submit").click();
   await expect(page.getByTestId("prose-editor")).toHaveValue(imported);
@@ -310,6 +338,37 @@ test("尚未运行打标时直接切到标签工作室：优雅降级且不崩�
   await page.getByTestId("studio-query").fill("cat:character");
   await expect(page.getByTestId("studio-query-errors")).toContainText("暂无打标词表");
   await expect(page.getByTestId("studio-count")).toHaveAttribute("data-count", "3");
+});
+
+test("矮窗口下优先显示词频，展开黑名单时可完整操作输入框并保留草稿", async ({ page }) => {
+  await page.setViewportSize({ width: 880, height: 680 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ldos.locale", "en");
+    localStorage.setItem("ldos.density", "comfortable");
+  });
+  const datasets = new FakeDatasets();
+  const id = datasets.add({ name: "Evening", members: 3, trigger_word: "evening" });
+  await datasets.install(page);
+  const tagger = new FakeTagger();
+  const captions = new FakeCaptions(datasets);
+  for (let i = 0; i < 3; i++) captions.set(assetId(i), "evening, lake, sky, sail, sunset, water, clouds, trees, mountains");
+  await tagger.install(page, datasets);
+  await captions.install(page, tagger);
+  await page.goto(`/#/datasets/${id}/tag`);
+  await page.getByTestId("tag-view-mode").locator('[data-value="studio"]').click();
+  const toggle = page.getByTestId("studio-blacklist-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("studio-frequency").locator('[data-category="general"] [data-tag]').nth(2)).toBeInViewport({ ratio: 1 });
+  await cell(page, 0).click();
+  await toggle.click();
+  const input = page.getByTestId("studio-blacklist").getByRole("textbox");
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await input.fill("unsaved");
+  await toggle.press("Enter");
+  await expect(input).toBeHidden();
+  await toggle.press("Enter");
+  await expect(input).toHaveValue("unsaved");
+  await expect(input).toBeInViewport({ ratio: 1 });
 });
 
 test("数据集标签工作室黑名单持久化到 config 并与导出页同步", async ({ page }) => {
@@ -408,6 +467,16 @@ test("同簇补标只列出当前筛选中的漏标图", async ({ page }) => {
   const candidates = page.getByTestId("studio-repair-list").locator("[data-repair-asset]");
   await expect(candidates).toHaveCount(1);
   await expect(candidates).toHaveAttribute("data-repair-asset", assetId(3));
+  const trigger = candidates.getByTestId("studio-repair-preview-trigger");
+  await expect(trigger.locator("img")).toHaveAttribute("src", /\/a2-004\/thumbnail\?size=256\b/);
+  await trigger.click();
+  const preview = page.getByTestId("studio-repair-preview-panel").locator("img");
+  const resolution = page.getByTestId("studio-repair-preview-res-toggle");
+  await expect(preview).toHaveAttribute("src", /\/a2-004\/thumbnail\?size=(512|768|1024)\b/);
+  await resolution.click();
+  await expect(preview).toHaveAttribute("src", /\/a2-004\/content\b/);
+  await resolution.click();
+  await expect(preview).toHaveAttribute("src", /\/a2-004\/thumbnail\?size=(512|768|1024)\b/);
   await page.getByTestId("studio-repair-confirm").click();
   await expect(page.getByTestId("studio-repair-dialog")).toBeHidden();
   expect(captions.tags(assetId(3))).toContain("hat");
@@ -449,6 +518,7 @@ test("特征提纯视图：保护触发词、支持一键黑名单与批量从�
   const opDialog = page.getByTestId("studio-op-dialog");
   await expect(opDialog).toBeVisible();
   await expect(opDialog.getByTestId("studio-op-tags")).toHaveText("watermark");
+  await expect(opDialog.getByTestId("studio-write-scope")).toContainText("distill-ds");
   await expect(opDialog.getByTestId("studio-op-stats")).toHaveAttribute("data-changes", "2");
   await opDialog.getByTestId("studio-op-apply").click();
   await expect(opDialog).toBeHidden();

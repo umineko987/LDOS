@@ -3,7 +3,6 @@
   import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
-  import Undo2Icon from "@lucide/svelte/icons/undo-2";
   import { createInfiniteQuery, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { toast } from "svelte-sonner";
 
@@ -21,18 +20,18 @@
     triageSummaryQuery,
     type DedupGroup,
   } from "#lib/api/queries/triage.ts";
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import { useDataset } from "#lib/components/dataset/context.ts";
   import { ModelGate } from "#lib/components/model-install/index.ts";
   import Segmented from "#lib/components/segmented.svelte";
   import CompareDeck from "#lib/components/triage/compare-deck.svelte";
+  import DeckActions from "#lib/components/triage/deck-actions.svelte";
   import GroupStrip from "#lib/components/triage/group-strip.svelte";
-  import KeyHints from "#lib/components/triage/key-hints.svelte";
   import { toggleAt, useTriageKeys } from "#lib/components/triage/triage-keys.svelte.ts";
   import { TriageSession } from "#lib/components/triage/triage-session.svelte.ts";
   import TriageStatus from "#lib/components/triage/triage-status.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
-  import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
   import { dedupDecisions, dedupGroupInit, memberKept, restoreDecision } from "#lib/domain/triage-groups.ts";
   import { currentGroup, groupStatus, keepOf } from "#lib/keys/triage.ts";
@@ -219,16 +218,17 @@
 </script>
 
 {#snippet runOptions()}
-  <div class="flex flex-col gap-2.5 text-xs" data-testid="dedup-options">
-    <div class="flex flex-col gap-0.5">
-      <label class="flex cursor-pointer items-center gap-2 text-fg">
+  <div class="flex w-full flex-col gap-3 text-xs" data-testid="dedup-options">
+    <div class="divide-y divide-line border-t border-line [&>div]:py-3">
+    <div class="flex flex-col gap-1">
+      <label class="flex cursor-pointer items-center gap-2 text-sm font-medium text-fg">
         <Checkbox checked={exactDedup} onCheckedChange={(next) => (exactDedup = next === true)} data-testid="dedup-opt-exact" />
         <span>{m.dedup_option_exact()}</span>
       </label>
-      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_exact_hint()}</p>
+      <p class="pl-6 leading-5 text-fg2">{m.dedup_option_exact_hint()}</p>
     </div>
-    <div class="flex flex-col gap-0.5">
-      <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
+    <div class="flex flex-col gap-1">
+      <label class="flex items-center gap-2 text-sm font-medium {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
         <Checkbox
           checked={effectiveCompression}
           disabled={!canCompression}
@@ -237,10 +237,10 @@
         />
         <span>{m.dedup_option_compression()}</span>
       </label>
-      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_compression_hint()}</p>
+      <p class="pl-6 leading-5 text-fg2">{m.dedup_option_compression_hint()}</p>
     </div>
-    <div class="flex flex-col gap-0.5">
-      <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
+    <div class="flex flex-col gap-1">
+      <label class="flex items-center gap-2 text-sm font-medium {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
         <Checkbox
           checked={effectiveSimilarity}
           disabled={!canSimilarity}
@@ -249,7 +249,8 @@
         />
         <span>{m.dedup_option_similarity()}</span>
       </label>
-      <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_similarity_hint()}</p>
+      <p class="pl-6 leading-5 text-fg2">{m.dedup_option_similarity_hint()}</p>
+    </div>
     </div>
     {#if optionalKeys.length}
       <ModelGate keys={optionalKeys} block={false} title={m.dedup_models_title()} optionalHint={m.dedup_models_hint()} />
@@ -292,7 +293,7 @@
       options={runOptions}
     />
   {:else}
-    <div class="flex h-10 flex-none items-center gap-3 border-b border-line bg-bg1/30 px-7" data-testid="dedup-toolbar">
+    <div class="flex flex-none flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2" data-testid="dedup-toolbar">
       <Segmented
         options={[
           { value: "deck", label: m.dedup_view_deck({ count: counts?.pending_groups ?? 0 }) },
@@ -304,18 +305,26 @@
         size="sm"
         data-testid="dedup-view"
       />
+      {#if view === "deck" && group}
+        <h2 class="text-sm font-semibold tabular-nums" data-testid="dedup-counter">
+          {m.triage_group_counter({ n: triage.group + 1, total })}
+        </h2>
+        <span class="text-xs text-fg2">{m.dedup_images({ count: group.members.length })}</span>
+        {#if group.kind === "unreadable"}<span class="text-xs text-warn">{m.dedup_kind_unreadable()}</span>{/if}
+        <span class="text-xs text-fg3">{m.dedup_group_status({ status: status === "pending" ? m.triage_group_pending() : status === "decided" ? m.triage_group_decided() : m.triage_group_changed() })}</span>
+        <GroupStrip state={triage} {total} ongoto={(index) => session.dispatch({ type: "goto", group: index })} />
+      {/if}
       <span class="text-xs text-fg2 tabular-nums" data-testid="dedup-progress">
         {m.triage_progress({ decided: counts?.decided_groups ?? 0, total: counts?.groups ?? 0 })}
       </span>
-      {#if session.pending > 0}<span class="text-2xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
-      <span class="grow"></span>
-      <Button variant="ghost" size="sm" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="dedup-rerun">
+      {#if session.pending > 0}<span class="text-xs text-fg3" role="status">{m.triage_saving()}</span>{/if}
+      <Button variant="ghost" class="ml-auto" onclick={() => (configuring = true)} disabled={running || session.busy} data-testid="dedup-rerun">
         <RotateCcwIcon />{m.triage_rerun()}
       </Button>
     </div>
 
     {#if view === "auto"}
-      <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-7 py-4" data-testid="dedup-auto">
+      <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4" data-testid="dedup-auto">
         <p class="max-w-[640px] text-xs leading-5 text-fg2">{m.dedup_auto_hint()}</p>
         {#if automatic.isPending}
           <span class="text-xs text-fg3" role="status">{m.triage_loading()}</span>
@@ -333,20 +342,20 @@
             <div class="flex flex-wrap gap-2">
               {#each auto.members as member (member.asset_id)}
                 {@const restored = memberKept(member)}
-                <div class="flex w-[132px] flex-col overflow-hidden rounded-lg border border-line bg-bg1">
-                  <img
-                    crossorigin="anonymous"
+                <div class="flex w-48 flex-col">
+                  <AdaptiveThumbnail
                     src={api.resourceUrl(member.thumbnail_url)}
+                    imageWidth={member.width}
+                    imageHeight={member.height}
                     alt={member.name}
-                    loading="lazy"
-                    class="aspect-square w-full bg-bg2 object-cover {restored ? '' : 'opacity-50'}"
+                    class="aspect-square w-full bg-bg1"
                   />
                   <div class="flex items-center gap-1 px-2 py-1.5">
                     <span class="min-w-0 flex-1 truncate font-mono text-2xs text-fg3" title={member.name}>{member.name}</span>
                     {#if restored}
-                      <span class="text-2xs text-fg2">{m.dedup_auto_restored()}</span>
+                      <span class="text-xs text-ok">{m.dedup_auto_restored()}</span>
                     {:else}
-                      <Button variant="ghost" size="xs" onclick={() => restore(auto.group_id, member.asset_id)} data-testid="dedup-auto-restore">
+                      <Button variant="ghost" size="sm" onclick={() => restore(auto.group_id, member.asset_id)} data-testid="dedup-auto-restore">
                         {m.dedup_auto_restore()}
                       </Button>
                     {/if}
@@ -376,8 +385,8 @@
         <Button variant="outline" href={`#/datasets/${encodeURIComponent(id)}/tag`}>{m.dedup_next_stage()}<ArrowRightIcon /></Button>
       </div>
     {:else}
-      {#if finished}
-        <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="dedup-done">
+      {#if finished && status === "decided"}
+        <div class="flex flex-none flex-wrap items-center gap-3 border-b border-line px-4 py-2 text-xs" role="status" data-testid="dedup-done">
           <span class="font-medium text-ok">{m.dedup_done_title()}</span>
           {#if counts}
             {@const removed = counts.rejected + counts.automatic_excluded}
@@ -387,27 +396,8 @@
           <Button variant="primary" size="sm" href={`#/datasets/${encodeURIComponent(id)}/tag`}>{m.dedup_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
-      <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="dedup-deckbar">
-        <h2 class="text-sm font-semibold tabular-nums" data-testid="dedup-counter">
-          {m.triage_group_counter({ n: triage.group + 1, total })}
-        </h2>
-        {#if group}
-          <span class="text-xs text-fg2">{m.dedup_images({ count: group.members.length })}</span>
-          {#if group.kind === "unreadable"}<span class="text-xs text-warn">{m.dedup_kind_unreadable()}</span>{/if}
-          <span class="text-xs text-fg3">{m.dedup_group_status({ status: status === "pending" ? m.triage_group_pending() : status === "decided" ? m.triage_group_decided() : m.triage_group_changed() })}</span>
-        {/if}
-        <span class="grow"></span>
-        <Button variant="ghost" size="sm" onclick={() => session.undo()} disabled={session.undoing} data-testid="dedup-undo">
-          <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
-        </Button>
-        <Button variant={finished ? "outline" : "primary"} size="sm" onclick={() => session.adopt()}
-          disabled={!group || session.undoing || (finished && status === "decided")} data-testid="dedup-adopt">
-          {finished ? m.triage_update() : m.triage_adopt()} <Kbd class="border-current/25 bg-transparent text-current shadow-none">Enter</Kbd>
-        </Button>
-      </div>
-      <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>
       {#if group}
-        <div class="flex min-h-0 flex-1 px-7">
+        <div class="flex min-h-0 flex-1 px-3 py-2">
           <CompareDeck
             bind:this={deck}
             {api}
@@ -419,10 +409,10 @@
             ontoggle={(index) => toggleAt(session, index)}
           />
         </div>
+        <DeckActions stage="dedup" {session} {finished} />
       {:else}
-        <span class="px-7 py-4 text-xs text-fg3" role="status">{m.triage_loading()}</span>
+        <span class="px-4 py-4 text-xs text-fg3" role="status">{m.triage_loading()}</span>
       {/if}
-      <div class="border-t border-line/70 px-7 py-2"><KeyHints count={group?.members.length ?? 0} zoom /></div>
     {/if}
   {/if}
 </div>

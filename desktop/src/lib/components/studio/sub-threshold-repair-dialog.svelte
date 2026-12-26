@@ -5,6 +5,7 @@
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
   import XIcon from "@lucide/svelte/icons/x";
 
+  import AdaptiveThumbnail from "#lib/components/adaptive-thumbnail.svelte";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { Button } from "#lib/components/ui/button/index.ts";
@@ -14,6 +15,7 @@
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
+  import WriteScope from "./write-scope.svelte";
 
   export interface RepairCandidateAsset {
     readonly assetId: string;
@@ -26,6 +28,7 @@
 
   let {
     datasetId,
+    datasetName,
     open = $bindable(false),
     repair,
     otherName = null,
@@ -33,6 +36,7 @@
     onconfirm,
   }: {
     datasetId: string;
+    datasetName: string;
     open: boolean;
     repair: SubThresholdRepairItem | null;
     otherName?: string | null;
@@ -141,7 +145,7 @@
   }}
 >
   <Dialog.Content
-    class={cn("transition-[max-width] duration-150", previewAsset ? "sm:max-w-[820px]" : "sm:max-w-[600px]")}
+    class={cn("top-[6vh] max-h-[88vh] grid-cols-1 overflow-y-auto transition-[max-width] duration-(--t-move)", previewAsset ? "sm:max-w-[820px]" : "sm:max-w-[600px]")}
     data-testid="studio-repair-dialog"
     showCloseButton={!applying}
     escapeKeydownBehavior={applying ? "ignore" : "close"}
@@ -166,6 +170,7 @@
           })}
         </Dialog.Description>
       </Dialog.Header>
+      <WriteScope target={{ kind: "dataset", name: datasetName }} extension=".txt" />
 
       <div class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center justify-between gap-2 text-2xs text-fg2">
@@ -310,11 +315,10 @@
               </div>
 
               <div class="relative flex aspect-square items-center justify-center overflow-hidden rounded-sm border border-line bg-bg0">
-                <img
-                  crossorigin="anonymous"
-                  src={image(previewAsset.assetId, previewFullRes ? undefined : 512)}
+                <AdaptiveThumbnail
+                  src={image(previewAsset.assetId, previewFullRes ? undefined : 256)}
                   alt={previewAsset.name}
-                  class="max-h-full max-w-full object-contain"
+                  class="size-full"
                 />
               </div>
 
@@ -333,7 +337,7 @@
                   onclick={() => (previewFullRes = !previewFullRes)}
                   data-testid="studio-repair-preview-res-toggle"
                 >
-                  {previewFullRes ? m.studio_repair_preview_512() : m.studio_repair_preview_original()}
+                  {previewFullRes ? m.studio_repair_preview_back() : m.studio_repair_preview_full()}
                 </button>
               </div>
 
@@ -359,6 +363,7 @@
         </Button>
         <Button
           variant="primary"
+          class="h-auto min-h-control max-w-full wrap-anywhere whitespace-normal"
           disabled={applying || confirmedIds.length === 0}
           onclick={() => void submit()}
           data-testid="studio-repair-confirm"

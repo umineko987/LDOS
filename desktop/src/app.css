@@ -27,7 +27,7 @@
   --line3: #454c5d;
   --fg: #f0eee9;
   --fg2: #b5b2aa;
-  --fg3: #908d85;
+  --fg3: #a09d96;
   --gold: #e6bd75;
   --gold-hover: #efd092;
   --gold-ink: #161108;
@@ -196,8 +196,9 @@
     background: var(--bg0);
     color: var(--fg);
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 1.5;
+    @apply text-sm;
+    font-variant-numeric: tabular-nums;
+    text-underline-offset: 0.2em;
     font-synthesis: none;
     -webkit-font-smoothing: antialiased;
   }
@@ -215,6 +216,12 @@
   input,
   textarea {
     caret-color: var(--gold);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--fg3);
+    opacity: 1;
   }
 
   ::-webkit-scrollbar {
@@ -237,6 +244,35 @@
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+}
+
+@layer components {
+  /* 导航、抽屉入口和命令共用一条基线。图标轨用同一个文本做键盘和悬停提示。 */
+  .shell-link {
+    @apply relative flex h-row shrink-0 items-center gap-2 rounded-sm px-3 text-fg2 transition-colors;
+    @apply hover:bg-bg2 hover:text-fg active:bg-bg4 focus-visible:outline-offset-[-2px];
+    @apply data-active:bg-bg3 data-active:font-medium data-active:text-fg aria-expanded:bg-bg3 aria-expanded:text-fg;
+  }
+
+  .shell-link.compact {
+    @apply mx-auto size-10 justify-center p-0;
+  }
+
+  .shell-link.compact:not(:hover, :focus-visible) .shell-label {
+    @apply sr-only;
+  }
+
+  .shell-link.compact:is(:hover, :focus-visible) .shell-label {
+    @apply pointer-events-none absolute left-full z-30 ml-3 w-max rounded-sm border border-line2 bg-bg3 px-2 py-1 text-xs whitespace-nowrap text-fg;
+  }
+}
+
+/* Sonner 的 Alt+T 先聚焦列表，再用 Tab 进入通知和操作。 */
+[data-sonner-toaster]:focus-visible [data-sonner-toast][data-front="true"],
+[data-sonner-toaster] [data-sonner-toast]:focus-visible,
+[data-sonner-toaster] [data-sonner-toast] button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 
 /* 减少动效时全部归零，包括 tw-animate-css 的进出场动画。 */
