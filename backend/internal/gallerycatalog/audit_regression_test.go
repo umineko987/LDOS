@@ -238,6 +238,48 @@ func TestDirectoryTrashOnlyOwnsItsMovedMembers(t *testing.T) {
 	}
 }
 
+func TestSourceCoversFollowVisibleRootAssets(t *testing.T) {
+	s := testService(t)
+	ctx := s.ctx
+	root := t.TempDir()
+	for _, rel := range []string{"1.png", "sub/2.png", "3.png", "sub/deep/10.png"} {
+		picture(t, root, rel)
+	}
+	sid := importScan(t, s, root)
+	one := assetIDAt(t, s, sid, "1.png")
+	two := assetIDAt(t, s, sid, "sub/2.png")
+	three := assetIDAt(t, s, sid, "3.png")
+	ten := assetIDAt(t, s, sid, "sub/deep/10.png")
+	d, e := s.RootDirectory(ctx, sid)
+	must(t, e)
+	if ids := d["cover_asset_ids"].([]string); len(ids) != 4 || ids[3] != ten {
+		t.Fatal(d)
+	}
+	list, e := s.ListSources(ctx)
+	must(t, e)
+	source := list[0]
+	if source["root_directory_id"] != d["directory_id"] || source["cover_asset_ids_json"] != nil || source["canonical_root_key"] != nil {
+		t.Fatal(source)
+	}
+	if ids := source["cover_asset_ids"].([]string); len(ids) != 3 || ids[0] != one || ids[1] != two || ids[2] != three {
+		t.Fatal(source)
+	}
+	_, e = s.Trash(ctx, Selection{AssetIDs: []string{one, three}})
+	must(t, e)
+	source, e = s.GetSource(ctx, sid)
+	must(t, e)
+	if ids := source["cover_asset_ids"].([]string); len(ids) != 2 || ids[0] != two || ids[1] != ten {
+		t.Fatal(source)
+	}
+	_, e = s.Trash(ctx, Selection{DirectoryIDs: []string{DirectoryID(sid, "sub")}})
+	must(t, e)
+	source, e = s.GetSource(ctx, sid)
+	must(t, e)
+	if ids := source["cover_asset_ids"].([]string); ids == nil || len(ids) != 0 {
+		t.Fatal(source)
+	}
+}
+
 func TestDirectorySubtreeUsesExactLinuxPath(t *testing.T) {
 	s := testService(t)
 	ctx := s.ctx

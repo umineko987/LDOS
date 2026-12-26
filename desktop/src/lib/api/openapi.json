@@ -7009,6 +7009,14 @@
             ],
             "title": "Cover Thumbnail Url"
           },
+          "cover_thumbnail_urls": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Cover Thumbnail Urls",
+            "type": "array"
+          },
           "created_at": {
             "title": "Created At",
             "type": "number"
@@ -8813,6 +8821,14 @@
               }
             ],
             "title": "Cover Thumbnail Url"
+          },
+          "cover_thumbnail_urls": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Cover Thumbnail Urls",
+            "type": "array"
           },
           "created_at": {
             "title": "Created At",
@@ -12955,6 +12971,14 @@
             "minimum": 1.0,
             "title": "Content Version",
             "type": "integer"
+          },
+          "cover_asset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Cover Asset Ids",
+            "type": "array"
           },
           "crawl_complete": {
             "title": "Crawl Complete",
@@ -25330,10 +25354,18 @@
             }
           },
           {
+            "description": "Maximum long edge in pixels",
             "in": "query",
             "name": "size",
             "required": false,
             "schema": {
+              "default": 256,
+              "enum": [
+                256,
+                512,
+                768,
+                1024
+              ],
               "type": "integer"
             }
           }
@@ -25341,14 +25373,17 @@
         "responses": {
           "200": {
             "content": {
-              "image/*": {
+              "image/png": {
                 "schema": {
                   "format": "binary",
                   "type": "string"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "PNG thumbnail of the requested version, never upscaled"
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "default": {
             "content": {
@@ -29895,11 +29930,18 @@
             }
           },
           {
+            "description": "Maximum long edge in pixels",
             "in": "query",
             "name": "size",
             "required": false,
             "schema": {
               "default": 256,
+              "enum": [
+                256,
+                512,
+                768,
+                1024
+              ],
               "title": "Size",
               "type": "integer"
             }
@@ -29908,9 +29950,17 @@
         "responses": {
           "200": {
             "content": {
-              "image/jpeg": {}
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
             },
             "description": "JPEG 缩略图"
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "422": {
             "content": {

@@ -351,23 +351,15 @@ func (s *Service) serveContent(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, str(a, "name"), time.Unix(0, st.Modified), f)
 }
 func (s *Service) serveThumbnail(w http.ResponseWriter, r *http.Request) {
-	size := 256
-	var e error
-	if raw := r.URL.Query().Get("size"); raw != "" {
-		size, e = strconv.Atoi(raw)
-		if e != nil {
-			writeError(w, failure("invalid_thumbnail_size", 422))
-			return
-		}
-	}
-	data, etag, e := s.Thumbnail(r.Context(), r.PathValue("asset_id"), size)
+	size := ThumbnailSize(r.URL.Query().Get("size"))
+	data, etag, e := s.thumbnail(r.Context(), r.PathValue("asset_id"), size, r.Header.Get("If-None-Match"))
 	if e != nil {
 		writeError(w, e)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(304)
 		return

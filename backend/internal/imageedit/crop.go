@@ -19,6 +19,10 @@ type CropRect struct {
 }
 
 func decodeOriented(raw []byte) (image.Image, error) {
+	return decodeDisplay(raw, 0)
+}
+
+func decodeDisplay(raw []byte, edge int) (image.Image, error) {
 	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, ErrImage
@@ -30,7 +34,18 @@ func decodeOriented(raw []byte) (image.Image, error) {
 	if err != nil {
 		return nil, ErrImage
 	}
+	if edge > 0 && max(config.Width, config.Height) > edge {
+		src = gallerycatalog.ThumbnailPixels(src, edge)
+	}
 	return gallerycatalog.Oriented(src, raw), nil
+}
+
+func EncodeThumbnail(raw []byte, edge int) ([]byte, error) {
+	src, err := decodeDisplay(raw, edge)
+	if err != nil {
+		return nil, err
+	}
+	return encode(src)
 }
 
 // LosslessPNG exports a metadata-free, oriented PNG. No resize or lossy

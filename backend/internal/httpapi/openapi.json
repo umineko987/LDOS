@@ -787,15 +787,18 @@
         "summary": "Read a dataset-scoped image thumbnail",
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "PNG thumbnail of the requested version, never upscaled",
             "content": {
-              "image/*": {
+              "image/png": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
                 }
               }
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "default": {
             "description": "Request rejected or suspended",
@@ -844,9 +847,17 @@
           {
             "name": "size",
             "in": "query",
+            "description": "Maximum long edge in pixels",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "enum": [
+                256,
+                512,
+                768,
+                1024
+              ],
+              "default": 256
             }
           }
         ]
@@ -5854,9 +5865,16 @@
           {
             "name": "size",
             "in": "query",
+            "description": "Maximum long edge in pixels",
             "required": false,
             "schema": {
               "type": "integer",
+              "enum": [
+                256,
+                512,
+                768,
+                1024
+              ],
               "default": 256,
               "title": "Size"
             }
@@ -5866,8 +5884,16 @@
           "200": {
             "description": "JPEG 缩略图",
             "content": {
-              "image/jpeg": {}
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
             }
+          },
+          "304": {
+            "description": "Not Modified"
           },
           "422": {
             "description": "Validation Error",
@@ -18946,6 +18972,14 @@
             ],
             "title": "Cover Thumbnail Url"
           },
+          "cover_thumbnail_urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Cover Thumbnail Urls"
+          },
           "member_count": {
             "type": "integer",
             "minimum": 0.0,
@@ -20563,6 +20597,14 @@
               }
             ],
             "title": "Cover Thumbnail Url"
+          },
+          "cover_thumbnail_urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Cover Thumbnail Urls"
           },
           "member_count": {
             "type": "integer",
@@ -24630,6 +24672,14 @@
               }
             ],
             "title": "Root Directory Id"
+          },
+          "cover_asset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Cover Asset Ids"
           },
           "kind": {
             "type": "string",

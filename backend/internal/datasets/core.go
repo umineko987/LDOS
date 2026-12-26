@@ -218,7 +218,11 @@ func (s *Service) summary(ctx context.Context, d Record, detail bool) (Record, e
 	if e != nil {
 		return nil, e
 	}
-	f, e := s.funnel(ctx, id, members)
+	decisions, e := s.decisionMap(ctx, id)
+	if e != nil {
+		return nil, e
+	}
+	f, e := s.funnelWithDecisions(ctx, id, members, decisions)
 	if e != nil {
 		return nil, e
 	}
@@ -226,32 +230,7 @@ func (s *Service) summary(ctx context.Context, d Record, detail bool) (Record, e
 	if e != nil {
 		return nil, e
 	}
-	var first, cover string
-	for _, m := range members {
-		if live(m) {
-			if first == "" {
-				first = str(m["asset_id"])
-			}
-			if m["asset_id"] == d["cover_asset_id"] {
-				cover = str(m["asset_id"])
-			}
-		}
-	}
-	if cover == "" {
-		cover = first
-	}
-	d["cover_asset_id"] = nil
-	d["cover_thumbnail_url"] = nil
-	if cover != "" {
-		d["cover_asset_id"] = cover
-		d["cover_thumbnail_url"] = ThumbnailURL(cover)
-		for _, m := range members {
-			if m["asset_id"] == cover && num(m["image_revision"]) > 0 {
-				d["cover_thumbnail_url"] = datasetimages.ThumbnailURL(id, m)
-				break
-			}
-		}
-	}
+	projectCovers(d, members, decisions)
 	stages := f["stages"].([]Record)
 	outputs := []Record{}
 	for _, stage := range stages {
@@ -265,6 +244,66 @@ func (s *Service) summary(ctx context.Context, d Record, detail bool) (Record, e
 		d["funnel"] = stages
 	}
 	return d, nil
+}
+
+func projectCovers(d Record, members []Record, decisions map[string]map[string]string) {
+	// MemberRows returns one effective row per asset in stable gallery order.
+	// The legacy cover follows liveness alone; the shelf also honors stage exclusions.
+	pin := str(d["cover_asset_id"])
+	var cover Record
+	var picks [3]Record
+	n := 0
+members:
+	for _, m := range members {
+		if n == len(picks) && (pin == "" || cover["asset_id"] == pin) {
+			break
+		}
+		if !live(m) {
+			continue
+		}
+		asset := str(m["asset_id"])
+		if cover == nil || asset == pin {
+			cover = m
+		}
+		if n == len(picks) && asset != pin {
+			continue
+		}
+		for _, decision := range decisions[asset] {
+			if decision == "exclude" {
+				continue members
+			}
+		}
+		if asset == pin {
+			copy(picks[1:], picks[:n])
+			picks[0] = m
+		} else {
+			picks[n] = m
+		}
+		n = min(n+1, len(picks))
+	}
+
+	id := str(d["dataset_id"])
+	urls := make([]string, n)
+	for i, m := range picks[:n] {
+		urls[i] = memberThumbnailURL(id, m)
+	}
+	d["cover_thumbnail_urls"] = urls
+	d["cover_asset_id"], d["cover_thumbnail_url"] = nil, nil
+	if cover != nil {
+		d["cover_asset_id"] = cover["asset_id"]
+		if n > 0 && picks[0]["asset_id"] == cover["asset_id"] {
+			d["cover_thumbnail_url"] = urls[0]
+		} else {
+			d["cover_thumbnail_url"] = memberThumbnailURL(id, cover)
+		}
+	}
+}
+
+func memberThumbnailURL(id string, m Record) string {
+	if num(m["image_revision"]) > 0 {
+		return datasetimages.ThumbnailURL(id, m)
+	}
+	return ThumbnailURL(str(m["asset_id"]))
 }
 
 const memberColumns = `a.id AS asset_id,a.source_id,a.directory_id,a.relative_path,a.name,a.extension,a.sort_key,a.size_bytes,a.modified_ns,a.content_sha256,a.content_version,a.format,a.width,a.height,a.txt_relative_path,a.txt_size_bytes,a.txt_modified_ns,a.txt_version,a.txt_state,a.txt_sha256,a.prose_relative_path,a.prose_size_bytes,a.prose_modified_ns,a.prose_version,a.prose_state,a.prose_sha256,a.dedup_visibility,a.lifecycle_state`
@@ -455,13 +494,10 @@ func (s *Service) StageInputDigest(ctx context.Context, id, stage string) (strin
 	return InputDigest(stage, m), nil
 }
 func (s *Service) Funnel(ctx context.Context, id string) (Record, error) {
-	m, e := s.MemberRows(ctx, id)
+	members, e := s.MemberRows(ctx, id)
 	if e != nil {
 		return nil, e
 	}
-	return s.funnel(ctx, id, m)
-}
-func (s *Service) funnel(ctx context.Context, id string, members []Record) (Record, error) {
 	decisions, e := s.decisionMap(ctx, id)
 	if e != nil {
 		return nil, e

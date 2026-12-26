@@ -10,6 +10,7 @@ import (
 	"ldos/backend/internal/aigateway"
 	"ldos/backend/internal/apijson"
 	"ldos/backend/internal/datasetimages"
+	"ldos/backend/internal/gallerycatalog"
 	"ldos/backend/internal/imageedit"
 )
 
@@ -118,26 +119,29 @@ func (s *Service) media(w http.ResponseWriter, r *http.Request) {
 	id, asset := r.PathValue("dataset_id"), r.PathValue("asset_id")
 	q := r.URL.Query()
 	version := q.Get("version")
-	snap, raw, e := s.Library.Read(r.Context(), id, asset, version)
+	var raw []byte
+	var etag string
+	var e error
+	thumbnail := strings.HasSuffix(r.URL.Path, "/thumbnail")
+	if thumbnail {
+		size := gallerycatalog.ThumbnailSize(q.Get("size"))
+		if size == 0 {
+			apijson.Reply(w, nil, aigateway.Invalid("size"))
+			return
+		}
+		raw, etag, e = s.Library.Thumbnail(r.Context(), id, asset, version, q.Get("rev"), size, r.Header.Get("If-None-Match"))
+	} else {
+		var snap datasetimages.Snapshot
+		snap, raw, e = s.Library.Read(r.Context(), id, asset, version)
+		if v := q.Get("rev"); e == nil && v != "" && v != strconv.FormatInt(snap.Revision, 10) {
+			e = datasetimages.ErrConflict
+		}
+		etag = "\"" + snap.SHA + "-" + strconv.FormatInt(snap.Revision, 10) + "-0\""
+	}
 	if e != nil {
 		apijson.Reply(w, nil, e)
 		return
 	}
-	if v := q.Get("rev"); v != "" && v != strconv.FormatInt(snap.Revision, 10) {
-		apijson.Reply(w, nil, datasetimages.ErrConflict)
-		return
-	}
-	size := 0
-	if strings.HasSuffix(r.URL.Path, "/thumbnail") {
-		size = 256
-		if q.Get("size") == "512" {
-			size = 512
-		} else if q.Get("size") != "" && q.Get("size") != "256" {
-			apijson.Reply(w, nil, aigateway.Invalid("size"))
-			return
-		}
-	}
-	etag := "\"" + snap.SHA + "-" + strconv.FormatInt(snap.Revision, 10) + "-" + strconv.Itoa(size) + "\""
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -146,8 +150,8 @@ func (s *Service) media(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mime := http.DetectContentType(raw)
-	if size != 0 || mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" && mime != "image/gif" {
-		raw, e = imageedit.EncodeDisplay(raw, size)
+	if !thumbnail && mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" && mime != "image/gif" {
+		raw, e = imageedit.EncodeDisplay(raw, 0)
 		if e != nil {
 			apijson.Reply(w, nil, e)
 			return

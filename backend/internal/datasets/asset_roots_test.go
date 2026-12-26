@@ -89,6 +89,11 @@ func TestAttachAssetsSkipsCoveredDirectories(t *testing.T) {
 					t.Fatalf("prefix neighbor incorrectly covered: %d %v", added, e)
 				}
 			}
+			summary, e := f.s.Get(f.ctx, id)
+			want := []string{ThumbnailURL("batch/a.png"), ThumbnailURL("batch/b.png"), ThumbnailURL("batch2/c.png")}
+			if e != nil || !reflect.DeepEqual(summary["cover_thumbnail_urls"], want) {
+				t.Fatalf("root covers: %v %v", summary, e)
+			}
 		})
 	}
 }
@@ -110,6 +115,10 @@ func TestDetachAssetRootPreservesLibraryAssetAndCaption(t *testing.T) {
 	members, e := f.s.MemberRows(f.ctx, id)
 	if e != nil || len(members) != 0 {
 		t.Fatal(members, e)
+	}
+	summary, e := f.s.Get(f.ctx, id)
+	if e != nil || summary["cover_thumbnail_url"] != nil || !reflect.DeepEqual(summary["cover_thumbnail_urls"], []string{}) {
+		t.Fatal(summary, e)
 	}
 	original, e := f.s.MemberRows(f.ctx, f.dataset)
 	if e != nil || len(original) != 1 || original[0]["lifecycle_state"] != "active" {

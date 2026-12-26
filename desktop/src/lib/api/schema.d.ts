@@ -5398,6 +5398,8 @@ export interface components {
             cover_asset_id: string | null;
             /** Cover Thumbnail Url */
             cover_thumbnail_url: string | null;
+            /** Cover Thumbnail Urls */
+            cover_thumbnail_urls?: string[];
             /** Created At */
             created_at: number;
             /** Dataset Id */
@@ -6000,6 +6002,8 @@ export interface components {
             cover_asset_id: string | null;
             /** Cover Thumbnail Url */
             cover_thumbnail_url: string | null;
+            /** Cover Thumbnail Urls */
+            cover_thumbnail_urls?: string[];
             /** Created At */
             created_at: number;
             /** Dataset Id */
@@ -7327,6 +7331,8 @@ export interface components {
             candidate_count: number;
             /** Content Version */
             content_version: number;
+            /** Cover Asset Ids */
+            cover_asset_ids?: string[];
             /** Crawl Complete */
             crawl_complete: boolean;
             /** Created At */
@@ -11886,7 +11892,8 @@ export interface operations {
             query?: {
                 version?: string;
                 rev?: number;
-                size?: number;
+                /** @description Maximum long edge in pixels */
+                size?: 256 | 512 | 768 | 1024;
             };
             header?: never;
             path: {
@@ -11897,14 +11904,21 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description PNG thumbnail of the requested version, never upscaled */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "image/*": string;
+                    "image/png": string;
                 };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Request rejected or suspended */
             default: {
@@ -14751,7 +14765,8 @@ export interface operations {
     get_gallery_asset_thumbnail_api_v1_gallery_assets__asset_id__thumbnail_get: {
         parameters: {
             query?: {
-                size?: number;
+                /** @description Maximum long edge in pixels */
+                size?: 256 | 512 | 768 | 1024;
             };
             header?: never;
             path: {
@@ -14767,8 +14782,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "image/jpeg": unknown;
+                    "image/jpeg": string;
                 };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

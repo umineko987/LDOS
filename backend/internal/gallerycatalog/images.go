@@ -13,12 +13,10 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 	"image"
-	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,103 +40,136 @@ func contentETag(assetID string, modified, size int64) string {
 	return `W/"` + hex.EncodeToString(sum[:])[:24] + `"`
 }
 func (s *Service) Thumbnail(ctx context.Context, assetID string, size int) ([]byte, string, error) {
-	if size != 256 && size != 512 {
+	return s.thumbnail(ctx, assetID, size, "")
+}
+
+func (s *Service) thumbnail(ctx context.Context, assetID string, size int, ifNoneMatch string) ([]byte, string, error) {
+	if !ValidThumbnailSize(size) {
 		return nil, "", failure("invalid_thumbnail_size", 422)
 	}
-	f, _, e := s.OpenImage(ctx, assetID)
-	if e != nil {
-		return nil, "", e
-	}
-	defer f.Close()
-	before, e := fileStat(f)
-	if e != nil {
-		return nil, "", e
-	}
-	key := digest([]byte(fmt.Sprintf("native-v1:%s:%d:%d:%d", assetID, before.Modified, before.Size, size)))
-	etag := `"` + key + `"`
-	// Serialize only this cache entry; source bytes are descriptor held and checked
-	// after decoding. A source symlink swap cannot cause a cached unsafe-path hit.
-	release, e := s.locks.Hold(ctx, "thumbnail:"+key)
+	release, e := LockThumbnail(ctx, assetID)
 	if e != nil {
 		return nil, "", e
 	}
 	defer release()
-	cacheDir := filepath.Join(s.settings.RuntimeDir, "gallery-thumbnails")
-	var cache *SafeRoot
-	if s.settings.RuntimeDir != "" {
-		if e = os.MkdirAll(cacheDir, 0755); e == nil {
-			cache, e = OpenSafeRoot(cacheDir)
-			if e == nil {
-				defer cache.Close()
-				if cached, e := cache.Open(key + ".jpg"); e == nil {
-					defer cached.Close()
-					data, e := io.ReadAll(io.LimitReader(cached, 4<<20))
-					if e == nil {
-						return data, etag, nil
-					}
-				}
-			}
+	f, asset, e := s.OpenImage(ctx, assetID)
+	if e != nil {
+		return nil, "", e
+	}
+	defer f.Close()
+	before, e := ThumbnailStamp(f)
+	if e != nil {
+		return nil, "", e
+	}
+	key := digest([]byte(fmt.Sprintf("catrom-jpeg92-v2:%s:%d:%s:%d", assetID, num(asset, "content_version"), before, size)))
+	etag := `"` + key + `"`
+	if etag == ifNoneMatch {
+		return nil, etag, nil
+	}
+	name := key + ".jpg"
+	cache := s.thumbnailCache()
+	if cache != nil {
+		defer cache.Close()
+	}
+	output := cachedJPEG(cache, name)
+	miss := output == nil
+	if miss {
+		output, e = s.renderThumbnail(ctx, f, size)
+		if e != nil {
+			return nil, "", e
 		}
 	}
-	if _, _, _, e = s.probeImage(ctx, f); e != nil {
-		return nil, "", failure("thumbnail_unavailable", 422)
-	}
-	if _, e = f.Seek(0, 0); e != nil {
-		return nil, "", e
-	}
-	header := make([]byte, 256<<10)
-	n, _ := f.Read(header)
-	orientation := exifOrientation(header[:n])
-	_, _ = f.Seek(0, 0)
-	img, _, e := image.Decode(f)
-	if e != nil {
-		return nil, "", &Error{Code: "thumbnail_unavailable", Status: 422, Cause: e}
-	}
-	img = orientImage(img, orientation)
-	resized := resizeImage(img, size)
-	var buffer bytes.Buffer
-	if e = jpeg.Encode(&buffer, resized, &jpeg.Options{Quality: 85}); e != nil {
-		return nil, "", e
-	}
-	output := buffer.Bytes()
-	after, e := fileStat(f)
-	if e != nil || !before.sameSnapshot(after) {
+	after, e := ThumbnailStamp(f)
+	if e != nil || before != after {
 		return nil, "", failure("source_changed", 409)
 	}
-	if cache != nil {
-		_, _, _ = cache.AtomicWrite(key+".jpg", output, MissingDiskVersion)
+	if miss && cache != nil {
+		_ = cache.CreatePrivate(name, output)
 	}
 	return output, etag, nil
 }
-func resizeImage(src image.Image, size int) *image.RGBA {
-	bounds := src.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
-	ratio := math.Min(1, math.Min(float64(size)/float64(w), float64(size)/float64(h)))
-	dw, dh := max(1, int(math.Round(float64(w)*ratio))), max(1, int(math.Round(float64(h)*ratio)))
-	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < dh; y++ {
-		sy := (float64(y)+.5)*float64(h)/float64(dh) - .5
-		y0 := max(0, int(math.Floor(sy)))
-		y1 := min(h-1, y0+1)
-		fy := max(0, sy-float64(y0))
-		for x := 0; x < dw; x++ {
-			sx := (float64(x)+.5)*float64(w)/float64(dw) - .5
-			x0 := max(0, int(math.Floor(sx)))
-			x1 := min(w-1, x0+1)
-			fx := max(0, sx-float64(x0))
-			var r, g, b float64
-			for i, p := range [4]image.Point{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}} {
-				weight := []float64{(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy}[i]
-				cr, cg, cb, ca := src.At(bounds.Min.X+p.X, bounds.Min.Y+p.Y).RGBA()
-				r += float64(cr+65535-ca) * weight
-				g += float64(cg+65535-ca) * weight
-				b += float64(cb+65535-ca) * weight
-			}
-			out.SetRGBA(x, y, color.RGBA{uint8(r / 257), uint8(g / 257), uint8(b / 257), 255})
+
+func (s *Service) thumbnailCache() *SafeRoot {
+	dir := s.settings.RuntimeDir
+	if dir == "" {
+		return nil
+	}
+	path := filepath.Join(dir, "gallery-thumbnails")
+	cache, err := OpenSafeRoot(path)
+	if os.IsNotExist(err) {
+		root, err := OpenSafeRoot(dir)
+		if err != nil {
+			return nil
+		}
+		defer root.Close()
+		_, _ = root.Mkdir("gallery-thumbnails")
+		cache, _ = OpenSafeRoot(path)
+	}
+	return cache
+}
+
+func cachedJPEG(cache *SafeRoot, name string) []byte {
+	if cache == nil {
+		return nil
+	}
+	f, err := cache.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := fileStat(f)
+	if err != nil || st.Size <= 0 || st.Size > 4<<20 {
+		return nil
+	}
+	data := make([]byte, st.Size)
+	if _, err = io.ReadFull(f, data); err != nil {
+		return nil
+	}
+	return data
+}
+
+func (s *Service) renderThumbnail(ctx context.Context, f *os.File, size int) ([]byte, error) {
+	release, e := AcquireThumbnailSlot(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	format, _, _, e := s.probeImage(ctx, f)
+	if e != nil {
+		return nil, failure("thumbnail_unavailable", 422)
+	}
+	orientation := 1
+	if format == "JPEG" {
+		header, err := io.ReadAll(io.NewSectionReader(f, 0, 256<<10))
+		if err != nil {
+			return nil, err
+		}
+		orientation = exifOrientation(header)
+	}
+	if _, e = f.Seek(0, 0); e != nil {
+		return nil, e
+	}
+	img, _, e := image.Decode(f)
+	if e != nil {
+		return nil, &Error{Code: "thumbnail_unavailable", Status: 422, Cause: e}
+	}
+	resized := ThumbnailPixels(img, size)
+	// Premultiplied foreground over a white matte, never JPEG black.
+	for i := 3; i < len(resized.Pix); i += 4 {
+		if white := 255 - resized.Pix[i]; white != 0 {
+			resized.Pix[i-3] += white
+			resized.Pix[i-2] += white
+			resized.Pix[i-1] += white
+			resized.Pix[i] = 255
 		}
 	}
-	return out
+	var buffer bytes.Buffer
+	if e = jpeg.Encode(&buffer, orientImage(resized, orientation), &jpeg.Options{Quality: 92}); e != nil {
+		return nil, e
+	}
+	return buffer.Bytes(), nil
 }
+
 func exifOrientation(data []byte) int {
 	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
 		return 1

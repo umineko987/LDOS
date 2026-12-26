@@ -239,6 +239,40 @@ func TestCoreMembershipPaginationDecisionsAndStages(t *testing.T) {
 		t.Fatal("dataset deletion changed gallery", members, e)
 	}
 }
+
+func TestDatasetShelfCovers(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"a.png": "a", "b.png": "b", "c.png": "c", "d.png": "d", "e.png": "e",
+	})
+	ctx, s, id := f.ctx, f.s, f.dataset
+	d, e := s.Update(ctx, id, Record{"cover_asset_id": "e.png"})
+	want := []string{ThumbnailURL("e.png"), ThumbnailURL("a.png"), ThumbnailURL("b.png")}
+	if e != nil || d["cover_thumbnail_url"] != want[0] || !reflect.DeepEqual(d["cover_thumbnail_urls"], want) {
+		t.Fatal(d, e)
+	}
+	list, e := s.List(ctx)
+	if e != nil || len(list) != 1 || !reflect.DeepEqual(list[0]["cover_thumbnail_urls"], want) {
+		t.Fatal(list, e)
+	}
+
+	if _, e = s.Decide(ctx, id, "clean", []string{"a.png", "e.png"}, "exclude", ""); e != nil {
+		t.Fatal(e)
+	}
+	f.exec("UPDATE gallery_assets SET lifecycle_state='trashed' WHERE id='a.png'")
+	f.exec("UPDATE gallery_assets SET dedup_visibility='excluded' WHERE id='b.png'")
+	d, e = s.Get(ctx, id)
+	if e != nil || d["cover_thumbnail_url"] != want[0] || !reflect.DeepEqual(d["cover_thumbnail_urls"], []string{ThumbnailURL("c.png"), ThumbnailURL("d.png")}) {
+		t.Fatal(d, e)
+	}
+	if _, e = s.Decide(ctx, id, "clean", []string{"c.png", "d.png"}, "exclude", ""); e != nil {
+		t.Fatal(e)
+	}
+	d, e = s.Get(ctx, id)
+	if e != nil || !reflect.DeepEqual(d["cover_thumbnail_urls"], []string{}) {
+		t.Fatal(d, e)
+	}
+}
+
 func TestSetAsideRestoresDecisionIdentity(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.png": "a", "b.png": "b", "c.png": "c"})
 	s, ctx, id := f.s, f.ctx, f.dataset

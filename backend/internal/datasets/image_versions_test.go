@@ -91,6 +91,21 @@ func TestPrivateImagesScopedAdoptionAndUndo(t *testing.T) {
 	if m["content_sha256"] != fresh.SHA || m["image_version_id"] != id || m["format"] != "png" {
 		t.Fatal(m)
 	}
+	summary, e := f.s.Get(f.ctx, f.dataset)
+	if e != nil {
+		t.Fatal(e)
+	}
+	urls := summary["cover_thumbnail_urls"].([]string)
+	if len(urls) != 2 || urls[0] != ThumbnailURL("a.png") || urls[1] != "/api/v1/datasets/"+f.dataset+"/assets/b.jpg/thumbnail?size=256&rev=1" {
+		t.Fatal(urls)
+	}
+	summary, e = f.s.Get(f.ctx, other)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if urls = summary["cover_thumbnail_urls"].([]string); len(urls) != 1 || urls[0] != ThumbnailURL(s.AssetID) {
+		t.Fatal(urls)
+	}
 	if _, e = lib.Check(f.ctx, f.dataset, s); !errors.Is(e, datasetimages.ErrConflict) {
 		t.Fatal("stale approved input", e)
 	}
@@ -110,6 +125,14 @@ func TestPrivateImagesScopedAdoptionAndUndo(t *testing.T) {
 	restored, _, e := lib.Read(f.ctx, f.dataset, s.AssetID, "")
 	if e != nil || restored.Revision != 2 || restored.SHA != s.SHA {
 		t.Fatal(restored, e)
+	}
+	summary, e = f.s.Update(f.ctx, f.dataset, Record{"cover_asset_id": s.AssetID})
+	if e != nil {
+		t.Fatal(e)
+	}
+	urls = summary["cover_thumbnail_urls"].([]string)
+	if len(urls) != 2 || urls[0] != "/api/v1/datasets/"+f.dataset+"/assets/b.jpg/thumbnail?size=256&rev=2" || urls[0] != summary["cover_thumbnail_url"] || urls[1] != ThumbnailURL("a.png") {
+		t.Fatal(summary)
 	}
 	d.Revision = 2
 	if e = lib.Decide(f.ctx, f.dataset, "restore", []datasetimages.Decision{d}); e != nil {

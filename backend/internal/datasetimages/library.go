@@ -36,6 +36,7 @@ type Library struct {
 	Member      func(context.Context, string, string) error
 	MembersTx   func(context.Context, *sql.Tx, string, []string) error
 	Changed     func(string, string)
+	thumbnails  thumbnailCache
 }
 
 const maxBytes = 256 << 20
@@ -108,8 +109,8 @@ func checkedBytes(f *os.File, expected string) ([]byte, error) {
 	if e != nil || !before.Mode().IsRegular() || before.Size() > maxBytes {
 		return nil, ErrData
 	}
-	data, e := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if e != nil || len(data) > maxBytes || int64(len(data)) != before.Size() {
+	data := make([]byte, before.Size())
+	if _, e = io.ReadFull(f, data); e != nil {
 		return nil, ErrData
 	}
 	after, e := f.Stat()
@@ -272,7 +273,7 @@ type Snapshot struct {
 	Height         int    `json:"height"`
 }
 
-func (l *Library) original(ctx context.Context, dataset, asset string) (Snapshot, []byte, error) {
+func (l *Library) openOriginal(ctx context.Context, dataset, asset string) (Snapshot, *os.File, error) {
 	var s Snapshot
 	if err := l.Member(ctx, dataset, asset); err != nil {
 		return s, nil, err
@@ -281,23 +282,42 @@ func (l *Library) original(ctx context.Context, dataset, asset string) (Snapshot
 	if err != nil {
 		return s, nil, ErrSource
 	}
-	defer f.Close()
 	st, e := f.Stat()
 	if e != nil || st.Size() != num(row["size_bytes"]) || st.ModTime().UnixNano() != num(row["modified_ns"]) {
+		f.Close()
 		return s, nil, ErrSource
 	}
-	data, e := checkedBytes(f, text(row["content_sha256"]))
+	s = Snapshot{AssetID: asset, SourceID: text(row["source_id"]), ContentVersion: num(row["content_version"]), OriginalSHA: text(row["content_sha256"]), Width: int(num(row["width"])), Height: int(num(row["height"]))}
+	return s, f, nil
+}
+
+func (l *Library) loadHead(ctx context.Context, dataset string, s *Snapshot) error {
+	head, e := l.Store.QueryRow(ctx, `SELECT version_id,revision FROM dataset_image_heads WHERE dataset_id=? AND asset_id=?`, dataset, s.AssetID)
 	if e != nil {
-		return s, nil, e
-	}
-	sha := SHA(data)
-	s = Snapshot{AssetID: asset, SourceID: text(row["source_id"]), ContentVersion: num(row["content_version"]), OriginalSHA: sha, SHA: sha, Width: int(num(row["width"])), Height: int(num(row["height"]))}
-	head, e := l.Store.QueryRow(ctx, `SELECT version_id,revision FROM dataset_image_heads WHERE dataset_id=? AND asset_id=?`, dataset, asset)
-	if e != nil {
-		return s, nil, e
+		return e
 	}
 	s.VersionID = text(head["version_id"])
 	s.Revision = num(head["revision"])
+	return nil
+}
+
+func (l *Library) original(ctx context.Context, dataset, asset string) (Snapshot, []byte, error) {
+	s, f, e := l.openOriginal(ctx, dataset, asset)
+	if e != nil {
+		return s, nil, e
+	}
+	defer f.Close()
+	data, e := checkedBytes(f, s.OriginalSHA)
+	if e != nil {
+		return s, nil, e
+	}
+	if s.OriginalSHA == "" {
+		s.OriginalSHA = SHA(data)
+	}
+	s.SHA = s.OriginalSHA
+	if e = l.loadHead(ctx, dataset, &s); e != nil {
+		return s, nil, e
+	}
 	return s, data, nil
 }
 func (l *Library) version(ctx context.Context, dataset, asset, id string) (Row, error) {
@@ -314,29 +334,42 @@ func (l *Library) Read(ctx context.Context, dataset, asset, version string) (Sna
 	if e != nil {
 		return s, nil, e
 	}
+	if e = l.selectVersion(ctx, dataset, &s, version); e != nil {
+		return s, nil, e
+	}
+	if s.VersionID != "" {
+		data, e = ReadBlob(l.SettingsDir, s.SHA)
+	}
+	return s, data, e
+}
+
+// If the catalogue has not yet hashed the original, a preview must verify the
+// version's base digest against its open descriptor before first use.
+func (l *Library) selectVersion(ctx context.Context, dataset string, s *Snapshot, version string) error {
 	if version == "original" {
 		s.VersionID = ""
-		return s, data, nil
+		return nil
 	}
 	if version == "" {
 		version = s.VersionID
 	}
 	if version == "" {
-		return s, data, nil
+		return nil
 	}
-	v, e := l.version(ctx, dataset, asset, version)
+	v, e := l.version(ctx, dataset, s.AssetID, version)
 	if e != nil {
-		return s, nil, e
+		return e
 	}
-	if num(v["base_content_version"]) != s.ContentVersion || text(v["base_sha256"]) != s.OriginalSHA {
-		return s, nil, ErrSource
+	base := text(v["base_sha256"])
+	if num(v["base_content_version"]) != s.ContentVersion || !validSHA.MatchString(base) || s.OriginalSHA != "" && base != s.OriginalSHA {
+		return ErrSource
 	}
+	s.OriginalSHA = base
 	s.SHA = text(v["sha256"])
 	s.VersionID = version
 	s.Width = int(num(v["width"]))
 	s.Height = int(num(v["height"]))
-	data, e = ReadBlob(l.SettingsDir, s.SHA)
-	return s, data, e
+	return nil
 }
 func (l *Library) Check(ctx context.Context, dataset string, want Snapshot) ([]byte, error) {
 	s, b, e := l.Read(ctx, dataset, want.AssetID, "")

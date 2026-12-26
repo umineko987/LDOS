@@ -56,14 +56,13 @@ func (s *Service) sourceCounts(ctx context.Context, r Row) (Row, error) {
 	for k, v := range counts {
 		r[k] = v
 	}
-	root, e := s.db.QueryRow(ctx, "SELECT id FROM gallery_directories WHERE source_id=? AND relative_path='' AND lifecycle_state='active'", sid)
+	root, e := s.db.QueryRow(ctx, "SELECT id,cover_asset_ids_json FROM gallery_directories WHERE source_id=? AND relative_path='' AND lifecycle_state='active'", sid)
 	if e != nil {
 		return nil, e
 	}
-	r["root_directory_id"] = nil
-	if root != nil {
-		r["root_directory_id"] = root["id"]
-	}
+	r["root_directory_id"] = root["id"]
+	covers := directoryCovers(root)
+	r["cover_asset_ids"] = covers[:min(3, len(covers))]
 	r["reconciliation_state"] = "none"
 	r["reconciliation_error_code"] = ""
 	r["reconciliation_attempt_count"] = 0
@@ -418,16 +417,18 @@ func publicAsset(r Row) Row {
 	}
 	return r
 }
+func directoryCovers(r Row) []string {
+	var covers []string
+	if r == nil || json.Unmarshal([]byte(str(r, "cover_asset_ids_json")), &covers) != nil || covers == nil {
+		return []string{}
+	}
+	return covers
+}
 func projectDirectory(r Row) Row {
 	r = clone(r)
 	r["directory_id"] = r["id"]
 	delete(r, "id")
-	var covers []string
-	_ = json.Unmarshal([]byte(str(r, "cover_asset_ids_json")), &covers)
-	if covers == nil {
-		covers = []string{}
-	}
-	r["cover_asset_ids"] = covers
+	r["cover_asset_ids"] = directoryCovers(r)
 	for _, k := range []string{"sort_key", "cover_asset_ids_json", "lifecycle_state", "created_at", "updated_at"} {
 		delete(r, k)
 	}
