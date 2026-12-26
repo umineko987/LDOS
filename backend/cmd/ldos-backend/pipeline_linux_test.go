@@ -211,10 +211,18 @@ func TestNativeCrawlReviewJournalSurvivesRescan(t *testing.T) {
 	nativePicture(t, filepath.Join(output, "b.png"), 99)
 	_, err = b.gallery.Scan(b.ctx, sid)
 	nativeOK(t, err)
-	fresh, err := b.db.QueryRow(b.ctx, "SELECT dedup_visibility FROM gallery_assets WHERE source_id=? AND relative_path='b.png'", sid)
+	// The supervisor can replay the completion callback after a scan, including
+	// on restart. It must not apply the old rejection to the replacement.
+	nativeOK(t, b.batchFinished(b.ctx, batch))
+	fresh, err := b.db.QueryRow(b.ctx, "SELECT dedup_visibility,lifecycle_state FROM gallery_assets WHERE source_id=? AND relative_path='b.png'", sid)
 	nativeOK(t, err)
-	if fresh["dedup_visibility"] == "excluded" {
+	if fresh["dedup_visibility"] != "candidate" || fresh["lifecycle_state"] != "active" {
 		t.Fatal("new file at a rejected original path stayed excluded", fresh)
+	}
+	rejected, err := b.db.QueryRow(b.ctx, "SELECT dedup_visibility FROM gallery_assets WHERE source_id=? AND relative_path=?", sid, rows[1]["relative_path"])
+	nativeOK(t, err)
+	if rejected["dedup_visibility"] != "excluded" {
+		t.Fatal("moved original lost its rejection", rejected)
 	}
 }
 func TestNativeHTTPContractRoutesMounted(t *testing.T) {
