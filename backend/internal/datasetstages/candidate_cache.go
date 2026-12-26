@@ -1,14 +1,18 @@
 package datasetstages
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"slices"
 	"syscall"
 )
 
 type candidateCache struct {
-	key, etag string
-	body      []byte
+	key, etag, dataset string
+	body               []byte
+	models, scored     []string
+	floor              float64
 }
 
 // The inference generation and SQLite/WAL stat tuples invalidate read-only score
@@ -48,12 +52,51 @@ func (s *Service) cachedCandidate(key string) (string, []byte, bool) {
 	}
 	return "", nil, false
 }
-func (s *Service) cacheCandidate(key, etag string, body []byte) {
-	if key == "" {
+func (s *Service) cacheCandidate(entry candidateCache) {
+	if entry.key == "" {
 		return
 	}
-	s.candidates = append(s.candidates, candidateCache{key, etag, append([]byte(nil), body...)})
+	// Everything in the snapshot stays immutable, including during eviction.
+	entry.models = slices.Clone(entry.models)
+	entry.body = slices.Clone(entry.body)
+	s.candidates = append(s.candidates, entry)
 	if len(s.candidates) > 4 {
 		s.candidates = s.candidates[len(s.candidates)-4:]
 	}
+}
+
+// CachedCoverage reads the same validated snapshots as the tagging preview.
+// A busy worker or no matching snapshot means unknown, never zero coverage.
+func (s *Service) CachedCoverage(ctx context.Context, id string) (map[string]bool, error) {
+	if !s.candidateMu.TryLock() {
+		return nil, nil
+	}
+	var snapshots []candidateCache
+	for _, c := range s.candidates {
+		if c.dataset == id {
+			snapshots = append(snapshots, c)
+		}
+	}
+	s.candidateMu.Unlock()
+	if len(snapshots) == 0 {
+		return nil, nil
+	}
+	inputs, err := s.Inputs(ctx, id, "export", nil)
+	if err != nil {
+		return nil, err
+	}
+	var covered map[string]bool
+	for _, snapshot := range snapshots {
+		entries, err := s.catalog(ctx, snapshot.models)
+		if err != nil || s.candidateKey(id, entries, inputs, snapshot.floor) != snapshot.key {
+			continue
+		}
+		if covered == nil {
+			covered = map[string]bool{}
+		}
+		for _, asset := range snapshot.scored {
+			covered[asset] = true
+		}
+	}
+	return covered, ctx.Err()
 }

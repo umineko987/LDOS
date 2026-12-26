@@ -419,11 +419,53 @@ func TestUndoRetryBOMAndChain(t *testing.T) {
 		t.Fatalf("after undo 1: %+v", f.datasetEntry("d", "b"))
 	}
 }
+func (f *fixture) applyTagger(o TaggerOptions) (Row, error) {
+	f.t.Helper()
+	o.DryRun = true
+	preview, err := f.s.ApplyTagger(f.t.Context(), "d", o)
+	if err != nil {
+		return nil, err
+	}
+	o.DryRun = false
+	o.PreviewToken = Text(preview["preview_token"])
+	return f.s.ApplyTagger(f.t.Context(), "d", o)
+}
+
+func TestTaggerPreviewRejectsUnseenChanges(t *testing.T) {
+	f := newFixture(t)
+	f.put("a", ptr("manual a"))
+	f.put("b", ptr("manual b"))
+	o := TaggerOptions{Mode: "overwrite", Tags: map[string][]string{"a": {"first"}, "b": {"second"}}, DryRun: true, SampleLimit: 1}
+	preview, err := f.s.ApplyTagger(t.Context(), "d", o)
+	must(t, err)
+	o.DryRun = false
+	o.SampleLimit = 0
+	reject := func() {
+		t.Helper()
+		_, err := f.s.ApplyTagger(t.Context(), "d", o)
+		code(t, err, "tagger_preview_changed")
+		if f.datasetEntry("d", "a").Overlay || f.datasetEntry("d", "b").Overlay {
+			t.Fatal("stale preview partially wrote captions")
+		}
+	}
+	reject()
+	o.PreviewToken = Text(preview["preview_token"])
+	o.Tags["b"] = []string{"different"}
+	reject()
+	o.Tags["b"] = []string{"second"}
+	o.AssetIDs = []string{"a"}
+	reject()
+	o.AssetIDs = nil
+	// A version-only change on the unsampled second row is significant.
+	f.put("b", ptr("manual b"))
+	reject()
+}
+
 func TestTaggerMergeTracksBaselineAndUndo(t *testing.T) {
 	f := newFixture(t)
 	f.put("a", ptr("manual"))
 	apply := func(mode string, tags []string) (Row, error) {
-		return f.s.ApplyTagger(context.Background(), "d", TaggerOptions{Tags: map[string][]string{"a": tags}, AssetIDs: []string{"a"}, Mode: mode, SampleLimit: 20})
+		return f.applyTagger(TaggerOptions{Tags: map[string][]string{"a": tags}, AssetIDs: []string{"a"}, Mode: mode, SampleLimit: 20})
 	}
 	r, e := apply("merge", []string{"old", "removed"})
 	must(t, e)
@@ -461,7 +503,7 @@ func TestTaggerMergeUsesProvenContributionsNotHits(t *testing.T) {
 	f.exec(`INSERT INTO caption_batch_items(batch_id,asset_id,before_version,after_version,tagger_tags_json) VALUES('legacy','a','before','after','["blue hair"]')`)
 	apply := func(a, b []string, want string) Row {
 		t.Helper()
-		r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{Tags: map[string][]string{"a": a, "b": b}, Mode: "merge"})
+		r, e := f.applyTagger(TaggerOptions{Tags: map[string][]string{"a": a, "b": b}, Mode: "merge"})
 		must(t, e)
 		if got := f.overlayValue("a"); got != want {
 			t.Fatalf("caption = %q, want %q; result = %v", got, want, r)
@@ -664,7 +706,7 @@ func TestW01TaggerExpectedVersionsRejectsStaleOverlay(t *testing.T) {
 	_, e := f.s.Edit(context.Background(), "d", "a", "manual_edit", v0)
 	must(t, e)
 	// Tagger apply with stale ExpectedVersions rejects without clobbering manual_edit.
-	r, e := f.s.ApplyTagger(context.Background(), "d", TaggerOptions{
+	r, e := f.applyTagger(TaggerOptions{
 		Tags:             map[string][]string{"a": {"model_tag"}},
 		AssetIDs:         []string{"a"},
 		Mode:             "overwrite",

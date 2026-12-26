@@ -70,6 +70,17 @@ func CachedJSON(w http.ResponseWriter, r *http.Request, etag string, body []byte
 const gallerySourcePath = "/api/v1/gallery/sources/{source_id}"
 
 func (s *Service) Register(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/datasets/{dataset_id}/captions/rewrites", func(w http.ResponseWriter, r *http.Request) {
+		var o struct {
+			Changes []ProseChange `json:"changes"`
+		}
+		if err := Decode(w, r, &o, false); err != nil {
+			Respond(w, 200, nil, err)
+			return
+		}
+		v, err := s.ApplyRewrites(r.Context(), r.PathValue("dataset_id"), o.Changes)
+		Respond(w, 200, v, err)
+	})
 	s.registerScope(mux, "/api/v1/datasets/{dataset_id}", false)
 	s.registerScope(mux, gallerySourcePath, true)
 	mux.HandleFunc("GET "+gallerySourcePath+"/kept", func(w http.ResponseWriter, r *http.Request) {

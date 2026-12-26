@@ -37,7 +37,7 @@ func datasetSchema(create bool) requestSchema {
 	name.trim = true
 	fields := []requestField{name, literalRule("kind", false, !create, "character", "style", "concept"), stringRule("trigger_word", 0, 120, false, !create), {name: "config", kind: "dict", nullable: !create}}
 	if !create {
-		fields = append(fields, stringRule("cover_asset_id", 0, 128, false, true))
+		fields = append(fields, stringRule("cover_asset_id", 0, 128, false, true), requestField{name: "expected_config", kind: "dict"})
 	}
 	return requestSchema{fields: fields}
 }
@@ -66,6 +66,7 @@ func exportSchema() requestSchema {
 		stringRule("trigger_word", 0, 120, false, true), stringRule("folder_name", 0, 120, false, true), literalRule("rename", false, false, "none", "sequential"),
 		{name: "include_captions", kind: "bool"}, {name: "pin_trigger", kind: "bool"}, {name: "tag_blacklist", kind: "list", max: 500, item: &item},
 		{name: "underscore_to_space", kind: "bool"}, {name: "dry_run", kind: "bool"},
+		stringRule("preview_token", 0, 128, false, false),
 		{name: "include_metadata_jsonl", kind: "bool"}, literalRule("image_source", false, false, "effective", "original"),
 	}
 	return requestSchema{fields: append(fields, captionOptions...)}

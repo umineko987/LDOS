@@ -30,7 +30,7 @@ func sample(w, h int) []byte {
 func TestMaskedResultPixelExact(t *testing.T) {
 	src := sample(640, 480)
 	selection := Selection{Feather: 4, Strokes: []Stroke{Rect(.25, .8, .22, .2), {Kind: "brush", Radius: .02, Points: []Point{{.8, .12}, {.9, .9}}}, {Kind: "erase", Radius: .04, Points: []Point{{.35, .9}}}}}
-	for _, mode := range []string{"alpha", "binary", "local", "markup"} {
+	for _, mode := range []string{"alpha", "binary", "local"} {
 		t.Run(mode, func(t *testing.T) {
 			f, e := Prepare(src, Options{Mode: mode, Selection: selection, MaxEdge: 512, TargetWidth: 1024, TargetHeight: 1024})
 			if e != nil {
@@ -44,13 +44,11 @@ func TestMaskedResultPixelExact(t *testing.T) {
 				if e != nil || m.Bounds().Dx() != f.InputWidth || m.Bounds().Dy() != f.InputHeight {
 					t.Fatal(e)
 				}
-				if mode == "binary" || mode == "alpha" {
-					x := (180-f.Crop.Min.X)*f.Content.Dx()/f.Crop.Dx() + f.Content.Min.X
-					y := (432-f.Crop.Min.Y)*f.Content.Dy()/f.Crop.Dy() + f.Content.Min.Y
-					red, _, _, alpha := m.At(x, y).RGBA()
-					if mode == "binary" && red != 65535 || mode == "alpha" && alpha != 0 {
-						t.Error("polarity")
-					}
+				x := (180-f.Crop.Min.X)*f.Content.Dx()/f.Crop.Dx() + f.Content.Min.X
+				y := (432-f.Crop.Min.Y)*f.Content.Dy()/f.Crop.Dy() + f.Content.Min.Y
+				red, _, _, alpha := m.At(x, y).RGBA()
+				if mode == "binary" && red != 65535 || mode == "alpha" && alpha != 0 {
+					t.Error("polarity")
 				}
 			} else if len(f.MaskPNG) != 0 {
 				t.Error("local mode sent a mask")

@@ -31,6 +31,10 @@ type Poll struct {
 	Interval int    `json:"interval"`
 }
 type Profile struct {
+	Capability   string            `json:"capability,omitempty"`
+	LegacyEdit   bool              `json:"legacy_edit,omitempty"`
+	Template     string            `json:"template,omitempty"`
+	Stream       *bool             `json:"stream,omitempty"`
 	ID           string            `json:"id"`
 	Revision     int               `json:"revision"`
 	Name         string            `json:"name"`
@@ -56,9 +60,10 @@ type Profile struct {
 	Omit         []string          `json:"omit,omitempty"`
 	Poll         *Poll             `json:"poll,omitempty"`
 	Result       string            `json:"result,omitempty"`
-	Strict       bool              `json:"strict"`
 	Roles        []string          `json:"roles"`
 	Capabilities map[string]string `json:"capabilities,omitempty"`
+	Storage      string            `json:"storage,omitempty"`
+	ChatGPT      *AccountInfo      `json:"chatgpt,omitempty"`
 	secretID     string
 	discoveryKey string // Ephemeral, never staged on disk or returned through JSON.
 }
@@ -74,10 +79,12 @@ type Gateway struct {
 	mu        sync.Mutex
 	active    map[string]int
 	changed   chan struct{}
+	vault     vault
+	accounts  *accounts
 }
 
 func New(db *store.Store, settingsDir string, localPort int) *Gateway {
-	return &Gateway{db: db, directory: filepath.Join(settingsDir, "ai-credentials"), localPort: localPort, active: map[string]int{}, changed: make(chan struct{})}
+	return &Gateway{vault: vault{service: desktopKeyring{}}, accounts: newAccounts(), db: db, directory: filepath.Join(settingsDir, "ai-credentials"), localPort: localPort, active: map[string]int{}, changed: make(chan struct{})}
 }
 
 var paths = map[string]string{Chat: "/v1/chat/completions", Responses: "/v1/responses", Edits: "/v1/images/edits", Generations: "/v1/images/generations", Interactions: "/v1beta/interactions", Gemini: "/v1beta/models/{model}:generateContent", Ark: "/api/v3/images/generations", BytePlus: "/api/v3/images/generations", Router: "/api/v1/images", Async: ""}
@@ -96,6 +103,21 @@ func validPath(s string) bool {
 	}
 	return len(s) < 600 && strings.HasPrefix(s, "/") && !strings.Contains(s, "//") && !strings.Contains(s, "..") && !strings.ContainsAny(s, "\\?#% \t\r\n")
 }
+
+// Only the two official base paths are trusted. Do not case-fold the path,
+// normalize an arbitrary relay, or accept userinfo, suffixes or other ports.
+func canonicalBase(raw string) string {
+	origin, v1 := strings.CutSuffix(strings.TrimSuffix(raw, "/"), "/v1")
+	origin = strings.TrimSuffix(origin, ":443")
+	if len(origin) != len(openAIBase) || !strings.EqualFold(origin, openAIBase) {
+		return raw
+	}
+	if v1 {
+		return openAIResource
+	}
+	return openAIBase
+}
+
 func (p Profile) Endpoint(path string) string {
 	if path == "" {
 		path = p.Path
@@ -104,7 +126,7 @@ func (p Profile) Endpoint(path string) string {
 		}
 	}
 	path = strings.ReplaceAll(path, "{model}", url.PathEscape(p.Model))
-	base := strings.TrimRight(p.BaseURL, "/")
+	base := strings.TrimRight(canonicalBase(p.BaseURL), "/")
 	// Both https://host and https://host/prefix/v1 are common relay inputs.
 	for _, prefix := range []string{"/api/v3", "/api/v1", "/v1beta", "/v1"} {
 		if strings.HasSuffix(base, prefix) && strings.HasPrefix(path, prefix+"/") {
@@ -114,14 +136,26 @@ func (p Profile) Endpoint(path string) string {
 	}
 	return base + path
 }
-func (p Profile) AgentCompatible() bool { return p.Protocol == Responses || p.Protocol == Chat }
+func (p Profile) textCompatible() bool { return p.Protocol == Responses || p.Protocol == Chat }
 func (p Profile) Supports(role string) bool {
-	return role == "agent" && p.AgentCompatible() || role == "vision" && (p.AgentCompatible() || p.Protocol == Gemini || p.Protocol == Interactions) || role == "edit"
+	switch role {
+	case observation:
+		return p.CanObserve()
+	case TextCapability:
+		return p.textCompatible() && p.Capability != ImageCapability
+	case "edit":
+		return p.Auth != chatGPT && p.Capability != TextCapability
+	}
+	return false
 }
 func (p *Profile) Validate(localPort int) error {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Model = strings.TrimSpace(p.Model)
-	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	p.BaseURL = strings.TrimSpace(p.BaseURL)
+	if strings.HasSuffix(p.BaseURL, "//") {
+		return Invalid("base_url")
+	}
+	p.BaseURL = canonicalBase(strings.TrimSuffix(p.BaseURL, "/"))
 	t, e := network.ValidateSyntax(p.BaseURL, true)
 	u, ue := url.Parse(p.BaseURL)
 	if e != nil || ue != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(p.BaseURL, "?#") || !validPath(u.EscapedPath()) {
@@ -148,7 +182,17 @@ func (p *Profile) Validate(localPort int) error {
 	}
 	if p.Poll != nil {
 		a := p.Poll
-		if !validPath(a.Path) || !strings.Contains(a.Path, "{id}") || !fieldPath.MatchString(a.ID) || !fieldPath.MatchString(a.Status) || !fieldPath.MatchString(a.Result) || a.Failed == "" || a.Success == "" || a.Interval < 1 || a.Interval > 120 {
+		states := map[string]bool{}
+		for _, group := range []string{a.Success, a.Failed} {
+			for state := range strings.SplitSeq(group, ",") {
+				state = strings.TrimSpace(state)
+				if state == "" || len(state) > 100 || states[state] {
+					return Invalid("poll")
+				}
+				states[state] = true
+			}
+		}
+		if !validPath(a.Path) || strings.Count(a.Path, "{id}") != 1 || !fieldPath.MatchString(a.ID) || !fieldPath.MatchString(a.Status) || !fieldPath.MatchString(a.Result) || a.Failed == "" || a.Success == "" || a.Interval < 1 || a.Interval > 120 {
 			return Invalid("poll")
 		}
 	}
@@ -196,6 +240,9 @@ func (p *Profile) Validate(localPort int) error {
 		p.Roles = []string{}
 	}
 	for _, role := range p.Roles {
+		if role == storedRole(TextCapability) {
+			role = TextCapability
+		}
 		if !p.Supports(role) {
 			return Invalid("roles")
 		}
@@ -226,12 +273,12 @@ func allowedField(k string) bool {
 		return false
 	}
 	key := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(k))
-	for _, forbidden := range []string{"apikey", "authorization", "cookie", "secret", "password", "credential", "endpoint", "callback", "webhook", "headers", "proxy", "baseurl", "accesstoken", "url", "fileid", "previousresponseid", "previousinteractionid", "fallback", "models", "redirect", "credential", "requestpath"} {
+	for _, forbidden := range []string{"apikey", "authorization", "cookie", "secret", "password", "credential", "endpoint", "callback", "webhook", "headers", "proxy", "baseurl", "accesstoken", "url", "fileid", "previousresponseid", "previousinteractionid", "fallback", "models", "redirect", "requestpath", "fileuri", "filedata", "inputimage", "modelid", "deployment", "systeminstruction", "contenturi", "imagebytes", "toolconfig", "tooldefinition", "functiondeclaration", "requestheader", "authheader", "cachedcontent", "bearertoken", "overridemodel", "routing", "providerorder", "modelalias", "approval", "budget", "extrabody", "baseimage", "referenceimage", "sourceimage", "targetimage", "promptimage", "modelname", "modeloverride", "functioncall", "toolcalls", "resourceuri", "systemprompt", "userprompt"} {
 		if strings.Contains(key, forbidden) {
 			return false
 		}
 	}
-	return !slices.Contains(strings.Fields("model input inputs prompt image images imageurl imageurls mask markup referenceimages inputreferences messages contents instructions tools toolchoice functions functioncall inlinedata safetysettings imageinput data role provider path auth api token method body streamoptions extraheaders"), key)
+	return !slices.Contains(strings.Fields("model input inputs prompt image images imageurl imageurls mask markup referenceimages inputreferences messages contents instructions tools toolchoice functions functioncall inlinedata safetysettings imageinput data role provider path auth api token method body streamoptions extraheaders content parts roleid system instructions instruction assistant contents promptid ref references reference source asset assets assetid assetids datasetid dataset imagesource inputdata file files uri headers cookies audio video streamurl user text conversations conversation session sessionid interactionid inputfile inputtext tools toolresult toolcalls toolname function functionschema functioncalls codeexecution websearch code mcp rawbody request extra extraoptions prompttemplate"), key)
 }
 func ValidateExtra(params Object) error {
 	if len(stringify(params)) > 32768 {
@@ -245,7 +292,7 @@ func ValidateExtra(params Object) error {
 		switch v := value.(type) {
 		case Object:
 			for k, sub := range v {
-				if !allowedField(k) || !walk(sub, depth+1) {
+				if !allowedField(k) || strings.EqualFold(k, "store") || !walk(sub, depth+1) {
 					return false
 				}
 			}
@@ -256,14 +303,15 @@ func ValidateExtra(params Object) error {
 				}
 			}
 		case string:
-			if strings.Contains(v, "://") || strings.HasPrefix(v, "data:") || len(v) > 4096 {
+			trimmed := strings.ToLower(strings.TrimSpace(v))
+			if strings.Contains(v, "://") || strings.HasPrefix(trimmed, "data:") || strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, "//") || len(v) > 4096 {
 				return false
 			}
 		}
 		return true
 	}
 	for k, v := range params {
-		if !allowedField(k) || !walk(v, 1) {
+		if !allowedField(k) || strings.EqualFold(k, "store") && (k != "store" || v != false) || !walk(v, 1) {
 			return Invalid("parameters")
 		}
 	}
@@ -272,19 +320,39 @@ func ValidateExtra(params Object) error {
 func stamp() float64 { return float64(time.Now().UnixMicro()) / 1e6 }
 func (g *Gateway) profiles(ctx context.Context, id string) ([]Profile, error) {
 	rows, e := g.db.QueryRows(ctx, `SELECT p.*,coalesce((SELECT json_group_array(role) FROM ai_roles WHERE provider_id=p.id),'[]') roles,
- coalesce((SELECT json_group_object(parameter,state) FROM ai_capabilities WHERE provider_id=p.id AND revision=p.revision),'{}') caps
- FROM ai_providers p WHERE ?='' OR p.id=? ORDER BY p.updated_at DESC`, id, id)
+ coalesce((SELECT json_group_object(parameter,state) FROM ai_capabilities WHERE provider_id=p.id AND revision=p.revision),'{}') caps, a.enabled, a.models_json
+ FROM ai_providers p LEFT JOIN ai_chatgpt_accounts a ON a.provider_id=p.id WHERE ?='' OR p.id=? ORDER BY p.updated_at DESC`, id, id)
 	if e != nil {
 		return nil, e
 	}
 	out := []Profile{}
 	for _, r := range rows {
 		var p Profile
-		if json.Unmarshal([]byte(Text(r["profile_json"])), &p) != nil || json.Unmarshal([]byte(Text(r["roles"])), &p.Roles) != nil || json.Unmarshal([]byte(Text(r["caps"])), &p.Capabilities) != nil {
+		if json.Unmarshal([]byte(Text(r["profile_json"])), &p) != nil {
+			return nil, Invalid("stored_profile")
+		}
+		p.BaseURL = canonicalBase(p.BaseURL)
+		// Old profiles recorded their original roles in the JSON. Those
+		// roles are evidence of capability, never the current defaults.
+		if p.Capability == "" && slices.Contains(p.Roles, "edit") {
+			p.LegacyEdit = true
+		}
+		if json.Unmarshal([]byte(Text(r["roles"])), &p.Roles) != nil || json.Unmarshal([]byte(Text(r["caps"])), &p.Capabilities) != nil {
 			return nil, Invalid("stored_profile")
 		}
 		p.secretID = Text(r["secret_id"])
-		p.HasKey = p.secretID != "" || p.Env != "" && os.Getenv(p.Env) != ""
+		p.Storage, p.HasKey = g.vault.storage(p.secretID)
+		if p.Env != "" {
+			p.Storage = "environment"
+			p.HasKey = os.Getenv(p.Env) != ""
+		}
+		if p.Auth == chatGPT {
+			info := &AccountInfo{Enabled: Int(r["enabled"]) == 1 && p.HasKey}
+			if json.Unmarshal([]byte(Text(r["models_json"])), &info.Models) != nil {
+				return nil, Invalid("stored_profile")
+			}
+			p.ChatGPT = info
+		}
 		out = append(out, p)
 	}
 	return out, nil
@@ -313,13 +381,6 @@ func (g *Gateway) Role(ctx context.Context, role string) (Profile, error) {
 			return p, nil
 		}
 	}
-	if role == "vision" {
-		for _, p := range items {
-			if slices.Contains(p.Roles, "agent") {
-				return p, nil
-			}
-		}
-	}
 	return Profile{}, &Failure{Code: "provider_missing", Parameter: role}
 }
 func (g *Gateway) secretRoot() (*gallerycatalog.SafeRoot, error) {
@@ -340,7 +401,7 @@ func (g *Gateway) secretRoot() (*gallerycatalog.SafeRoot, error) {
 	}
 	return root, nil
 }
-func (g *Gateway) key(p Profile) (string, error) {
+func (g *Gateway) key(ctx context.Context, p Profile) (string, error) {
 	if p.Auth == "none" {
 		return "", nil
 	}
@@ -349,6 +410,8 @@ func (g *Gateway) key(p Profile) (string, error) {
 		key = p.discoveryKey
 	} else if p.Env != "" {
 		key = os.Getenv(p.Env)
+	} else if strings.Contains(p.secretID, ":") {
+		key = g.vault.read(ctx, p.secretID)
 	} else if p.secretID != "" {
 		root, e := g.secretRoot()
 		if e != nil {
@@ -368,6 +431,10 @@ func (g *Gateway) key(p Profile) (string, error) {
 }
 func (g *Gateway) removeKey(id string) {
 	if id == "" {
+		return
+	}
+	if strings.Contains(id, ":") {
+		g.vault.clear(context.Background(), id)
 		return
 	}
 	r, e := g.secretRoot()
@@ -392,6 +459,8 @@ func (g *Gateway) DiscoverDraft(ctx context.Context, update Update) ([]string, e
 }
 func (g *Gateway) prepareUpdate(ctx context.Context, update Update) (Profile, Profile, error) {
 	p := update.Profile
+	p.ChatGPT = nil
+	p.Storage = ""
 	p.discoveryKey = ""
 	p.secretID = ""
 	p.Capabilities = nil
@@ -409,28 +478,37 @@ func (g *Gateway) prepareUpdate(ctx context.Context, update Update) (Profile, Pr
 		if e != nil {
 			return Profile{}, Profile{}, e
 		}
+		if old.Auth == chatGPT {
+			return Profile{}, Profile{}, Invalid("auth")
+		}
 		if old.Revision != p.Revision {
 			return Profile{}, Profile{}, &Failure{Code: "revision_changed"}
 		}
-		if old.BaseURL != p.BaseURL && old.secretID != "" && update.Key == "" && !update.ClearKey && p.Env == "" && p.Auth != "none" {
+		if old.BaseURL != p.BaseURL && (old.secretID != "" || old.Env != "") && update.Key == "" && !update.ClearKey && p.Auth != "none" {
 			return Profile{}, Profile{}, Invalid("reenter_key")
 		}
 	} else {
 		p.ID = uuid.NewString()
 	}
 	p.Revision = old.Revision + 1
+	p.LegacyEdit = p.Capability == "" && p.textCompatible() && (old.LegacyEdit || slices.Contains(old.Roles, "edit") || slices.Contains(p.Roles, "edit"))
 	if !update.ClearKey && p.Env == "" && p.Auth != "none" {
 		p.secretID = old.secretID
 	}
 	return p, old, nil
 }
 func (g *Gateway) Save(ctx context.Context, update Update) (Profile, error) {
+	if update.Profile.Auth == chatGPT {
+		return g.saveAccountModel(ctx, update)
+	}
 	p, old, e := g.prepareUpdate(ctx, update)
 	if e != nil {
 		return Profile{}, e
 	}
 	sid := p.secretID
-	if update.Key != "" {
+	if update.Key != "" && p.OfficialOpenAI() {
+		sid = g.vault.write(ctx, update.Key)
+	} else if update.Key != "" {
 		r, e := g.secretRoot()
 		if e != nil {
 			return Profile{}, Invalid("secret_permissions")
@@ -459,7 +537,7 @@ func (g *Gateway) Save(ctx context.Context, update Update) (Profile, error) {
 			return err
 		}
 		for _, role := range p.Roles {
-			if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO ai_roles(role,provider_id) VALUES(?,?)", role, p.ID); err != nil {
+			if err = assignRole(ctx, tx, role, p.ID, p.Revision); err != nil {
 				return err
 			}
 		}
@@ -481,6 +559,9 @@ func (g *Gateway) Delete(ctx context.Context, id string, revision int) error {
 	if e != nil {
 		return e
 	}
+	if p.Auth == chatGPT && p.HasKey {
+		return &Failure{Code: "sign_out_first"}
+	}
 	e = g.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		res, e := tx.ExecContext(ctx, "DELETE FROM ai_providers WHERE id=? AND revision=?", id, revision)
 		if e != nil {
@@ -496,17 +577,11 @@ func (g *Gateway) Delete(ctx context.Context, id string, revision int) error {
 	}
 	return e
 }
-func (g *Gateway) Observe(ctx context.Context, p Profile, param, state string) error {
-	if !fieldName.MatchString(param) || !slices.Contains([]string{"verified", "rejected", "suspected_ignored"}, state) {
-		return Invalid("observation")
-	}
-	return g.db.WriteTransaction(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, "INSERT OR REPLACE INTO ai_capabilities(provider_id,revision,parameter,state,updated_at) VALUES(?,?,?,?,?)", p.ID, p.Revision, param, state, stamp())
-		return e
-	})
-}
 func (g *Gateway) authorize(p Profile, r *http.Request) error {
-	key, e := g.key(p)
+	if p.Auth == chatGPT {
+		return Invalid("auth")
+	}
+	key, e := g.key(r.Context(), p)
 	if e != nil {
 		return e
 	}

@@ -58,7 +58,11 @@ func TestHTTPRouteSurfaceAndErrorEnvelope(t *testing.T) {
 		invalid, _ := json.Marshal(Record{"target_path": f.target, "dry_run": true, key: "invalid"})
 		call("POST", prefix+"/exports", string(invalid), 422)
 	}
-	body, _ = json.Marshal(Record{"target_path": f.target, "folder_name": "http", "include_captions": false})
+	plan := preview["plan"].(map[string]any)
+	if num(plan["reintroduced_count"]) != 0 || str(plan["preview_token"]) == "" {
+		t.Fatal(plan)
+	}
+	body, _ = json.Marshal(Record{"target_path": f.target, "folder_name": "http", "include_captions": false, "repeats": 12, "preview_token": plan["preview_token"]})
 	created := call("POST", prefix+"/exports", string(body), 202)
 	id := str(created["job"].(map[string]any)["export_id"])
 	finished, err := f.s.WaitExport(f.ctx, id)

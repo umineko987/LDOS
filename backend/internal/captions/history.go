@@ -163,9 +163,16 @@ func (s *Service) history(ctx context.Context, owner captionOwner, limit int) ([
 		return nil, e
 	}
 	out := []Row{}
+	blacklistPending := false
 	for _, r := range rows {
 		r = projectBatch(r)
 		r["can_undo"] = r["undone_at"] == nil && Number(r["undoable_count"]) > 0
+		if r["kind"] == "blacklist" {
+			r["changed_count"] = Number(r["stats"].(Row)["written"])
+			r["params"] = Row{}
+			r["can_undo"] = !blacklistPending && r["undone_at"] == nil
+			blacklistPending = blacklistPending || r["undone_at"] == nil
+		}
 		delete(r, "undoable_count")
 		delete(r, "state")
 		out = append(out, r)
@@ -201,6 +208,9 @@ func (s *Service) undoLocked(ctx context.Context, owner captionOwner, id string)
 	}
 	if b["undone_at"] != nil {
 		return nil, Fail(409, "caption_batch_already_undone", "这个批次已经撤销过了")
+	}
+	if !owner.source && !owner.prose && b["kind"] == "blacklist" {
+		return s.undoBlacklist(ctx, owner, id, b)
 	}
 	if Text(b["state"]) == "writing" {
 		if _, e = s.settle(ctx, owner, id); e != nil {

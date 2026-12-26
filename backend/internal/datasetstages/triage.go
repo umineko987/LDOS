@@ -298,6 +298,9 @@ func (s *Service) finalize(ctx context.Context, run Row, interrupted bool) (Row,
 		if e != nil {
 			return nil, e
 		}
+		// Activation is the commit point. Do not label a published result as
+		// cancelled if the workflow stops during the final bookkeeping.
+		ctx = context.WithoutCancel(ctx)
 		counts, e := s.counts(ctx, text(current["stage"]), text(current["ref_id"]))
 		if e != nil {
 			return nil, e

@@ -11,32 +11,26 @@ import (
 	"slices"
 
 	xdraw "golang.org/x/image/draw"
-	"ldos/backend/internal/gallerycatalog"
 )
 
 func validSize(w, h int) bool {
 	return w > 0 && h > 0 && w <= 32768 && h <= 32768 && int64(w)*int64(h) <= 100_000_000
 }
 func Decode(raw []byte) (*image.NRGBA, error) {
-	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	src, err := decodeOriented(raw)
 	if err != nil {
-		return nil, ErrImage
+		return nil, err
 	}
-	if !validSize(config.Width, config.Height) {
-		return nil, ErrLimit
-	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, ErrImage
-	}
-	src = gallerycatalog.Oriented(src, raw)
+	return previewPixels(src), nil
+}
+func previewPixels(src image.Image) *image.NRGBA {
 	if n, ok := src.(*image.NRGBA); ok && n.Rect.Min == (image.Point{}) && n.Stride == n.Rect.Dx()*4 {
-		return n, nil
+		return n
 	}
 	b := src.Bounds()
 	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(out, out.Bounds(), src, b.Min, draw.Src)
-	return out, nil
+	return out
 }
 func encode(img image.Image) ([]byte, error) {
 	var b bytes.Buffer
@@ -66,11 +60,14 @@ func EncodeDisplay(raw []byte, edge int) ([]byte, error) {
 }
 
 type Options struct {
-	Mode         string    `json:"mode"` // local, alpha, binary, markup or whole
-	Selection    Selection `json:"selection"`
-	MaxEdge      int       `json:"max_edge"`
-	TargetWidth  int       `json:"target_width"`
-	TargetHeight int       `json:"target_height"`
+	ContextPadding int       `json:"context_padding,omitempty"`
+	Mode           string    `json:"mode"` // local, alpha, binary or whole
+	Selection      Selection `json:"selection"`
+	MaxEdge        int       `json:"max_edge"`
+	MinPixels      int       `json:"min_pixels"`
+	MaxRatio       int       `json:"max_ratio"`
+	TargetWidth    int       `json:"target_width"`
+	TargetHeight   int       `json:"target_height"`
 }
 type Geometry struct {
 	Width       int             `json:"width"`
@@ -85,6 +82,7 @@ type Geometry struct {
 type Frame struct {
 	Geometry
 	Source   *image.NRGBA
+	precise  image.Image
 	Mask     *image.Gray
 	ImagePNG []byte
 	MaskPNG  []byte
@@ -92,12 +90,6 @@ type Frame struct {
 	feather  int
 }
 
-func (f *Frame) MaskPreview() ([]byte, error) {
-	if f.Mask == nil {
-		return nil, ErrEmpty
-	}
-	return encode(f.Mask)
-}
 func fit(w, h, maxSide int) (int, int) {
 	if max(w, h) <= maxSide {
 		return w, h
@@ -105,16 +97,20 @@ func fit(w, h, maxSide int) (int, int) {
 	return max(1, int(math.Round(float64(w)*float64(maxSide)/float64(max(w, h))))), max(1, int(math.Round(float64(h)*float64(maxSide)/float64(max(w, h)))))
 }
 func Prepare(raw []byte, o Options) (*Frame, error) {
-	if !slices.Contains([]string{"alpha", "binary", "markup", "local", "whole"}, o.Mode) {
+	if !slices.Contains([]string{"alpha", "binary", "local", "whole"}, o.Mode) {
 		return nil, ErrMask
 	}
-	src, e := Decode(raw)
+	original, e := decodeOriented(raw)
 	if e != nil {
 		return nil, e
 	}
+	src := previewPixels(original)
 	bounds := src.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	f := &Frame{Source: src, Geometry: Geometry{Width: w, Height: h, Crop: bounds, Mode: o.Mode}, feather: o.Selection.Feather}
+	if o.Mode != "whole" && highDepth(original) {
+		f.precise = original
+	}
 	var selected image.Rectangle
 	if o.Mode != "whole" {
 		f.Mask, selected, e = o.Selection.Rasterize(w, h)
@@ -126,7 +122,7 @@ func Prepare(raw []byte, o Options) (*Frame, error) {
 				f.Selected++
 			}
 		}
-		pad := max(80, max(selected.Dx(), selected.Dy())/3)
+		pad := max(80, max(selected.Dx(), selected.Dy())/3) + min(512, max(0, o.ContextPadding))
 		f.Crop = selected.Inset(-pad).Intersect(bounds)
 	} else if len(o.Selection.Strokes) > 0 {
 		return nil, ErrMask
@@ -162,9 +158,24 @@ func Prepare(raw []byte, o Options) (*Frame, error) {
 		width = max(512, width)
 		height = max(512, height)
 	}
-	if o.Mode == "alpha" || o.Mode == "markup" {
+	if o.Mode == "alpha" {
 		width = max(width, (height+2)/3)
 		height = max(height, (width+2)/3)
+	}
+	if o.MaxRatio < 0 || o.MaxRatio > 32 || o.MinPixels < 0 || o.MinPixels > o.MaxEdge*o.MaxEdge {
+		return nil, ErrLimit
+	}
+	if o.MaxRatio > 0 {
+		width = max(width, (height+o.MaxRatio-1)/o.MaxRatio)
+		height = max(height, (width+o.MaxRatio-1)/o.MaxRatio)
+	}
+	// Seedream imposes an area floor even on a small local patch. Supply
+	// edge padding, keeping the content pixel-for-pixel at its original scale.
+	if width*height < o.MinPixels {
+		scale := math.Sqrt(float64(o.MinPixels) / float64(width*height))
+		width = min(o.MaxEdge, int(math.Ceil(float64(width)*scale)))
+		height = min(o.MaxEdge, max(int(math.Ceil(float64(height)*scale)), (o.MinPixels+width-1)/width))
+		width = max(width, (o.MinPixels+height-1)/height)
 	}
 	if !validSize(width, height) {
 		return nil, ErrLimit
@@ -220,17 +231,6 @@ func Prepare(raw []byte, o Options) (*Frame, error) {
 			mask.Pix[4*i+3] = 255 - v
 		}
 		f.MaskPNG, e = encode(mask)
-	case "markup":
-		for i, v := range binary.Pix {
-			if v != 0 {
-				j := i * 4
-				patch.Pix[j] = 255
-				patch.Pix[j+1] /= 3
-				patch.Pix[j+2] /= 3
-				patch.Pix[j+3] = 255
-			}
-		}
-		f.MaskPNG, e = encode(patch)
 	}
 	if e != nil {
 		return nil, e
@@ -344,13 +344,18 @@ func (f *Frame) Compose(result []byte) ([]byte, Report, error) {
 	if f.Mask != nil && f.Selected >= f.Width*f.Height*9/10 {
 		q.Warn("large_selection")
 	}
-	raw, e := encode(output)
+	var base, composite image.Image = f.Source, output
+	if f.precise != nil {
+		base = f.precise
+		composite = patchHighDepth(base, f.Source, output, f.Mask)
+	}
+	raw, e := encode(composite)
 	if e != nil {
 		return nil, q, e
 	}
 	if f.Mask != nil {
-		actual, e := Decode(raw)
-		if e != nil || !VerifyOutside(f.Source, actual, f.Mask) {
+		actual, e := decodeOriented(raw)
+		if e != nil || !exactOutside(base, actual, f.Mask) {
 			return nil, q, ErrOutside
 		}
 		q.OutsideVerified = true

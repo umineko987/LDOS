@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/imageedit"
 	"ldos/backend/internal/store"
 )
 
@@ -129,22 +130,68 @@ func ReadBlob(settingsDir, digest string) ([]byte, error) {
 	}
 	return data, nil
 }
-func putBlob(settingsDir string, data []byte) (string, error) {
-	if len(data) > maxBytes || len(data) == 0 {
-		return "", ErrData
+
+func verifyBlob(f *os.File, size int64, sha string) error {
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxBytes+1))
+	if err != nil || n != size || hex.EncodeToString(h.Sum(nil)) != sha {
+		return ErrMissing
 	}
-	digest := SHA(data)
-	r, e := root(settingsDir, true)
-	if e != nil {
-		return "", e
+	return nil
+}
+
+// Stage the PNG before taking the writer. Publish only after all SQL changes
+// succeed, while another writer cannot yet adopt or replace the same digest.
+func (l *Library) putBlob(ctx context.Context, id, sha string, data []byte, save func(*sql.Tx) error) error {
+	r, err := root(l.SettingsDir, true)
+	if err != nil {
+		return err
 	}
 	defer r.Close()
-	if e = r.CreatePrivate(digest+".png", data); e != nil {
-		if _, err := ReadBlob(settingsDir, digest); err != nil {
-			return "", ErrMissing
-		}
+	name := sha + ".png"
+	temp := ".pending-" + id
+	if err := r.CreatePrivate(temp, data); err != nil {
+		return err
 	}
-	return digest, nil
+	owned, err := r.Stat(temp)
+	if err != nil {
+		return err
+	}
+	defer r.Remove(temp, &owned)
+	var publishing bool
+	err = l.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+		if err := save(tx); err != nil {
+			return err
+		}
+		if err := r.AssertCurrent(); err != nil {
+			return err
+		}
+		f, err := r.Open(name)
+		if err == nil {
+			defer f.Close()
+			return verifyBlob(f, int64(len(data)), sha)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return ErrMissing
+		}
+		publishing = true
+		return r.RenameTo(temp, r, name, &owned)
+	})
+	if err == nil || !publishing {
+		return err
+	}
+
+	// A directory sync or COMMIT can fail after rename. Reacquire the writer:
+	// an intervening transaction (even in another dataset) may now own the PNG.
+	cleanup := context.WithoutCancel(ctx)
+	removeErr := l.Store.WriteTransaction(cleanup, func(tx *sql.Tx) error {
+		var used bool
+		if err := tx.QueryRowContext(cleanup, `SELECT EXISTS(SELECT 1 FROM dataset_image_versions WHERE sha256=?)`, sha).Scan(&used); err != nil || used {
+			return err
+		}
+		return r.Remove(name, &owned)
+	})
+	return errors.Join(err, removeErr)
 }
 
 // Attach projects effective metadata while retaining gallery identity for
@@ -301,25 +348,78 @@ func (l *Library) Check(ctx context.Context, dataset string, want Snapshot) ([]b
 	}
 	return b, nil
 }
-func (l *Library) List(ctx context.Context, dataset, asset, run string) ([]Row, error) {
-	q := `SELECT v.*,coalesce(h.version_id,'') AS current_id,coalesce(h.revision,0) AS revision FROM dataset_image_versions v LEFT JOIN dataset_image_heads h ON h.dataset_id=v.dataset_id AND h.asset_id=v.asset_id WHERE v.dataset_id=?`
+
+// Keep old request traces, provider options and local hashes out of review responses.
+type reviewQuality struct {
+	OutsideVerified bool     `json:"outside_verified"`
+	Warnings        []string `json:"warnings"`
+}
+type reviewProducer struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Model string `json:"model,omitempty"`
+}
+type reviewDetail struct {
+	Method      string               `json:"method,omitempty"`
+	Crop        *imageedit.CropRect  `json:"crop,omitempty"`
+	Rounds      int                  `json:"rounds,omitempty"`
+	Requests    int                  `json:"requests,omitempty"`
+	Observed    bool                 `json:"observed,omitempty"`
+	AutoLocated bool                 `json:"auto_located,omitempty"`
+	Prompt      string               `json:"prompt,omitempty"`
+	Provider    *reviewProducer      `json:"provider,omitempty"`
+	Quality     *reviewQuality       `json:"quality,omitempty"`
+	Selection   *imageedit.Selection `json:"selection,omitempty"`
+	Blocked     string               `json:"adoption_blocked,omitempty"`
+}
+
+func reviewInfo(raw string) reviewDetail {
+	var stored struct {
+		reviewDetail
+		Pending bool `json:"vision_pending"`
+	}
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		return reviewDetail{Blocked: "incomplete_review"}
+	}
+	d := stored.reviewDetail
+	d.Blocked = ""
+	if d.Quality != nil && d.Quality.Warnings == nil {
+		d.Quality.Warnings = []string{}
+	}
+	if d.Selection != nil {
+		switch {
+		case len(d.Selection.Strokes) == 0:
+			d.Selection = nil
+		case d.Selection.Validate() != nil:
+			d.Selection = nil
+			d.Blocked = "unverified_mask"
+		case d.Quality == nil || !d.Quality.OutsideVerified:
+			d.Blocked = "unverified_mask"
+		}
+	}
+	if stored.Pending && d.Blocked == "" {
+		d.Blocked = "incomplete_review"
+	}
+	return d
+}
+
+func (l *Library) List(ctx context.Context, dataset, asset string) ([]Row, error) {
+	q := `SELECT v.id,v.dataset_id,v.asset_id,v.parent_id,v.base_content_version,v.base_revision,v.width,v.height,v.state,v.detail_json,v.created_at,coalesce(h.version_id,'') AS current_id,coalesce(h.revision,0) AS revision FROM dataset_image_versions v LEFT JOIN dataset_image_heads h ON h.dataset_id=v.dataset_id AND h.asset_id=v.asset_id WHERE v.dataset_id=?`
 	args := []any{dataset}
 	if asset != "" {
 		q += " AND v.asset_id=?"
 		args = append(args, asset)
 	}
-	if run != "" {
-		q += " AND v.run_id=?"
-		args = append(args, run)
+	q += " ORDER BY v.created_at DESC,v.id DESC"
+	if asset == "" {
+		q += " LIMIT 5000"
 	}
-	rows, e := l.Store.QueryRows(ctx, q+" ORDER BY v.created_at DESC,v.id DESC LIMIT 5000", args...)
+	rows, e := l.Store.QueryRows(ctx, q, args...)
 	if e != nil {
 		return nil, e
 	}
 	for _, r := range rows {
-		var detail Row
-		_ = json.Unmarshal([]byte(text(r["detail_json"])), &detail)
-		r["detail"] = detail
+		r["detail"] = reviewInfo(text(r["detail_json"]))
 		delete(r, "detail_json")
 		r["current"] = r["current_id"] == r["id"]
 	}
@@ -329,11 +429,12 @@ func (l *Library) List(ctx context.Context, dataset, asset, run string) ([]Row, 
 	return rows, nil
 }
 func (l *Library) History(ctx context.Context, dataset, asset string) ([]Row, error) {
-	return l.Store.QueryRows(ctx, "SELECT * FROM dataset_image_history WHERE dataset_id=? AND asset_id=? ORDER BY revision DESC", dataset, asset)
+	return l.Store.QueryRows(ctx, "SELECT dataset_id,asset_id,revision,previous_id,version_id,created_at FROM dataset_image_history WHERE dataset_id=? AND asset_id=? ORDER BY revision DESC", dataset, asset)
 }
 
 type Candidate struct {
 	DatasetID, RunID, AttemptID string
+	Supersedes                  string
 	Base                        Snapshot
 	PNG                         []byte
 	Detail                      Row
@@ -341,39 +442,107 @@ type Candidate struct {
 }
 
 func (l *Library) Add(ctx context.Context, c Candidate) (string, error) {
+	return l.add(ctx, c, false)
+}
+
+// Pending distinguishes an unchanged editor save from one already dismissed
+// in review. Rejecting a candidate does not end the external editing session.
+func (l *Library) Pending(ctx context.Context, dataset, asset, version string) (bool, error) {
+	row, err := l.Store.QueryRow(ctx, `SELECT 1 FROM dataset_image_versions WHERE dataset_id=? AND asset_id=? AND id=? AND state IN ('candidate','risk')`, dataset, asset, version)
+	return row != nil, err
+}
+
+// A crop is a single, explicit local edit. Its version, head, history and
+// stage invalidations are committed together, or none of them are visible.
+func (l *Library) Crop(ctx context.Context, dataset string, base Snapshot, box imageedit.CropRect) (string, error) {
+	raw, e := l.Check(ctx, dataset, base)
+	if e != nil {
+		return "", e
+	}
+	cropped, e := imageedit.LosslessPNG(raw, &box)
+	if e != nil {
+		return "", e
+	}
+	var id string
+	e = l.Source.WithSources(ctx, []string{base.SourceID}, func(ctx context.Context) error {
+		if _, err := l.Check(ctx, dataset, base); err != nil {
+			return err
+		}
+		run := uuid.NewString()
+		var err error
+		id, err = l.add(ctx, Candidate{DatasetID: dataset, Base: base, RunID: run, AttemptID: run, PNG: cropped, Detail: Row{"method": "crop", "crop": box}}, true)
+		return err
+	})
+	return id, e
+}
+
+func (l *Library) add(ctx context.Context, c Candidate, crop bool) (string, error) {
 	s := c.Base
 	cfg, e := png.DecodeConfig(bytes.NewReader(c.PNG))
 	if e != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 100000000 {
 		return "", ErrData
 	}
-	sha, e := putBlob(l.SettingsDir, c.PNG)
-	if e != nil {
-		return "", e
+	if len(c.PNG) > maxBytes {
+		return "", ErrData
 	}
 	detail, e := json.Marshal(c.Detail)
 	if e != nil {
 		return "", e
 	}
+	sha := SHA(c.PNG)
 	id := uuid.NewString()
 	state := "candidate"
-	if c.Risk || sha == s.SHA {
+	if crop {
+		state = "accepted"
+	} else if c.Risk || sha == s.SHA || hasWarnings(reviewInfo(string(detail))) {
 		state = "risk"
 	}
-	e = l.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
+	e = l.putBlob(ctx, id, sha, c.PNG, func(tx *sql.Tx) error {
 		if e := l.MembersTx(ctx, tx, c.DatasetID, []string{s.AssetID}); e != nil {
 			return e
 		}
 		if e := checkHead(ctx, tx, c.DatasetID, s); e != nil {
 			return e
 		}
+		if crop {
+			if err := checkStage(ctx, tx, c.DatasetID); err != nil {
+				return err
+			}
+		}
 		_, e := tx.ExecContext(ctx, `INSERT INTO dataset_image_versions(id,dataset_id,asset_id,run_id,attempt_id,parent_id,base_content_version,base_sha256,base_revision,sha256,size_bytes,width,height,state,detail_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, c.DatasetID, s.AssetID, c.RunID, c.AttemptID, s.VersionID, s.ContentVersion, s.OriginalSHA, s.Revision, sha, len(c.PNG), cfg.Width, cfg.Height, state, string(detail), now())
-		return e
+		if e != nil {
+			return e
+		}
+		if c.Supersedes != "" {
+			// A manual rejection may have won the race. Never demote an
+			// adopted version or replace a save from another editor session.
+			res, err := tx.ExecContext(ctx, `UPDATE dataset_image_versions SET state='rejected'
+				WHERE id=? AND dataset_id=? AND asset_id=? AND run_id=? AND base_revision=?
+				AND state IN ('candidate','risk','rejected')`, c.Supersedes, c.DatasetID, s.AssetID, c.RunID, s.Revision)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return ErrConflict
+			}
+		}
+		if !crop {
+			return nil
+		}
+		if e := setHead(ctx, tx, c.DatasetID, s, id); e != nil {
+			return e
+		}
+		return invalidateStages(ctx, tx, c.DatasetID)
 	})
 	if e != nil {
 		return "", e
 	}
 	if l.Changed != nil {
-		l.Changed(c.DatasetID, "image_candidate")
+		if crop {
+			l.Changed(c.DatasetID, "image_adopt")
+		} else {
+			l.Changed(c.DatasetID, "image_candidate")
+		}
 	}
 	return id, nil
 }
@@ -421,7 +590,7 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 	e := l.Source.WithSources(ctx, sources, func(ctx context.Context) error {
 		snapshots := make([]Snapshot, len(items))
 		for i, d := range items {
-			s, _, e := l.original(ctx, dataset, d.AssetID)
+			s, original, e := l.original(ctx, dataset, d.AssetID)
 			if e != nil {
 				return e
 			}
@@ -448,8 +617,8 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 					return ErrSource
 				}
 				if action != "reject" {
-					if _, e = ReadBlob(l.SettingsDir, text(v["sha256"])); e != nil {
-						return e
+					if err := l.checkReview(ctx, dataset, v, original); err != nil {
+						return err
 					}
 				}
 			}
@@ -460,12 +629,8 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 				return e
 			}
 			if action != "reject" {
-				var active int
-				if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM dataset_stage_runs WHERE dataset_id=? AND stage IN ('clean','dedup','tag') AND status='running'", dataset).Scan(&active); e != nil {
+				if e := checkStage(ctx, tx, dataset); e != nil {
 					return e
-				}
-				if active > 0 {
-					return ErrBusy
 				}
 			}
 			for i, d := range items {
@@ -479,8 +644,8 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 				if d.VersionID != "" {
 					var state, parent string
 					var rev int64
-					var pending bool
-					if e := tx.QueryRowContext(ctx, `SELECT state,parent_id,base_revision,coalesce(json_extract(detail_json,'$.vision_pending'),0) FROM dataset_image_versions WHERE id=? AND dataset_id=? AND asset_id=?`, d.VersionID, dataset, d.AssetID).Scan(&state, &parent, &rev, &pending); e != nil {
+					var detail string
+					if e := tx.QueryRowContext(ctx, `SELECT state,parent_id,base_revision,detail_json FROM dataset_image_versions WHERE id=? AND dataset_id=? AND asset_id=?`, d.VersionID, dataset, d.AssetID).Scan(&state, &parent, &rev, &detail); e != nil {
 						return ErrMissing
 					}
 					if action == "restore" || action == "undo" {
@@ -494,7 +659,7 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 						if action == "adopt" && (parent != s.VersionID || rev != s.Revision) {
 							return ErrConflict
 						}
-						if action == "adopt" && (pending || state == "risk" && (len(items) != 1 || !d.AcknowledgeRisk)) {
+						if action == "adopt" && (reviewInfo(detail).Blocked != "" || (state == "risk" || hasWarnings(reviewInfo(detail))) && (len(items) != 1 || !d.AcknowledgeRisk)) {
 							return ErrRisk
 						}
 						next := "accepted"
@@ -509,19 +674,12 @@ func (l *Library) Decide(ctx context.Context, dataset, action string, items []De
 				if action == "reject" {
 					continue
 				}
-				t := now()
-				if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_image_heads(dataset_id,asset_id,version_id,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(dataset_id,asset_id) DO UPDATE SET version_id=excluded.version_id,revision=excluded.revision,updated_at=excluded.updated_at`, dataset, d.AssetID, d.VersionID, d.Revision+1, t); e != nil {
-					return e
-				}
-				if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_image_history(dataset_id,asset_id,revision,previous_id,version_id,created_at) VALUES(?,?,?,?,?,?)`, dataset, d.AssetID, d.Revision+1, s.VersionID, d.VersionID, t); e != nil {
+				if e := setHead(ctx, tx, dataset, s, d.VersionID); e != nil {
 					return e
 				}
 			}
-			// Findings remain readable as history. Only automatic exclusions lose their authority.
 			if action != "reject" {
-				if _, e := tx.ExecContext(ctx, "UPDATE dataset_stage_state SET active_run_id='',updated_at=? WHERE dataset_id=? AND stage IN ('clean','dedup','tag')", now(), dataset); e != nil {
-					return e
-				}
+				return invalidateStages(ctx, tx, dataset)
 			}
 			_, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", now(), dataset)
 			return e
@@ -548,14 +706,73 @@ func WorkerFile(settingsDir string, m Row) (string, os.FileInfo, error) {
 		return "", nil, e
 	}
 	defer f.Close()
-	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(f, maxBytes+1))
-	if e != nil || n != num(m["size_bytes"]) || hex.EncodeToString(h.Sum(nil)) != sha {
-		return "", nil, ErrMissing
+	if e := verifyBlob(f, num(m["size_bytes"]), sha); e != nil {
+		return "", nil, e
 	}
 	st, e := f.Stat()
 	if e != nil {
 		return "", nil, e
 	}
 	return filepath.Join(Directory(settingsDir), sha+".png"), st, nil
+}
+
+func hasWarnings(info reviewDetail) bool {
+	return info.Quality != nil && len(info.Quality.Warnings) > 0
+}
+func checkStage(ctx context.Context, tx *sql.Tx, dataset string) error {
+	var active int
+	if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM dataset_stage_runs WHERE dataset_id=? AND stage IN ('clean','dedup','tag') AND status='running'", dataset).Scan(&active); e != nil {
+		return e
+	}
+	if active > 0 {
+		return ErrBusy
+	}
+	return nil
+}
+func setHead(ctx context.Context, tx *sql.Tx, dataset string, s Snapshot, version string) error {
+	t := now()
+	if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_image_heads(dataset_id,asset_id,version_id,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(dataset_id,asset_id) DO UPDATE SET version_id=excluded.version_id,revision=excluded.revision,updated_at=excluded.updated_at`, dataset, s.AssetID, version, s.Revision+1, t); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `INSERT INTO dataset_image_history(dataset_id,asset_id,revision,previous_id,version_id,created_at) VALUES(?,?,?,?,?,?)`, dataset, s.AssetID, s.Revision+1, s.VersionID, version, t); e != nil {
+		return e
+	}
+	return nil
+}
+func invalidateStages(ctx context.Context, tx *sql.Tx, dataset string) error {
+	// Findings remain readable as history. Only automatic exclusions lose their authority.
+
+	if _, e := tx.ExecContext(ctx, "UPDATE dataset_stage_state SET active_run_id='',updated_at=? WHERE dataset_id=? AND stage IN ('clean','dedup','tag')", now(), dataset); e != nil {
+		return e
+	}
+	_, e := tx.ExecContext(ctx, "UPDATE datasets SET updated_at=? WHERE id=?", now(), dataset)
+	return e
+}
+
+// Never trust a stored checkmark alone. Re-verify the exact immutable PNG
+// against its actual parent, even on a later restore. AcknowledgeRisk only
+// covers soft warnings and can never waive this check.
+func (l *Library) checkReview(ctx context.Context, dataset string, v Row, original []byte) error {
+	info := reviewInfo(text(v["detail_json"]))
+	if info.Blocked != "" {
+		return ErrRisk
+	}
+	data, err := ReadBlob(l.SettingsDir, text(v["sha256"]))
+	if err != nil || info.Selection == nil {
+		return err
+	}
+	if id := text(v["parent_id"]); id != "" {
+		parent, e := l.version(ctx, dataset, text(v["asset_id"]), id)
+		if e != nil {
+			return e
+		}
+		if parent["state"] != "accepted" || parent["base_sha256"] != v["base_sha256"] {
+			return ErrConflict
+		}
+		original, err = ReadBlob(l.SettingsDir, text(parent["sha256"]))
+		if err != nil {
+			return err
+		}
+	}
+	return imageedit.CheckOutside(original, data, *info.Selection)
 }

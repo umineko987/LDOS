@@ -302,7 +302,9 @@ func (s *Service) startRun(ctx context.Context, id, stage, ref string, stats Row
 	if e != nil {
 		return nil, e
 	}
-	r, e := s.getRun(ctx, rid)
+	// The start transaction has committed. Return the handle even when a
+	// cancellation arrived during commit so its owner can stop the job.
+	r, e := s.getRun(context.WithoutCancel(ctx), rid)
 	if e == nil {
 		s.publishStage(r)
 	}

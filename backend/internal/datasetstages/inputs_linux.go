@@ -15,6 +15,7 @@ import (
 type TagInput struct {
 	AssetID, Path, SHA256, Unavailable string
 	Size, ModifiedNS                   int64
+	ContentVersion, ImageRevision      int64
 }
 
 func (i TagInput) Line() string {
@@ -105,7 +106,7 @@ func (s *Service) Inputs(ctx context.Context, id, stage string, ids []string) ([
 			}
 			sources[sid] = source
 		}
-		v := TagInput{AssetID: text(r["asset_id"])}
+		v := TagInput{AssetID: text(r["asset_id"]), ContentVersion: number(r["content_version"]), ImageRevision: number(r["image_revision"])}
 		if source == nil || text(source["availability"]) != "available" {
 			v.Unavailable = "source_offline"
 			out = append(out, v)

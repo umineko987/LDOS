@@ -16,16 +16,18 @@ import (
 
 	"ldos/backend/internal/activity"
 	"ldos/backend/internal/aigateway"
-	"ldos/backend/internal/assistant"
+	"ldos/backend/internal/aiworkbench"
 	"ldos/backend/internal/collect"
 	"ldos/backend/internal/config"
 	"ldos/backend/internal/crawls"
 	"ldos/backend/internal/credentials"
 	"ldos/backend/internal/danboorucollect"
+	"ldos/backend/internal/darkroom"
 	"ldos/backend/internal/datasets"
 	"ldos/backend/internal/discovery"
 	"ldos/backend/internal/downloads"
 	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/inspection"
 	"ldos/backend/internal/knowledge"
 	"ldos/backend/internal/proxypool"
 	"ldos/backend/internal/reviews"
@@ -51,7 +53,8 @@ type businessRuntime struct {
 	db            *store.Store
 	settings      *liveSettings
 	pipeline      *pipelineRuntime
-	assistant     *assistant.Service
+	ai            *aiworkbench.Service
+	darkroom      *darkroom.Service
 	gallery       *gallerycatalog.Service
 	reviews       *reviews.Service
 	datasets      *datasets.Service
@@ -166,8 +169,8 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 		Knowledge: func() *knowledge.Service { return b.knowledge },
 		CancelActive: func(ctx context.Context, datasetID string) error {
 			var err error
-			if b.assistant != nil {
-				err = b.assistant.CancelDataset(ctx, datasetID)
+			if b.darkroom != nil {
+				err = b.darkroom.CancelDataset(ctx, datasetID)
 			}
 			if b.subscriptions != nil {
 				err = errors.Join(err, b.subscriptions.CancelForDeletion(ctx, datasetID))
@@ -241,7 +244,9 @@ func newBusinessRuntime(parent context.Context, settings *liveSettings, db *stor
 	if err = b.newPipeline(jobs, events, options.Downloads); err != nil {
 		return nil, err
 	}
-	b.assistant = assistant.New(b.ctx, assistant.Dependencies{DB: db, Gateway: aigateway.New(db, initial.EffectiveSettingsDir(), initial.Server.Port), Library: b.datasets.ImageLibrary(b.gallery), Datasets: b.datasets, Captions: b.pipeline.captions, Stages: b.pipeline.stages, Atlas: b.pipeline.atlas, Collect: b.collect, Jobs: jobs, Events: events, OutputRoot: initial.DefaultOutputRoot})
+	ai := aigateway.New(db, initial.EffectiveSettingsDir(), initial.Server.Port)
+	b.ai = &aiworkbench.Service{DB: db, Events: events, Gateway: ai, Datasets: b.datasets, Captions: b.pipeline.captions}
+	b.darkroom = darkroom.New(ai, b.datasets.ImageLibrary(b.gallery), b.datasets)
 	return b, nil
 }
 
@@ -278,16 +283,15 @@ func (b *businessRuntime) start() error {
 	if err := b.pipeline.start(); err != nil {
 		return err
 	}
-	if err := b.assistant.Start(); err != nil {
-		return err
-	}
 	return b.crawls.Start()
 }
 func (b *businessRuntime) stop() error {
 	b.cancel()
 	var result error
-	if b.assistant != nil {
-		result = errors.Join(result, b.assistant.Stop())
+	if b.darkroom != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		result = errors.Join(result, b.darkroom.Stop(ctx))
+		cancel()
 	}
 	if b.crawls != nil {
 		result = errors.Join(result, b.crawls.Stop())
@@ -323,7 +327,9 @@ func (b *businessRuntime) register(mux *http.ServeMux) {
 	b.collect.Register(mux)
 	b.subscriptions.Register(mux)
 	b.pipeline.register(mux)
-	b.assistant.Register(mux)
+	b.ai.Register(mux)
+	b.darkroom.Register(mux)
+	inspection.Service{Datasets: b.datasets, Captions: b.pipeline.captions, Stages: b.pipeline.stages, Atlas: b.pipeline.atlas}.Register(mux)
 }
 
 func (b *businessRuntime) batchFinished(ctx context.Context, batch map[string]any) error {

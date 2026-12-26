@@ -2,9 +2,6 @@ package datasets
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -14,24 +11,19 @@ import (
 // or model-provided text can select a filesystem path. Bind the entire manifest
 // and the directory identity, including directories missing at preview time.
 func (s *Service) ManagedExport(ctx context.Context, id, root, layout string, captions bool, approved string) (Record, error) {
-	options := Record{"target_path": root, "layout": layout, "include_captions": captions, "image_source": "effective"}
+	options := Record{"target_path": root, "layout": layout, "include_captions": captions, "image_source": "effective", "preview_token": approved}
 	p, e := s.planExportAt(ctx, id, options, true)
 	if e != nil {
 		return nil, e
 	}
-	h := sha256.New()
-	if e = json.NewEncoder(h).Encode([]any{p.target, p.key, p.identity, p.createTarget, p.targetExists, p.datasetID, p.digest, p.entityTag, p.options, p.items, p.blockers, p.collisions}); e != nil {
-		return nil, e
-	}
-	token := hex.EncodeToString(h.Sum(nil))
 	if approved == "" {
-		preview := p.public()
+		preview, err := p.public()
+		if err != nil {
+			return nil, err
+		}
 		preview["create_target"] = p.createTarget
-		preview["plan_digest"] = token
+		preview["plan_digest"] = p.previewToken
 		return preview, nil
-	}
-	if approved != token {
-		return nil, failure(409, "approval_expired", "导出清单或目标目录已变化，请再次核对")
 	}
 	return s.startPlannedExport(ctx, id, p)
 }

@@ -674,3 +674,22 @@ func (s *Service) topTags(ctx context.Context, datasetID, datasetKind, lens stri
 	}
 	return result
 }
+
+// InspectionOutliers reports saved Atlas evidence without launching analysis.
+func (s *Service) InspectionOutliers(ctx context.Context, id, lens string) ([]string, string) {
+	if s.currentForLens(id, lens) == "" && s.latestForLens(id, lens) == "" {
+		return nil, "none"
+	}
+	value, _, err := s.PayloadForLens(ctx, id, lens, "")
+	if err != nil {
+		return nil, "unavailable"
+	}
+	if value["run"] == nil {
+		return nil, "unavailable"
+	}
+	assets, _ := object(value["hints"])["outliers"].([]string)
+	if value["stale"] == true {
+		return assets, "stale"
+	}
+	return assets, "ready"
+}

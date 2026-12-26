@@ -8,22 +8,19 @@ import (
 	"image"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
 type Result struct {
-	Text     string
-	Calls    []Call
-	Images   [][]byte
-	Meta     Object
-	RemoteID string
+	Text    string
+	Images  [][]byte
+	Partial bool
 }
 type collector struct {
 	Result
-	urls             []string
-	refusal, partial bool
-	chunks           map[int]Object
+	urls     []string
+	refusal  bool
+	toolCall bool
 }
 
 var markdown = regexp.MustCompile(`!\[[^\]\r\n]*\]\((https?://[^\s\)]+|data:image/[^\s\)]+)\)`)
@@ -33,7 +30,9 @@ func (c *collector) addText(v any) {
 	if s == "" {
 		return
 	}
-	if len(c.Text)+len(s) <= 262144 {
+	if len(c.Text)+len(s) > 262144 {
+		c.Partial = true
+	} else {
 		c.Text += s
 	}
 	for _, m := range markdown.FindAllStringSubmatch(s, 16) {
@@ -52,38 +51,14 @@ func (c *collector) imageValue(v any) {
 		}
 	case Object:
 		if val["error"] != nil {
-			c.partial = true
+			c.Partial = true
 			return
 		}
-		c.meta(val)
 		for _, key := range []string{"b64_json", "image_url", "url", "result", "image", "base64", "data", "uri", "inlineData", "inline_data", "images", "content"} {
 			if v, yes := val[key]; yes && v != nil && v != "" {
 				c.imageValue(v)
 				return
 			}
-		}
-	}
-}
-func (c *collector) meta(o Object) {
-	for _, k := range []string{"model", "modelVersion", "size", "quality", "output_format", "background", "watermark", "created", "seed", "resolution", "finish_reason", "mimeType", "mime_type", "complexity", "cost", "width", "height"} {
-		switch v := o[k].(type) {
-		case float64, bool:
-			c.Meta[k] = v
-		case string:
-			if modelName.MatchString(v) {
-				c.Meta[k] = v
-			}
-		}
-	}
-	for _, key := range []string{"usage", "usageMetadata"} {
-		if u := asObject(o[key]); u != nil {
-			usage := Object{}
-			for k, v := range u {
-				if _, ok := v.(float64); ok && fieldName.MatchString(k) {
-					usage[k] = v
-				}
-			}
-			c.Meta["usage"] = usage
 		}
 	}
 }
@@ -102,8 +77,8 @@ func (c *collector) parts(v any) {
 		case "refusal":
 			c.refusal = true
 		case "function_call":
-			c.tool(value, Text(value["call_id"]), false)
-		case "thought", "thought_signature", "reasoning", "user_input":
+			c.toolCall = true
+		case "thought", "thought_signature", "reasoning", "user_input", "user_message", "input_image":
 			return
 		default:
 			if value["thought"] == true {
@@ -123,31 +98,6 @@ func (c *collector) parts(v any) {
 		}
 	}
 }
-func (c *collector) tool(o Object, id string, delta bool) {
-	if delta {
-		index := max(0, Int(o["index"]))
-		v := c.chunks[index]
-		if v == nil {
-			v = Object{}
-			c.chunks[index] = v
-		}
-		if id != "" {
-			v["id"] = id
-		}
-		f := asObject(o["function"])
-		for _, k := range []string{"name", "arguments"} {
-			v[k] = Text(v[k]) + Text(f[k])
-		}
-		return
-	}
-	args := asObject(o["arguments"])
-	if args == nil {
-		if json.Unmarshal([]byte(Text(o["arguments"])), &args) != nil {
-			args = nil
-		}
-	}
-	c.Calls = append(c.Calls, Call{ID: id, Name: Text(o["name"]), Arguments: args})
-}
 func array(v any) []any { x, _ := v.([]any); return x }
 func (c *collector) accept(root Object, mapping string) error {
 	event := Text(root["type"])
@@ -159,17 +109,15 @@ func (c *collector) accept(root Object, mapping string) error {
 	}
 	if event == "response.completed" && root["response"] != nil {
 		c.Text = ""
-		c.Calls = nil
 		c.urls = nil
 		return c.accept(asObject(root["response"]), mapping)
 	}
-	c.meta(root)
 	if mapping != "" {
 		c.imageValue(lookup(root, mapping))
 		return nil
 	}
-	if typ := Text(root["status"]); typ == "incomplete" || typ == "failed" {
-		c.partial = true
+	if typ := Text(root["status"]); typ == "incomplete" || typ == "failed" || event == "response.incomplete" {
+		c.Partial = true
 	}
 	if root["refusal"] != nil || lookup(root, "promptFeedback.blockReason") != nil {
 		c.refusal = true
@@ -201,7 +149,9 @@ func (c *collector) accept(root Object, mapping string) error {
 	c.addText(root["text"])
 	for _, v := range array(root["choices"]) {
 		choice := asObject(v)
-		c.meta(choice)
+		if choice["finish_reason"] == "length" {
+			c.Partial = true
+		}
 		if choice["finish_reason"] == "content_filter" {
 			c.refusal = true
 		}
@@ -214,13 +164,8 @@ func (c *collector) accept(root Object, mapping string) error {
 			c.refusal = true
 		}
 		c.parts(m)
-		for _, raw := range array(m["tool_calls"]) {
-			x := asObject(raw)
-			if delta {
-				c.tool(x, Text(x["id"]), true)
-			} else {
-				c.tool(asObject(x["function"]), Text(x["id"]), false)
-			}
+		if len(array(m["tool_calls"])) > 0 || m["function_call"] != nil {
+			c.toolCall = true
 		}
 	}
 	for _, v := range array(root["candidates"]) {
@@ -254,9 +199,13 @@ func (g *Gateway) resolve(ctx context.Context, p Profile, ref string) ([]byte, e
 		if len(ref) > base64.StdEncoding.EncodedLen(maxImage) {
 			return nil, &Failure{Code: "response_too_large", Uncertain: true}
 		}
-		b, _ = base64.StdEncoding.DecodeString(ref)
-		if len(ref)%4 != 0 {
-			b, _ = base64.RawStdEncoding.DecodeString(ref)
+		var err error
+		b, err = base64.StdEncoding.DecodeString(ref)
+		if err != nil && len(ref)%4 != 0 {
+			b, err = base64.RawStdEncoding.DecodeString(ref)
+		}
+		if err != nil {
+			return nil, &Failure{Code: "invalid_image", Uncertain: true}
 		}
 	}
 	if len(b) > maxImage || !validImage(b) {
@@ -265,10 +214,9 @@ func (g *Gateway) resolve(ctx context.Context, p Profile, ref string) ([]byte, e
 	return b, nil
 }
 func (g *Gateway) decode(ctx context.Context, p Profile, role string, b []byte, mime, mapping string) (Result, error) {
-	c := collector{Result: Result{Meta: Object{}}, chunks: map[int]Object{}}
+	var c collector
 	if role == "edit" && len(b) <= maxImage && validImage(b) {
 		c.Images = [][]byte{b}
-		c.Meta["image_count"] = 1
 		return c.Result, nil
 	}
 	failure := func(code string) (Result, error) { return c.Result, &Failure{Code: code, Uncertain: true} }
@@ -324,23 +272,17 @@ func (g *Gateway) decode(ctx context.Context, p Profile, role string, b []byte, 
 	} else {
 		return failure("invalid_response")
 	}
-	for j := 0; j < len(c.chunks); j++ {
-		entry := c.chunks[j]
-		c.tool(entry, Text(entry["id"]), false)
+	if c.toolCall {
+		return failure("invalid_response")
 	}
 	if c.refusal {
-		return failure("refused")
+		return Result{}, &Failure{Code: "refused"}
 	}
 	if role != "edit" {
-		if len(c.Calls) > 64 || c.partial {
+		if c.Partial {
 			return failure("incomplete_response")
 		}
-		for _, call := range c.Calls {
-			if call.Name == "" || call.Arguments == nil {
-				return failure("invalid_tool_call")
-			}
-		}
-		if strings.TrimSpace(c.Text) == "" && len(c.Calls) == 0 {
+		if strings.TrimSpace(c.Text) == "" {
 			return failure("empty_response")
 		}
 		return c.Result, nil
@@ -351,17 +293,18 @@ func (g *Gateway) decode(ctx context.Context, p Profile, role string, b []byte, 
 		}
 		return failure("empty_response")
 	}
-	if len(c.urls) > 16 {
+	if len(c.urls) > 16 && !slices.Contains(Preset(p.Preset).Parameters, "layer_decomposition") || len(c.urls) > 100 {
 		return failure("too_many_images")
 	}
 	total := 0
+	var issue error
 	for _, ref := range c.urls {
 		data, e := g.resolve(ctx, p, ref)
 		if e != nil {
-			if len(c.urls) == 1 {
-				return c.Result, e
+			if issue == nil {
+				issue = e
 			}
-			c.partial = true
+			c.Partial = true
 			continue
 		}
 		total += len(data)
@@ -370,70 +313,6 @@ func (g *Gateway) decode(ctx context.Context, p Profile, role string, b []byte, 
 		}
 		c.Images = append(c.Images, data)
 	}
-	if len(c.Images) == 0 {
-		return failure("invalid_image")
-	}
-	c.Meta["image_count"] = len(c.Images)
-	if c.partial {
-		c.Meta["partial"] = true
-	}
-	// URLs, raw provider text and rejected outputs are never stored in a trace.
 	c.Text = ""
-	c.Calls = nil
-	return c.Result, nil
-}
-
-// Compare only observable properties. Receiving HTTP 200 alone does not
-// establish that a relay implements a parameter.
-func Evidence(p Profile, params Object, r Result) map[string]string {
-	out := map[string]string{}
-	for k, v := range params {
-		if v == "auto" {
-			continue
-		}
-		if actual, ok := r.Meta[k]; ok && actual != nil {
-			if stringify(v) == stringify(actual) {
-				out[k] = "verified"
-			} else {
-				out[k] = "suspected_ignored"
-			}
-		}
-	}
-	if len(r.Images) > 0 {
-		if n := Int(params["n"]); n > 0 {
-			if n == len(r.Images) {
-				out["n"] = "verified"
-			} else {
-				out["n"] = "suspected_ignored"
-			}
-		}
-		for _, b := range r.Images {
-			cfg, format, e := image.DecodeConfig(bytes.NewReader(b))
-			if e != nil {
-				continue
-			}
-			for _, k := range []string{"size", "image_size", "output_format"} {
-				value := Text(params[k])
-				if value == "" {
-					continue
-				}
-				actual := format
-				if k != "output_format" {
-					if w, _ := Dimensions(value); w == 0 {
-						continue
-					}
-					actual = strconv.Itoa(cfg.Width) + "x" + strconv.Itoa(cfg.Height)
-				}
-				if actual != value {
-					out[k] = "suspected_ignored"
-				} else if out[k] == "" {
-					out[k] = "verified"
-				}
-			}
-		}
-	}
-	if v := Text(r.Meta["model"]); v != "" && v != p.Model && !strings.HasPrefix(v, p.Model+"-") {
-		out["model"] = "suspected_ignored"
-	}
-	return out
+	return c.Result, issue
 }

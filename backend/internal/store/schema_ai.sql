@@ -13,28 +13,7 @@ CREATE TABLE IF NOT EXISTS ai_capabilities (
  revision INTEGER NOT NULL, parameter TEXT NOT NULL, state TEXT NOT NULL, updated_at REAL NOT NULL,
  PRIMARY KEY(provider_id,revision,parameter)
 );
-CREATE TABLE IF NOT EXISTS agent_sessions (
- id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS agent_runs (
- id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
- dataset_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL,
- state_json TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(session_id,created_at);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_dataset ON agent_runs(dataset_id,updated_at);
-CREATE TABLE IF NOT EXISTS agent_approvals (
- run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
- fingerprint TEXT NOT NULL, scope_json TEXT NOT NULL, created_at REAL NOT NULL,
- PRIMARY KEY(run_id,revision)
-);
-CREATE TABLE IF NOT EXISTS ai_attempts (
- id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
- step_index INTEGER NOT NULL, asset_id TEXT NOT NULL, provider_id TEXT NOT NULL, revision INTEGER NOT NULL,
- status TEXT NOT NULL, requested_json TEXT NOT NULL, sent_json TEXT NOT NULL, received_json TEXT NOT NULL DEFAULT '{}',
- remote_id TEXT NOT NULL DEFAULT '', error_code TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ai_attempts_run ON ai_attempts(run_id,created_at);
+-- Pre-workbench conversation tables, when present, are intentionally left inert.
 CREATE TABLE IF NOT EXISTS dataset_image_versions (
  id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
  asset_id TEXT NOT NULL, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, parent_id TEXT NOT NULL,
@@ -53,4 +32,22 @@ CREATE TABLE IF NOT EXISTS dataset_image_history (
  dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, asset_id TEXT NOT NULL,
  revision INTEGER NOT NULL, previous_id TEXT NOT NULL, version_id TEXT NOT NULL, created_at REAL NOT NULL,
  PRIMARY KEY(dataset_id,asset_id,revision)
+);
+
+-- One issued public client per account and workspace. Credentials are held by
+-- the system keyring or the current backend process, never by this table.
+CREATE TABLE IF NOT EXISTS ai_chatgpt_accounts (
+ provider_id TEXT PRIMARY KEY REFERENCES ai_providers(id) ON DELETE CASCADE,
+ client_id TEXT NOT NULL UNIQUE, subject TEXT NOT NULL, enabled INTEGER NOT NULL,
+ models_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS agent_preferences (
+ id TEXT PRIMARY KEY, instruction TEXT NOT NULL, updated_at REAL NOT NULL
+);
+
+-- Idempotency receipts for explicit darkroom requests. They are not a queue.
+CREATE TABLE IF NOT EXISTS dataset_image_requests (
+ dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, asset_id TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+ PRIMARY KEY(dataset_id,id)
 );

@@ -21,6 +21,7 @@ var categories = []string{"general", "character", "copyright", "quality", "meta"
 var plainTag = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 type FromTaggerOptions struct {
+	PreviewToken     string                        `json:"preview_token"`
 	Models           []string                      `json:"models"`
 	Mode             string                        `json:"mode"`
 	Thresholds       map[string]map[string]float64 `json:"thresholds"`
@@ -328,7 +329,7 @@ func (s *Service) Candidates(ctx context.Context, id string, models []string, fl
 	if e != nil {
 		return "", nil, e
 	}
-	body, e := CandidateBody(id, entries, inputs, lines, floor)
+	body, scored, e := candidateBody(id, entries, inputs, lines, floor)
 	if e != nil {
 		return "", nil, e
 	}
@@ -337,10 +338,11 @@ func (s *Service) Candidates(ctx context.Context, id string, models []string, fl
 	if e := ctx.Err(); e != nil {
 		return "", nil, e
 	}
-	s.cacheCandidate(key, etag, body)
+	s.cacheCandidate(candidateCache{key: key, etag: etag, body: body, dataset: id, models: models, scored: scored, floor: floor})
 	return etag, body, nil
 }
-func CandidateBody(id string, entries []Row, inputs []TagInput, lines []Row, floor float64) ([]byte, error) {
+func candidateBody(id string, entries []Row, inputs []TagInput, lines []Row, floor float64) ([]byte, []string, error) {
+	var scored []string
 	models := headers(entries, lines)
 	keys := []string{}
 	vocab := map[string][][2]string{}
@@ -381,11 +383,11 @@ func CandidateBody(id string, entries []Row, inputs []TagInput, lines []Row, flo
 			for _, candidate := range anySlice(raw[key]) {
 				c := anySlice(candidate)
 				if len(c) != 3 {
-					return nil, fail(502, "tagger_query_failed", "候选分数格式无效")
+					return nil, nil, fail(502, "tagger_query_failed", "候选分数格式无效")
 				}
 				name, category, score := text(c[0]), text(c[1]), float(c[2])
 				if math.IsNaN(score) || math.IsInf(score, 0) {
-					return nil, fail(502, "tagger_query_failed", "候选分数无效")
+					return nil, nil, fail(502, "tagger_query_failed", "候选分数无效")
 				}
 				if category != "rating" && score < floor {
 					continue
@@ -406,7 +408,10 @@ func CandidateBody(id string, entries []Row, inputs []TagInput, lines []Row, flo
 			status = "ok"
 		}
 		if _, ok := stats[status]; !ok || status == "total" {
-			return nil, fail(502, "tagger_query_failed", "候选状态无效")
+			return nil, nil, fail(502, "tagger_query_failed", "候选状态无效")
+		}
+		if status == "ok" && len(scores) > 0 {
+			scored = append(scored, in.AssetID)
 		}
 		stats[status]++
 		items[in.AssetID] = Row{"status": status, "reason": "", "missing_models": stringsOf(line["missing_models"]), "scores": scores}
@@ -414,7 +419,8 @@ func CandidateBody(id string, entries []Row, inputs []TagInput, lines []Row, flo
 	for _, m := range models {
 		m["tags"] = vocab[text(m["key"])]
 	}
-	return json.Marshal(Row{"dataset_id": id, "floor": floor, "models": models, "items": items, "stats": stats})
+	body, err := json.Marshal(Row{"dataset_id": id, "floor": floor, "models": models, "items": items, "stats": stats})
+	return body, scored, err
 }
 func (s *Service) CaptionsFromTagger(ctx context.Context, id string, o FromTaggerOptions) (Row, error) {
 	models, e := modelList(o.Models)
@@ -462,8 +468,22 @@ func (s *Service) CaptionsFromTagger(ctx context.Context, id string, o FromTagge
 			}
 		}
 	}
+	var inputUpdatedAt any
+	if !o.DryRun {
+		if o.PreviewToken == "" {
+			return nil, captions.TaggerPreviewChanged()
+		}
+		state, err := s.deps.Store.QueryRow(ctx, "SELECT updated_at FROM datasets WHERE id=?", id)
+		if err != nil {
+			return nil, err
+		}
+		inputUpdatedAt = state["updated_at"]
+	}
 	inputs, e := s.Inputs(ctx, id, "export", o.AssetIDs)
 	if e != nil {
+		if api, ok := e.(*Error); !o.DryRun && ok && api.Code == "caption_asset_not_in_stage" {
+			return nil, captions.TaggerPreviewChanged()
+		}
 		return nil, e
 	}
 	lines, e := s.query(ctx, models, inputs, CandidateFloor)
@@ -500,7 +520,17 @@ func (s *Service) CaptionsFromTagger(ctx context.Context, id string, o FromTagge
 	ids := []string{}
 	tags := map[string][]string{}
 	unavailable := map[string]string{}
+	// Bind the raw scores too: another inference may finish between preview
+	// and apply even when the thresholded tags happen to stay the same.
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	if e := enc.Encode(heads); e != nil {
+		return nil, e
+	}
 	for _, in := range inputs {
+		if e := enc.Encode([]any{in, byPath[in.Path]}); e != nil {
+			return nil, e
+		}
 		ids = append(ids, in.AssetID)
 		if in.Unavailable != "" {
 			unavailable[in.AssetID] = in.Unavailable
@@ -570,5 +600,9 @@ func (s *Service) CaptionsFromTagger(ctx context.Context, id string, o FromTagge
 		return nil, fail(503, "captions_unavailable", "caption 服务未接入")
 	}
 	params := Row{"models": models, "thresholds": o.Thresholds, "categories": o.Categories, "keep_underscores": o.KeepUnderscores, "escape_parens": o.EscapeParens, "effective": effective}
-	return s.deps.ApplyCaptions(ctx, id, captions.TaggerOptions{Tags: tags, Unavailable: unavailable, AssetIDs: ids, Mode: o.Mode, Params: params, DryRun: o.DryRun, ExpectedVersions: o.ExpectedVersions, SampleLimit: o.SampleLimit})
+	return s.deps.ApplyCaptions(ctx, id, captions.TaggerOptions{
+		Tags: tags, Unavailable: unavailable, AssetIDs: ids, Mode: o.Mode, Params: params,
+		DryRun: o.DryRun, ExpectedVersions: o.ExpectedVersions, SampleLimit: o.SampleLimit,
+		PreviewToken: o.PreviewToken, ScoreDigest: hex.EncodeToString(h.Sum(nil)), InputUpdatedAt: inputUpdatedAt,
+	})
 }

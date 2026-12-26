@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"ldos/backend/internal/datasetimages"
 	"ldos/backend/internal/gallerycatalog"
+	"ldos/backend/internal/imageedit"
 	"os"
 	"path/filepath"
 	"testing"
@@ -128,6 +129,147 @@ func TestPrivateImagesScopedAdoptionAndUndo(t *testing.T) {
 		t.Fatal("external modification ignored", e)
 	}
 }
+func TestExportRequiresFreshApprovalAfterUnrelatedCropAndUndo(t *testing.T) {
+	f, lib, unrelated := privateFixture(t)
+	f.asset("winner.png", string(testPixels(t, 1))) // exact duplicate of a.png
+	f.asset("manual.png", string(testPixels(t, 3)))
+	if _, err := f.s.Decide(f.ctx, f.dataset, "dedup", []string{"manual.png"}, "exclude", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,created_at,updated_at) VALUES('dedup',?,'dedup','succeeded',1,1)`, f.dataset)
+	f.exec(`INSERT INTO dataset_stage_state(dataset_id,stage,active_run_id,latest_run_id,updated_at) VALUES(?,'dedup','dedup','dedup',1)`, f.dataset)
+	f.exec(`INSERT INTO dataset_run_findings(run_id,asset_id,finding_kind,recommended) VALUES('dedup','a.png','auto_exact',0),('dedup','winner.png','auto_exact',1)`)
+	opts := Record{"target_path": f.target, "include_captions": false}
+	before, err := f.s.PreviewExport(f.ctx, f.dataset, opts)
+	if err != nil || num(before["image_count"]) != 2 || num(before["reintroduced_count"]) != 0 {
+		t.Fatal(before, err)
+	}
+	if _, err := lib.Crop(f.ctx, f.dataset, unrelated, imageedit.CropRect{X: 1, Width: 2, Height: 3}); err != nil {
+		t.Fatal(err)
+	}
+	review := func() string {
+		t.Helper()
+		result, err := f.s.PreviewExport(f.ctx, f.dataset, opts)
+		items := records(result["reintroduced"])
+		if err != nil || num(result["image_count"]) != 3 || num(result["reintroduced_count"]) != 1 || len(items) != 1 || items[0]["asset_id"] != "a.png" {
+			t.Fatal(result, err)
+		}
+		return str(result["preview_token"])
+	}
+	cropped := review()
+	_, err = f.s.CreateExport(f.ctx, f.dataset, opts)
+	assertCode(t, err, "approval_expired")
+	if err := lib.Decide(f.ctx, f.dataset, "undo", []datasetimages.Decision{{AssetID: unrelated.AssetID, Revision: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	fresh := review()
+	opts["preview_token"] = cropped
+	_, err = f.s.CreateExport(f.ctx, f.dataset, opts)
+	assertCode(t, err, "approval_expired")
+	opts["preview_token"] = fresh
+	job := f.wait(f.createExport(opts), "succeeded")
+	out := str(job["output_path"])
+	for _, name := range []string{"winner.png", "a.png", unrelated.AssetID} {
+		if readFile(t, filepath.Join(out, name)) != readFile(t, filepath.Join(f.root, name)) {
+			t.Fatal("wrong restored image", name)
+		}
+	}
+	missing(t, filepath.Join(out, "manual.png"))
+}
+
+func TestExportReviewsInvalidatedAutomaticExclusions(t *testing.T) {
+	f, lib, base := privateFixture(t)
+	f.exec(`INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,created_at,updated_at) VALUES
+		('old',?,'dedup','succeeded',1,1),('active',?,'dedup','succeeded',2,2),('failed',?,'dedup','failed',3,3)`, f.dataset, f.dataset, f.dataset)
+	f.exec(`INSERT INTO dataset_stage_state(dataset_id,stage,active_run_id,latest_run_id,updated_at) VALUES(?,'dedup','active','failed',3)`, f.dataset)
+	f.exec(`INSERT INTO dataset_run_findings(run_id,asset_id,finding_kind,recommended) VALUES
+		('old','b.jpg','auto_exact',0),('active','a.png','auto_exact',0),('active','a.png','auto_compression',0)`)
+	opts := Record{"target_path": f.target, "image_source": "original"}
+	preview := func(count, affected int) Record {
+		t.Helper()
+		p, err := f.s.PreviewExport(f.ctx, f.dataset, opts)
+		if err != nil || num(p["image_count"]) != int64(count) || num(p["reintroduced_count"]) != int64(affected) || len(records(p["reintroduced"])) != affected {
+			t.Fatal(p, err)
+		}
+		if affected == 1 {
+			r := records(p["reintroduced"])[0]
+			stages := stringList(r["stages"])
+			if r["asset_id"] != "a.png" || r["name"] != "a.png" || r["source_relative_path"] != "a.png" || len(stages) != 1 || stages[0] != "dedup" {
+				t.Fatal(r)
+			}
+		}
+		return p
+	}
+	preview(1, 0)
+	version, err := lib.Add(f.ctx, datasetimages.Candidate{DatasetID: f.dataset, Base: base, PNG: testPixels(t, 8)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(action string, revision int64, versionID string) {
+		t.Helper()
+		if err := lib.Decide(f.ctx, f.dataset, action, []datasetimages.Decision{{AssetID: base.AssetID, Revision: revision, VersionID: versionID}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("adopt", 0, version)
+	first := preview(2, 1)
+	_, err = f.s.CreateExport(f.ctx, f.dataset, opts)
+	assertCode(t, err, "approval_expired")
+	opts["preview_token"] = first["preview_token"]
+	approved, err := f.s.planExport(f.ctx, f.dataset, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = approved.sign(); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(f.target, "managed")
+	managed, err := f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, "")
+	if err != nil || num(managed["reintroduced_count"]) != 1 {
+		t.Fatal(managed, err)
+	}
+	change("undo", 1, "")
+	// The original-only manifest is byte-identical but the head changed after
+	// approval, including between planning and insertion.
+	assertCode(t, f.s.insertExport(f.ctx, "expired", approved), "approval_expired")
+	_, err = f.s.CreateExport(f.ctx, f.dataset, opts)
+	assertCode(t, err, "approval_expired")
+	_, err = f.s.ManagedExport(f.ctx, f.dataset, target, "flat", false, str(managed["plan_digest"]))
+	assertCode(t, err, "approval_expired")
+	missing(t, target)
+	change("restore", 2, version)
+	delete(opts, "preview_token")
+	decide := func(stage, choice string) {
+		t.Helper()
+		if _, err := f.s.Decide(f.ctx, f.dataset, stage, []string{"a.png"}, choice, "manual"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide("dedup", "approve")
+	preview(2, 0)
+	decide("dedup", "clear")
+	decide("export", "exclude")
+	preview(1, 0)
+	decide("export", "clear")
+	opts["preview_token"] = preview(2, 1)["preview_token"]
+	opts["rename"] = "sequential"
+	_, err = f.s.CreateExport(f.ctx, f.dataset, opts)
+	assertCode(t, err, "approval_expired")
+	delete(opts, "rename")
+	job := f.wait(f.createExport(opts), "succeeded")
+	if got := readFile(t, filepath.Join(str(job["output_path"]), "a.png")); got != string(testPixels(t, 1)) {
+		t.Fatal("approved asset missing")
+	}
+
+	// A successful rerun that found nothing supersedes all older findings,
+	// even after another change invalidates that empty result.
+	f.exec(`INSERT INTO dataset_stage_runs(id,dataset_id,stage,status,created_at,updated_at) VALUES('empty',?,'dedup','succeeded',4,4)`, f.dataset)
+	f.exec(`UPDATE dataset_stage_state SET active_run_id='empty',latest_run_id='empty' WHERE dataset_id=? AND stage='dedup'`, f.dataset)
+	change("undo", 3, "")
+	delete(opts, "preview_token")
+	preview(2, 0)
+}
+
 func TestPrivateExportFreezesVersionAtPlanTime(t *testing.T) {
 	f, lib, s := privateFixture(t)
 	pixels := testPixels(t, 99)

@@ -495,7 +495,7 @@ func TestLegacySchemaAndTaskOracle(t *testing.T) {
 		"gallery_asset_provenance",
 		"dataset_subscriptions", "dataset_subscription_items", "dataset_subscription_runs",
 		"dataset_subscription_startup",
-		"ai_providers", "ai_roles", "ai_capabilities", "agent_sessions", "agent_runs", "agent_approvals", "ai_attempts",
+		"ai_providers", "ai_roles", "ai_capabilities", "ai_chatgpt_accounts", "agent_preferences", "dataset_image_requests",
 		"dataset_image_versions", "dataset_image_heads", "dataset_image_history",
 	} {
 		if _, ok := layout[name]; !ok {

@@ -190,6 +190,10 @@ type exportPlan struct {
 	targetExists                                    bool
 	createTarget                                    bool
 	digest                                          string
+	imageRevision, captionRevision                  int64
+	updatedAt                                       any
+	selectionHash, previewToken, approval           string
+	reintroduced                                    []Record
 	items                                           []Record
 	collisions, blockers                            []Record
 	imageBytes, txtBytes, proseBytes, metadataBytes int64
@@ -201,14 +205,13 @@ func (s *Service) PreviewExport(ctx context.Context, id string, options Record) 
 	if e != nil {
 		return nil, e
 	}
-	return p.public(), nil
+	return p.public()
 }
 
-// exportInput returns the rows that can enter the copy manifest, including
+// exportSelection returns the rows that can enter the copy manifest, including
 // the export stage's own exclusions. One query binds membership and decisions.
-func (s *Service) exportInput(ctx context.Context, id string, original ...bool) ([]Record, error) {
-	args := append(memberArgs(id), id, id)
-	members, e := s.deps.Store.QueryRows(ctx, "SELECT "+memberColumns+", src.root_path FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE "+memberPredicate()+`
+func exportSelection() string {
+	return ` FROM gallery_assets a JOIN gallery_sources src ON src.id=a.source_id WHERE ` + memberPredicate() + `
 		AND a.lifecycle_state='active' AND a.dedup_visibility!='excluded'
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=? AND d.asset_id=a.id
 		AND d.stage IN ('collect','clean','dedup','tag','export') AND d.decision='exclude')
@@ -216,8 +219,17 @@ func (s *Service) exportInput(ctx context.Context, id string, original ...bool) 
 		WHERE s.dataset_id=? AND s.active_run_id!='' AND s.stage IN ('collect','clean','dedup','tag','export')
 		AND f.asset_id=a.id AND f.recommended=0
 		AND NOT EXISTS(SELECT 1 FROM dataset_decisions d WHERE d.dataset_id=s.dataset_id AND d.stage=s.stage AND d.asset_id=a.id))
-		ORDER BY a.sort_key,a.name,a.id`, args...)
-	if e == nil && (len(original) == 0 || !original[0]) {
+		ORDER BY a.sort_key,a.name,a.id`
+}
+
+func (s *Service) exportInput(ctx context.Context, id string, original, guard bool) ([]Record, error) {
+	columns := memberColumns + ", src.root_path"
+	if guard {
+		columns += ", " + exportSelectionStamp + " AS selection_stamp"
+	}
+	args := append(memberArgs(id), id, id)
+	members, e := s.deps.Store.QueryRows(ctx, "SELECT "+columns+exportSelection(), args...)
+	if e == nil && !original {
 		e = datasetimages.Attach(ctx, s.deps.Store, id, members)
 	}
 	return members, e
@@ -286,18 +298,42 @@ func (s *Service) planExportAt(ctx context.Context, id string, raw Record, manag
 			return nil, e
 		}
 	}
-	selected, e := s.exportInput(ctx, id, o["image_source"] == "original")
+	p.updatedAt = d["updated_at"]
+	p.captionRevision = num(d["caption_revision"])
+	p.approval = str(raw["preview_token"])
+	state, e := s.deps.Store.QueryRow(ctx, exportRevisionSQL, id)
+	if e != nil {
+		return nil, e
+	}
+	p.imageRevision = num(state["revision"])
+	stale, e := s.invalidatedExclusions(ctx, id, p.imageRevision)
+	if e != nil {
+		return nil, e
+	}
+	// Only a confirmation will re-read the selection in the writer.
+	selected, e := s.exportInput(ctx, id, o["image_source"] == "original", p.approval != "")
 	if e != nil {
 		return nil, e
 	}
 	if len(selected) == 0 {
 		return nil, failure(409, "export_empty", "导出阶段没有可导出的图片")
 	}
+	p.reintroduced = []Record{}
+	if p.approval != "" {
+		h := sha256.New()
+		for _, member := range selected {
+			h.Write([]byte(str(member["selection_stamp"])))
+			delete(member, "selection_stamp")
+		}
+		p.selectionHash = hex.EncodeToString(h.Sum(nil))
+	}
 	if e = s.attachOverlayVersions(ctx, id, selected); e != nil {
 		return nil, e
 	}
 	p.digest = InputDigest("export", selected)
-	p.captions = make(map[string]captionSnapshot, len(selected))
+	if o["include_captions"] == true {
+		p.captions = make(map[string]captionSnapshot, len(selected))
+	}
 	var provenance map[string]gallerycatalog.AssetProvenance
 	if o["include_metadata_jsonl"] == true {
 		ids := make([]string, len(selected))
@@ -343,6 +379,9 @@ func (s *Service) planExportAt(ctx context.Context, id string, raw Record, manag
 	for index, m := range selected {
 		a := str(m["asset_id"])
 		name := str(m["name"])
+		if stages := stale[a]; len(stages) != 0 {
+			p.reintroduced = append(p.reintroduced, Record{"asset_id": a, "name": name, "source_relative_path": m["relative_path"], "stages": stages})
+		}
 		if !safeLeaf(name) || !safeRelative(str(m["relative_path"])) {
 			return nil, failure(409, "source_changed", "图片路径不安全", Record{"asset_id": a})
 		}
@@ -404,7 +443,10 @@ func (s *Service) planExportAt(ctx context.Context, id string, raw Record, manag
 	}
 	return p, nil
 }
-func (p *exportPlan) public() Record {
+func (p *exportPlan) public() (Record, error) {
+	if err := p.sign(); err != nil {
+		return nil, err
+	}
 	items := []Record{}
 	captions, prose := 0, 0
 	for i, m := range p.items {
@@ -423,7 +465,8 @@ func (p *exportPlan) public() Record {
 		}
 		items = append(items, Record{"asset_id": m["asset_id"], "name": m["name"], "source_relative_path": m["source_relative_path"], "output_relative_path": m["output_relative_path"], "caption_output_relative_path": captionPath, "caption_preview": str(m["caption"]), "prose_output_relative_path": prosePath, "prose_preview": str(m["prose"]), "size_bytes": m["image_size_bytes"]})
 	}
-	return Record{"dataset_id": p.datasetID, "layout": p.options["layout"], "folder_name": p.options["folder_name"], "target_path": p.target, "output_path": filepath.Join(p.target, str(p.options["folder_name"])), "target_exists": p.targetExists, "options": p.options, "image_count": len(p.items), "caption_count": captions, "image_bytes": p.imageBytes, "txt_bytes": p.txtBytes, "prose_count": prose, "prose_bytes": p.proseBytes, "metadata_bytes": p.metadataBytes, "total_bytes": p.imageBytes + p.txtBytes + p.proseBytes + p.metadataBytes, "collision_count": len(p.collisions), "collisions": p.collisions[:min(previewLimit, len(p.collisions))], "blockers": p.blockers, "items": items}
+	return Record{"dataset_id": p.datasetID, "layout": p.options["layout"], "folder_name": p.options["folder_name"], "target_path": p.target, "output_path": filepath.Join(p.target, str(p.options["folder_name"])), "target_exists": p.targetExists, "options": p.options, "image_count": len(p.items), "caption_count": captions, "image_bytes": p.imageBytes, "txt_bytes": p.txtBytes, "prose_count": prose, "prose_bytes": p.proseBytes, "metadata_bytes": p.metadataBytes, "total_bytes": p.imageBytes + p.txtBytes + p.proseBytes + p.metadataBytes, "collision_count": len(p.collisions), "collisions": p.collisions[:min(previewLimit, len(p.collisions))], "blockers": p.blockers, "items": items,
+		"preview_token": p.previewToken, "reintroduced_count": len(p.reintroduced), "reintroduced": p.reintroduced}, nil
 }
 func readIdentity(v any) (fileIdentity, error) {
 	switch a := v.(type) {

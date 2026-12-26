@@ -159,6 +159,9 @@ func TestRunCacheProjectionRemovalRestoreAndETag(t *testing.T) {
 	if strings.Join(object(payload["hints"])["outliers"].([]string), ",") != "b" {
 		t.Fatal(payload)
 	}
+	if ids, state := s.InspectionOutliers(t.Context(), "d", LensContent); state != "ready" || strings.Join(ids, ",") != "b" {
+		t.Fatal("inspection did not recover saved outliers", ids, state)
+	}
 	run := text(object(payload["run"])["run_id"])
 	meta, e := readRecord(filepath.Join(s.runDir("d", run), "run.json"))
 	must(t, e)
@@ -354,6 +357,46 @@ func TestFailedRunPreservesCurrentAndValidatesOutput(t *testing.T) {
 		}
 	}
 }
+func TestAtlasRunSurvivesRequestCancellation(t *testing.T) {
+	s, _ := fixture(t)
+	t.Setenv("LDOS_ATLAS_HELPER", "wait")
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err := s.Run(ctx, "d", RunRequest{})
+	cancel()
+	must(t, err)
+	run := s.State("d")["run_id"]
+	join, stop := context.WithCancel(t.Context())
+	_, err = s.Run(join, "d", RunRequest{})
+	stop()
+	must(t, err)
+	if state := s.State("d"); run == nil || state["run_id"] != run || state["running"] != true {
+		t.Fatal("request cancellation stopped or replaced a running atlas", state)
+	}
+	_, err = s.Cancel(t.Context(), "d")
+	must(t, err)
+	if s.State("d")["running"] == true || s.current("d") != "" || s.deps.Jobs.Get("atlas:d").Status != activity.StatusCancelled {
+		t.Fatal("explicit cancellation left a live or published run")
+	}
+	t.Setenv("LDOS_ATLAS_HELPER", "fail")
+	_, err = s.Run(t.Context(), "d", RunRequest{})
+	must(t, err)
+	waitRun(t, s, "d")
+	status, err := s.Status(t.Context(), "d")
+	must(t, err)
+	if status["status"] != "failed" {
+		t.Fatal(status)
+	}
+	t.Setenv("LDOS_ATLAS_HELPER", "success")
+	_, err = s.Run(t.Context(), "d", RunRequest{})
+	must(t, err)
+	waitRun(t, s, "d")
+	status, err = s.Status(t.Context(), "d")
+	must(t, err)
+	if status["run"] == nil || s.current("d") == "" {
+		t.Fatal(status)
+	}
+}
+
 func TestCancellationAndGlobalWorkerGate(t *testing.T) {
 	s, _ := fixture(t)
 	must(t, s.deps.Store.WriteTransaction(context.Background(), func(tx *sql.Tx) error {

@@ -199,16 +199,21 @@ func (s *Service) CreateExport(ctx context.Context, id string, options Record) (
 	return s.startPlannedExport(ctx, id, p)
 }
 func (s *Service) startPlannedExport(ctx context.Context, id string, p *exportPlan) (Record, error) {
+	if p.approval != "" {
+		if err := p.sign(); err != nil {
+			return nil, err
+		}
+		if p.approval != p.previewToken {
+			return nil, approvalExpired()
+		}
+	} else if len(p.reintroduced) > 0 {
+		return nil, approvalExpired()
+	}
 	if len(p.blockers) > 0 {
 		return nil, failure(409, "export_"+str(p.blockers[0]["code"]), "有图片暂时不能导出", Record{"blockers": p.blockers})
 	}
 	if p.targetExists {
 		return nil, failure(409, "export_target_exists", "导出目录里已经有同名文件夹", Record{"output_path": filepath.Join(p.target, str(p.options["folder_name"]))})
-	}
-	if p.createTarget {
-		if e := p.createManagedTarget(); e != nil {
-			return nil, e
-		}
 	}
 	exportID := uuid.NewString()
 	s.mu.Lock()
@@ -232,14 +237,9 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 	for k, v := range p.options {
 		o[k] = v
 	}
-	o["target_identity"] = p.identity
 	o["entity_tag"] = p.entityTag
 	o["prose_bytes"] = p.proseBytes
 	o["metadata_bytes"] = p.metadataBytes
-	jsonOptions, e := jsonText(o)
-	if e != nil {
-		return e
-	}
 	digest := p.digest
 	t := now()
 	return s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
@@ -251,7 +251,20 @@ func (s *Service) insertExport(ctx context.Context, id string, p *exportPlan) er
 		}, p.datasetID); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `INSERT INTO dataset_export_jobs(id,dataset_id,options_json,status,target_path,sample_count,image_bytes,txt_bytes,snapshot_digest,created_at,updated_at) VALUES(?,?,?,'queued',?,?,?,?,?,?,?)`, id, p.datasetID, jsonOptions, p.target, len(p.items), p.imageBytes, p.txtBytes, digest, t, t)
+		if err := p.checkSelection(ctx, tx); err != nil {
+			return err
+		}
+		if p.createTarget {
+			if err := p.createManagedTarget(); err != nil {
+				return err
+			}
+		}
+		o["target_identity"] = p.identity
+		jsonOptions, e := jsonText(o)
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO dataset_export_jobs(id,dataset_id,options_json,status,target_path,sample_count,image_bytes,txt_bytes,snapshot_digest,created_at,updated_at) VALUES(?,?,?,'queued',?,?,?,?,?,?,?)`, id, p.datasetID, jsonOptions, p.target, len(p.items), p.imageBytes, p.txtBytes, digest, t, t)
 		if e != nil {
 			return e
 		}

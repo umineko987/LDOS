@@ -261,6 +261,69 @@ func TestTagRunImmediateCompletionCancellationAndRecovery(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestTaggerPreviewBindsPartialScoresAndEffectiveSettings(t *testing.T) {
+	f := newFixture(t)
+	f.candidateLines()
+	f.exec(`INSERT INTO dataset_captions(dataset_id,asset_id,caption_text,row_version,updated_at) VALUES('d','b','manual',1,1)`)
+	f.exec(`UPDATE datasets SET caption_revision=1 WHERE id='d'`)
+	writer, err := captions.New(t.Context(), captions.Dependencies{
+		Store: f.db, StageInput: f.s.deps.StageInput,
+		ReadAnnotations: func(_ context.Context, ids []string, _ string) (map[string]captions.Annotation, error) {
+			result := make(map[string]captions.Annotation, len(ids))
+			for _, id := range ids {
+				result[id] = captions.Annotation{State: "missing", DiskVersion: "missing"}
+			}
+			return result, nil
+		},
+		WriteAnnotation: func(context.Context, string, *string, captions.AnnotationWrite) (captions.Annotation, error) {
+			return captions.Annotation{}, errors.New("unexpected gallery write")
+		},
+		WithSources: func(ctx context.Context, _ []string, fn func(context.Context) error) error { return fn(ctx) },
+	})
+	must(t, err)
+	defer writer.Stop()
+	f.s.deps.ApplyCaptions = writer.ApplyTagger
+	body := Row{"models": []string{"m"}, "mode": "overwrite", "dry_run": true, "sample_limit": 1}
+	post := func(status int) Row {
+		t.Helper()
+		w := f.request("POST", "/api/v1/datasets/d/captions/from-tagger", encode(body))
+		if w.Code != status || status == 409 && !strings.Contains(w.Body.String(), "tagger_preview_changed") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		var response Row
+		must(t, json.Unmarshal(w.Body.Bytes(), &response))
+		return response
+	}
+	preview := post(200)
+	body["dry_run"], body["sample_limit"] = false, 0
+	post(409)
+	body["preview_token"] = preview["preview_token"]
+	body["thresholds"] = Row{"m": Row{"general": .49}}
+	post(409)
+	delete(body, "thresholds")
+	// Score drift below threshold must invalidate approval even with identical tags.
+	scores := f.lines[1]["models"].(Row)["m"].([][]any)
+	scores[1][2] = .4
+	post(409)
+	scores[1][2] = .49999999999
+	// B was not scored in the original preview and must retain its manual text.
+	f.lines[2]["status"] = "ok"
+	f.lines[2]["missing_models"] = []string{}
+	f.lines[2]["models"] = Row{"m": [][]any{{"new", "general", .9}}}
+	post(409)
+	rows, err := f.db.QueryRows(t.Context(), `SELECT asset_id,caption_text FROM dataset_captions WHERE dataset_id='d'`)
+	must(t, err)
+	if len(rows) != 1 || rows[0]["asset_id"] != "b" || rows[0]["caption_text"] != "manual" {
+		t.Fatal("stale apply changed captions", rows)
+	}
+	body["dry_run"] = true
+	fresh := post(200)
+	body["dry_run"], body["preview_token"] = false, fresh["preview_token"]
+	if got := number(object(post(200)["stats"])["written"]); got != 2 {
+		t.Fatal("fresh preview written", got)
+	}
+}
+
 func TestCandidatesProjectionComposeThresholdsAndHTTP(t *testing.T) {
 	f := newFixture(t)
 	f.candidateLines()
@@ -285,7 +348,7 @@ func TestCandidatesProjectionComposeThresholdsAndHTTP(t *testing.T) {
 	if f.captured.Unavailable["b"] != "missing_scores" || f.captured.Unavailable["c"] != "decode_error" {
 		t.Fatal(f.captured.Unavailable)
 	}
-	_, e = f.s.CaptionsFromTagger(context.Background(), "d", FromTaggerOptions{Models: []string{"m"}, Mode: "overwrite", Thresholds: map[string]map[string]float64{"m": {"general": .6}}, Categories: []string{"rating", "general"}})
+	_, e = f.s.CaptionsFromTagger(context.Background(), "d", FromTaggerOptions{Models: []string{"m"}, Mode: "overwrite", Thresholds: map[string]map[string]float64{"m": {"general": .6}}, Categories: []string{"rating", "general"}, DryRun: true})
 	must(t, e)
 	if !reflect.DeepEqual(f.captured.Tags["a"], []string{"safe"}) {
 		t.Fatal(f.captured)
@@ -540,6 +603,41 @@ func TestCleanFiltersAutomaticRestoreAndExpiredRuns(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+func TestLateReviewNotificationPreservesActiveTriage(t *testing.T) {
+	for _, stage := range []string{"dedup", "clean"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newFixture(t)
+			previous := object(f.run(stage)["run"])
+			f.createStatus = "analyzing"
+			pending := object(f.run(stage)["run"])
+			f.exec("UPDATE gallery_reviews SET status='failed' WHERE review_id=?", pending["ref_id"])
+			notify := func() {
+				f.s.OnReviewChanged(text(pending["ref_id"]))
+				f.s.wg.Wait()
+			}
+			notify()
+			failed, err := f.s.Summary(t.Context(), "d", stage)
+			must(t, err)
+			if object(failed["run"])["status"] != "failed" {
+				t.Fatal(failed)
+			}
+			next := object(f.run(stage)["run"])
+			notify()
+			summary, err := f.s.Summary(t.Context(), "d", stage)
+			must(t, err)
+			run := object(summary["run"])
+			if run["run_id"] != next["run_id"] || run["status"] != "running" {
+				t.Fatal("late callback displaced a new review", run)
+			}
+			state, err := f.db.QueryRow(t.Context(), "SELECT active_run_id FROM dataset_stage_state WHERE dataset_id='d' AND stage=?", stage)
+			must(t, err)
+			if state["active_run_id"] != previous["run_id"] {
+				t.Fatal("previous automatic decisions lost", state)
+			}
+		})
+	}
+}
+
 func TestPendingReviewListenerRecoveryAndHTTPRoutes(t *testing.T) {
 	f := newFixture(t)
 	f.createStatus = "analyzing"

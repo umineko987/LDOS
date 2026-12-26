@@ -164,9 +164,12 @@ func classify(status int, b []byte, wait string, params Object) *Failure {
 		problem = root
 	}
 	msg := strings.ToLower(string(b))
-	switch {
+	switch code := accountErrorCode(problem); {
 	case status >= 300 && status < 400:
 		f.Code = "redirect_blocked"
+	case code != "":
+		f.Code = code
+		f.Uncertain = false
 	case status == 401 || status == 403:
 		f.Code = "authentication"
 		f.Uncertain = false
@@ -188,6 +191,7 @@ func classify(status int, b []byte, wait string, params Object) *Failure {
 		f.Code = "request_rejected"
 		if strings.Contains(msg, "safety") || strings.Contains(msg, "content_policy") || strings.Contains(msg, "moderation_blocked") {
 			f.Code = "refused"
+			f.Uncertain = false
 			break
 		}
 		key := Text(problem["param"])
@@ -225,6 +229,9 @@ func classify(status int, b []byte, wait string, params Object) *Failure {
 func (g *Gateway) Discover(ctx context.Context, p Profile) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(min(30, p.Timeout))*time.Second)
 	defer cancel()
+	if p.Auth == chatGPT {
+		return g.refreshCatalog(ctx, p)
+	}
 	path := p.ListPath
 	if path == "" {
 		switch p.Protocol {
@@ -270,7 +277,8 @@ func (g *Gateway) Discover(ctx context.Context, p Profile) ([]string, error) {
 	return slices.Compact(items), nil
 }
 
-// Do submits once. The caller must durably journal the attempt before calling Do.
+// Do submits once. A caller accepting asynchronous image jobs must bind and
+// remember the provider's receipt before polling it.
 func (g *Gateway) Do(ctx context.Context, p Profile, req Request, remember func(string) error) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
 	defer cancel()
@@ -283,11 +291,17 @@ func (g *Gateway) Do(ctx context.Context, p Profile, req Request, remember func(
 	if e != nil {
 		return Result{}, Invalid("encoding")
 	}
+	if p.directResponses(req.Role) {
+		return g.runResponses(ctx, p, req, body)
+	}
+	if req.Role == "text" && req.Body["stream"] == true {
+		return g.runTextStream(ctx, p, req, body)
+	}
 	limit := int64(maxReply)
 	if req.Role != "edit" {
 		limit = 4 << 20
 	}
-	raw, typ, e := g.send(ctx, p, req.Endpoint, body, mime, false, limit, asObject(req.Preview["parameters"]))
+	raw, typ, e := g.send(ctx, p, req.Endpoint, body, mime, false, limit, req.parameters)
 	if e != nil {
 		return Result{}, e
 	}
@@ -299,7 +313,7 @@ func (g *Gateway) Do(ctx context.Context, p Profile, req Request, remember func(
 				return Result{}, &Failure{Code: "invalid_task_id", Uncertain: true}
 			}
 			if remember == nil || remember(id) != nil {
-				return Result{RemoteID: id}, &Failure{Code: "journal_error", Uncertain: true}
+				return Result{}, &Failure{Code: "journal_error", Uncertain: true}
 			}
 			return g.poll(ctx, p, id)
 		}
@@ -307,20 +321,6 @@ func (g *Gateway) Do(ctx context.Context, p Profile, req Request, remember func(
 	return g.decode(ctx, p, req.Role, raw, typ, p.Result)
 }
 
-// Query never submits an image, even when the old job no longer exists.
-func (g *Gateway) Query(ctx context.Context, p Profile, id string) (Result, error) {
-	if p.Poll == nil || !remoteID.MatchString(id) || strings.Contains(id, "..") {
-		return Result{}, Invalid("task_id")
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
-	defer cancel()
-	done, err := g.acquire(ctx, p)
-	if err != nil {
-		return Result{}, err
-	}
-	defer done()
-	return g.poll(ctx, p, id)
-}
 func (g *Gateway) poll(ctx context.Context, p Profile, id string) (Result, error) {
 	a := p.Poll
 	path := strings.ReplaceAll(a.Path, "{id}", id)
@@ -331,24 +331,30 @@ func (g *Gateway) poll(ctx context.Context, p Profile, id string) (Result, error
 			if errors.As(e, &f) {
 				f.Uncertain = true
 			}
-			return Result{RemoteID: id}, e
+			return Result{}, e
 		}
 		var v Object
 		if json.Unmarshal(b, &v) != nil || lookup(v, a.Status) == nil {
-			return Result{RemoteID: id}, &Failure{Code: "invalid_status", Uncertain: true}
+			return Result{}, &Failure{Code: "invalid_status", Uncertain: true}
 		}
 		status := scalar(lookup(v, a.Status))
+		matches := func(values string) bool {
+			for v := range strings.SplitSeq(values, ",") {
+				if status != "" && strings.TrimSpace(v) == status {
+					return true
+				}
+			}
+			return false
+		}
 		switch {
-		case slices.Contains(strings.Split(a.Success, ","), status):
-			r, e := g.decode(ctx, p, "edit", b, typ, a.Result)
-			r.RemoteID = id
-			return r, e
-		case slices.Contains(strings.Split(a.Failed, ","), status):
-			return Result{RemoteID: id}, &Failure{Code: "remote_failed", Uncertain: true}
+		case matches(a.Success):
+			return g.decode(ctx, p, "edit", b, typ, a.Result)
+		case matches(a.Failed):
+			return Result{}, &Failure{Code: "remote_failed", Uncertain: true}
 		}
 		select {
 		case <-ctx.Done():
-			return Result{RemoteID: id}, connectionFailure(ctx, true)
+			return Result{}, connectionFailure(ctx, true)
 		case <-time.After(time.Duration(a.Interval) * time.Second):
 		}
 	}

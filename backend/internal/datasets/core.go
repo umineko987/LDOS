@@ -94,6 +94,10 @@ func (s *Service) Update(ctx context.Context, id string, changes Record) (Record
 			}
 			sets = append(sets, k+"=?")
 			args = append(args, v)
+		case "expected_config":
+			if _, ok := v.(Record); !ok || changes["config"] == nil {
+				return nil, validation()
+			}
 		case "config":
 			if v == nil {
 				continue
@@ -113,18 +117,31 @@ func (s *Service) Update(ctx context.Context, id string, changes Record) (Record
 	}
 	sets = append(sets, "updated_at=?")
 	args = append(args, now(), id)
+	var blacklistBatch string
 	e := s.deps.Store.WriteTransaction(ctx, func(tx *sql.Tx) error {
 		if e := requireTx(ctx, tx, id); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, "UPDATE datasets SET "+strings.Join(sets, ",")+" WHERE id=?", args...)
+		var e error
+		blacklistBatch, e = guardConfig(ctx, tx, id, changes)
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, "UPDATE datasets SET "+strings.Join(sets, ",")+" WHERE id=?", args...)
 		return e
 	})
 	if e != nil {
 		return nil, e
 	}
 	s.PublishUpdated(id, "updated")
-	return s.Get(ctx, id)
+	result, e := s.Get(ctx, id)
+	if blacklistBatch != "" {
+		s.publish("captions.updated", Record{"dataset_id": id, "batch_id": blacklistBatch, "track": "tags", "reason": "blacklist"})
+		if e == nil {
+			result["blacklist_batch_id"] = blacklistBatch
+		}
+	}
+	return result, e
 }
 func (s *Service) Delete(ctx context.Context, id string) error {
 	// Phase 1: Atomically mark lifecycle_state='deleting' under deletion lock so no new
@@ -326,6 +343,10 @@ func (s *Service) decisionMap(ctx context.Context, id string) (map[string]map[st
 	if e != nil {
 		return nil, e
 	}
+	return decisionsByAsset(rows), nil
+}
+
+func decisionsByAsset(rows []Record) map[string]map[string]string {
 	m := map[string]map[string]string{}
 	for _, r := range rows {
 		a := str(r["asset_id"])
@@ -334,7 +355,7 @@ func (s *Service) decisionMap(ctx context.Context, id string) (map[string]map[st
 		}
 		m[a][str(r["stage"])] = str(r["decision"])
 	}
-	return m, nil
+	return m
 }
 func InputDigest(stage string, members []Record) string {
 	lines := make([]string, 0, len(members))
@@ -421,7 +442,7 @@ func (s *Service) StageInputDigest(ctx context.Context, id, stage string) (strin
 		if e = s.Require(ctx, id); e != nil {
 			return "", e
 		}
-		m, e = s.exportInput(ctx, id)
+		m, e = s.exportInput(ctx, id, false, false)
 		if e == nil {
 			e = s.attachOverlayVersions(ctx, id, m)
 		}
@@ -445,6 +466,9 @@ func (s *Service) funnel(ctx context.Context, id string, members []Record) (Reco
 	if e != nil {
 		return nil, e
 	}
+	return s.funnelWithDecisions(ctx, id, members, decisions)
+}
+func (s *Service) funnelWithDecisions(ctx context.Context, id string, members []Record, decisions map[string]map[string]string) (Record, error) {
 	runs, e := s.LatestStageRuns(ctx, id)
 	if e != nil {
 		return nil, e
@@ -933,7 +957,7 @@ func (s *Service) LatestStageRuns(ctx context.Context, id string) (map[string]Re
 }
 
 // ImageLibrary keeps membership checks identical for manual review, the
-// assistant, and normal dataset browsing.
+// local inspection, and normal dataset browsing.
 func (s *Service) ImageLibrary(source datasetimages.Source) *datasetimages.Library {
 	return &datasetimages.Library{Store: s.deps.Store, Source: source, SettingsDir: s.deps.Settings.EffectiveSettingsDir(), MembersTx: s.requireMembersTx, Changed: s.PublishUpdated, Member: s.RequireMember}
 }

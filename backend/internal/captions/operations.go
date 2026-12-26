@@ -23,14 +23,16 @@ type OpsOptions struct {
 	SampleLimit      int               `json:"sample_limit"`
 }
 type TaggerOptions struct {
-	Tags             map[string][]string
-	Unavailable      map[string]string
-	AssetIDs         []string
-	Mode             string
-	Params           Row
-	DryRun           bool
-	ExpectedVersions map[string]string
-	SampleLimit      int
+	PreviewToken, ScoreDigest string
+	InputUpdatedAt            any
+	Tags                      map[string][]string
+	Unavailable               map[string]string
+	AssetIDs                  []string
+	Mode                      string
+	Params                    Row
+	DryRun                    bool
+	ExpectedVersions          map[string]string
+	SampleLimit               int
 }
 type SyncToGalleryOptions struct {
 	Track             string   `json:"-"`
@@ -51,6 +53,17 @@ type plan struct {
 	total              int
 	items              []planned
 	skipped, conflicts []Row
+	reportAll          bool
+	taggerUpdatedAt    any
+}
+
+// A per-item review UI must know exactly which checked rows were not saved.
+// Other batch previews still use a bounded sample of issues.
+func (p plan) report(rows []Row) []Row {
+	if p.reportAll {
+		return rows
+	}
+	return capReports(rows)
 }
 
 type taggerProvenance struct {
@@ -59,11 +72,15 @@ type taggerProvenance struct {
 
 func editable(state string) bool { return state == "normal" || state == "blank" || state == "missing" }
 func (s *Service) makePlan(ctx context.Context, owner captionOwner, ids []string, compute func(string, []string) []string, expected map[string]string) (plan, error) {
-	p := plan{total: len(ids), items: []planned{}, skipped: []Row{}, conflicts: []Row{}}
 	entries, e := s.readForOwner(ctx, owner, ids)
 	if e != nil {
-		return p, e
+		return plan{}, e
 	}
+	return planEntries(owner, ids, entries, compute, expected)
+}
+
+func planEntries(owner captionOwner, ids []string, entries map[string]Annotation, compute func(string, []string) []string, expected map[string]string) (plan, error) {
+	p := plan{total: len(ids), items: []planned{}, skipped: []Row{}, conflicts: []Row{}}
 	for _, id := range ids {
 		a := entries[id]
 		if !editable(a.State) {
@@ -123,7 +140,7 @@ func (s *Service) execute(ctx context.Context, owner captionOwner, p plan, kind 
 			}
 		}
 	}
-	result := owner.project(Row{"dry_run": dry, "batch_id": nil, "stats": stats, "samples": samples, "skipped": capReports(p.skipped), "conflicts": capReports(p.conflicts), "failed": []Row{}})
+	result := owner.project(Row{"dry_run": dry, "batch_id": nil, "stats": stats, "samples": samples, "skipped": p.report(p.skipped), "conflicts": p.report(p.conflicts), "failed": []Row{}})
 	if dry || writes == 0 {
 		return result, nil
 	}
@@ -259,12 +276,15 @@ func (s *Service) executeDatasetOverlay(ctx context.Context, owner captionOwner,
 			if e := ctx.Err(); e != nil {
 				return e
 			}
-			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id,caption_revision FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
+			dsRow, e := store.QueryRowTx(ctx, tx, "SELECT id,caption_revision,updated_at FROM datasets WHERE id=? AND lifecycle_state='active'", datasetID)
 			if e != nil {
 				return e
 			}
 			if dsRow == nil {
 				return Fail(404, "dataset_not_found", "数据集不存在")
+			}
+			if kind == "from_tagger" && dsRow["updated_at"] != p.taggerUpdatedAt {
+				return TaggerPreviewChanged()
 			}
 			t := now()
 			// Allocate per transaction so undoing a first edit and recreating the
@@ -284,6 +304,9 @@ func (s *Service) executeDatasetOverlay(ctx context.Context, owner captionOwner,
 					curRowVer = Number(cur["row_version"])
 				}
 				if hasRow != v.entry.Overlay || (hasRow && owner.overlayVersion(curRowVer) != v.entry.DiskVersion) {
+					if kind == "from_tagger" {
+						return TaggerPreviewChanged()
+					}
 					conflicts = append(conflicts, Row{"asset_id": v.id, "reason": "caption_version_conflict"})
 					continue
 				}
@@ -354,7 +377,7 @@ func (s *Service) executeDatasetOverlay(ctx context.Context, owner captionOwner,
 		s.publish(owner, batch, kind, stats["written"])
 	}
 	s.finishJob(job, false)
-	return owner.project(Row{"dry_run": false, "batch_id": batchOut, "stats": stats, "samples": samples, "skipped": capReports(p.skipped), "conflicts": capReports(conflicts), "failed": []Row{}}), nil
+	return owner.project(Row{"dry_run": false, "batch_id": batchOut, "stats": stats, "samples": samples, "skipped": p.report(p.skipped), "conflicts": p.report(conflicts), "failed": []Row{}}), nil
 }
 func (s *Service) RunOps(ctx context.Context, id string, o OpsOptions) (Row, error) {
 	return s.runOps(ctx, captionOwner{id: id}, o)
@@ -442,6 +465,10 @@ func (owner captionOwner) entryProjection(a Annotation) Row {
 	}
 	return Row{"asset_id": a.AssetID, "state": a.State, "text": TextValue(a.Content), "tags": tags, "version": a.DiskVersion, "overlay": a.Overlay}
 }
+func TaggerPreviewChanged() error {
+	return Fail(409, "tagger_preview_changed", "打标结果或标注已变化，请重新预览后再写入")
+}
+
 func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (Row, error) {
 	if o.Mode != "merge" && o.Mode != "overwrite" && o.Mode != "fill_empty" {
 		return nil, Fail(422, "invalid_caption_mode", "未知 caption 模式")
@@ -465,8 +492,14 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	if e != nil {
 		return nil, e
 	}
+	if !o.DryRun && (o.PreviewToken == "" || o.InputUpdatedAt != nil && o.InputUpdatedAt != d["updated_at"]) {
+		return nil, TaggerPreviewChanged()
+	}
 	ids, e := s.selectDatasetIDs(ctx, id, o.AssetIDs)
 	if e != nil {
+		if api, ok := e.(*Error); !o.DryRun && ok && api.Code == "caption_asset_not_in_stage" {
+			return nil, TaggerPreviewChanged()
+		}
 		return nil, e
 	}
 	previous := map[string][]string{}
@@ -500,7 +533,11 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 		}
 	}
 	owner := captionOwner{id: id}
-	p, e := s.makePlan(ctx, owner, available, func(aid string, b []string) []string {
+	entries, e := s.readForOwner(ctx, owner, ids)
+	if e != nil {
+		return nil, e
+	}
+	p, e := planEntries(owner, available, entries, func(aid string, b []string) []string {
 		return MergeTagger(b, o.Tags[aid], previous[aid], o.Mode, Text(d["trigger_word"]))
 	}, o.ExpectedVersions)
 	if e != nil {
@@ -521,7 +558,34 @@ func (s *Service) ApplyTagger(ctx context.Context, id string, o TaggerOptions) (
 	}
 	params["mode"] = o.Mode
 	params["asset_count"] = len(ids)
-	return s.execute(ctx, owner, p, "from_tagger", params, o.DryRun, o.SampleLimit)
+	// Sign the same plan that will execute under the dataset lock. Include
+	// missing scores, skipped rows and conflicts, never just the diff sample.
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	if e := enc.Encode([]any{id, d["trigger_word"], d["caption_revision"], o.ScoreDigest, params, o.ExpectedVersions, p.skipped, p.conflicts}); e != nil {
+		return nil, e
+	}
+	for _, aid := range ids {
+		a := entries[aid]
+		if e := enc.Encode([]any{aid, a.State, a.DiskVersion, a.TXTVersion, a.TargetPath, o.Tags[aid], previous[aid]}); e != nil {
+			return nil, e
+		}
+	}
+	for _, v := range p.items {
+		if e := enc.Encode([]any{v.id, v.before, v.after, v.tagger}); e != nil {
+			return nil, e
+		}
+	}
+	token := hex.EncodeToString(h.Sum(nil))
+	if !o.DryRun && o.PreviewToken != token {
+		return nil, TaggerPreviewChanged()
+	}
+	p.taggerUpdatedAt = d["updated_at"]
+	result, e := s.execute(ctx, owner, p, "from_tagger", params, o.DryRun, o.SampleLimit)
+	if e == nil && o.DryRun {
+		result["preview_token"] = token
+	}
+	return result, e
 }
 
 // Review is independent of the ordinary diff sample, including when sample_limit=0.
@@ -764,6 +828,9 @@ func (s *Service) listingSnapshot(ctx context.Context, owner captionOwner, trigg
 	for _, r := range members {
 		p := owner.entryProjection(entries[Text(r["asset_id"])])
 		p["name"] = r["name"]
+		if !owner.source && Text(r["image_version_id"]) != "" {
+			p["image_version_id"] = r["image_version_id"]
+		}
 		items = append(items, p)
 	}
 	payload := owner.project(Row{"trigger_word": trigger, "items": items})

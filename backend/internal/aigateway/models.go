@@ -13,7 +13,7 @@ import (
 
 type Object = map[string]any
 
-const CatalogRevision = "2026-12-22.1"
+const CatalogRevision = "2026-12-22.2"
 const (
 	Chat         = "chat"
 	Responses    = "responses"
@@ -59,7 +59,7 @@ func Catalog() []Model {
 			m.Parameters = slices.DeleteFunc(m.Parameters, func(k string) bool { return k == "background" })
 		}
 		if strings.HasPrefix(id, "gpt-image-2.") {
-			m.Parameters = append(m.Parameters, "complexity", "store", "markup")
+			m.Parameters = append(m.Parameters, "complexity", "store")
 			m.Defaults["store"] = false
 			m.Defaults["complexity"] = "medium"
 			m.Quality = append(m.Quality, "xhigh", "max")
@@ -72,7 +72,8 @@ func Catalog() []Model {
 		case "gemini-nano-banana-3":
 			m.Mask = "binary"
 			m.Sizes = append(m.Sizes, "8K", "custom")
-			m.Parameters = append(m.Parameters, "background", "layers")
+			m.Parameters = append(m.Parameters, "background")
+			m.MaxPixels = 8192 * 8192
 			m.Defaults["thinking_level"] = "medium"
 		case "gemini-2.5-flash-image":
 			m.Sizes = []string{"1K"}
@@ -89,16 +90,18 @@ func Catalog() []Model {
 		out = append(out, m)
 	}
 	for _, id := range []string{"seedream-5.5", "seedream-5.0-pro", "seedream-5.0-flash", "seedream-5.0-lite", "seedream-4.5", "seedream-4.0"} {
-		m := Model{ID: id, Family: "seedream", Protocol: Ark, MaxInputs: 10, MaxPixels: 4624220, Mask: "local", Sizes: []string{"1K", "1.5K", "2K", "custom"}, Parameters: strings.Fields("size output_format response_format watermark optimize_prompt_options background stream"), Defaults: Object{"size": "2K", "output_format": "png", "response_format": "b64_json", "watermark": false, "stream": false}}
+		m := Model{ID: id, Family: "seedream", Protocol: Ark, MaxInputs: 10, MaxPixels: 4624220, Mask: "local", Sizes: []string{"1K", "1.5K", "2K", "custom"}, Parameters: strings.Fields("size output_format response_format watermark optimize_prompt_options background layer_decomposition"), Defaults: Object{"size": "2K", "output_format": "png", "response_format": "b64_json", "watermark": false, "layer_decomposition": false}}
 		switch id {
 		case "seedream-5.5":
 			m.MaxPixels = 8294400
-			m.Parameters = append(m.Parameters, "layers")
+			m.Parameters = append(m.Parameters, "layer_decomposition_options")
 		case "seedream-5.0-lite", "seedream-4.5", "seedream-4.0":
 			m.MaxInputs = 14
 			m.MaxPixels = 16777216
 			m.Sizes = []string{"2K", "4K", "custom"}
 			m.Parameters = strings.Fields("size response_format watermark optimize_prompt_options stream sequential_image_generation sequential_image_generation_options")
+			delete(m.Defaults, "layer_decomposition")
+			m.Defaults["stream"] = false
 			m.Defaults["sequential_image_generation"] = "disabled"
 			if id == "seedream-5.0-lite" {
 				m.Sizes = []string{"2K", "3K", "custom"}
@@ -163,6 +166,7 @@ func Dimensions(s string) (int, int) {
 	h, _ := strconv.Atoi(m[2])
 	return w, h
 }
+
 func (m Model) Validate(params Object, inputs int) error {
 	if inputs < 1 || inputs > m.MaxInputs {
 		return Invalid("input_count")
@@ -174,6 +178,9 @@ func (m Model) Validate(params Object, inputs int) error {
 		switch k {
 		case "size", "image_size":
 			size := Text(v)
+			if size == "auto" && params["layer_decomposition"] == true && m.Family == "seedream" {
+				continue
+			}
 			if size == "custom" || size == "" {
 				return Invalid(k)
 			}
@@ -191,11 +198,11 @@ func (m Model) Validate(params Object, inputs int) error {
 					return Invalid(k)
 				}
 			case "seedream":
-				if max(w, h) > 16*min(w, h) || n < 921600 {
+				if max(w, h) > 16*min(w, h) || n < 921600 || params["layer_decomposition"] == true {
 					return Invalid(k)
 				}
 			case "gemini":
-				if params["aspect_ratio"] != nil || max(w, h) > 8192 || max(w, h) > 8*min(w, h) {
+				if params["aspect_ratio"] != nil || n < 512*512 || max(w, h) > 8*min(w, h) {
 					return Invalid(k)
 				}
 			}
@@ -204,6 +211,9 @@ func (m Model) Validate(params Object, inputs int) error {
 				return Invalid(k)
 			}
 		case "background":
+			if m.Family == "seedream" && (!slices.Contains(m.Parameters, k) || v == "auto" && m.ID != "seedream-5.5" || params["layer_decomposition"] == true) {
+				return Invalid(k)
+			}
 			if !slices.Contains(strings.Fields("auto opaque transparent"), Text(v)) || m.Family == "gpt" && !slices.Contains(m.Parameters, k) {
 				return Invalid(k)
 			}
@@ -219,6 +229,9 @@ func (m Model) Validate(params Object, inputs int) error {
 				return Invalid(k)
 			}
 		case "output_format":
+			if m.Family == "seedream" && v == "webp" {
+				return Invalid(k)
+			}
 			if !slices.Contains([]string{"jpeg", "png", "webp"}, Text(v)) || v == "jpeg" && params["background"] == "transparent" {
 				return Invalid(k)
 			}
@@ -234,7 +247,54 @@ func (m Model) Validate(params Object, inputs int) error {
 			if n := Int(v); n < 0 || n > 100 || params["output_format"] == "png" {
 				return Invalid(k)
 			}
+		case "mime_type":
+			if m.Family == "gemini" && (v != "image/png" && v != "image/jpeg" || v == "image/jpeg" && params["background"] == "transparent") {
+				return Invalid(k)
+			}
+		case "image_dimensions":
+			// Express custom dimensions as image_size=WxH. Only the adapter
+			// creates the native structure, after pixel and aspect checks.
+			if m.Family == "gemini" {
+				return Invalid("image_size")
+			}
+		case "thinking_level":
+			if m.Family == "gemini" && !slices.Contains(strings.Fields("minimal low medium high"), Text(v)) {
+				return Invalid(k)
+			}
+		case "moderation":
+			if m.Family == "gpt" && v != "low" && v != "auto" {
+				return Invalid(k)
+			}
+		case "response_format":
+			if m.Family == "seedream" && v != "url" && v != "b64_json" {
+				return Invalid(k)
+			}
+		case "optimize_prompt_options":
+			if m.Family == "seedream" {
+				mode := Text(asObject(v)["mode"])
+				if mode != "standard" && (mode != "fast" || m.ID == "seedream-5.5" || m.ID == "seedream-5.0-flash") {
+					return Invalid(k)
+				}
+			}
+		case "layer_decomposition":
+			if _, ok := v.(bool); !ok || !slices.Contains(m.Parameters, k) || v == true && (inputs != 1 || params["sequential_image_generation"] == "auto" || Int(params["n"]) > 1) {
+				return Invalid(k)
+			}
+		case "layer_decomposition_options":
+			if m.ID != "seedream-5.5" || params["layer_decomposition"] != true || asObject(v) == nil {
+				return Invalid(k)
+			}
+			if n, ok := asObject(v)["max_images"]; ok && (Int(n) < 2 || Int(n) > 100) {
+				return Invalid(k)
+			}
+		case "sequential_image_generation":
+			if m.Family == "seedream" && !slices.Contains(m.Parameters, k) || v != "disabled" && v != "auto" || v == "auto" && params["sequential_image_generation_options"] == nil {
+				return Invalid(k)
+			}
 		case "stream", "watermark", "store":
+			if k == "stream" && v == true && m.Family == "seedream" && !slices.Contains(m.Parameters, k) {
+				return Invalid(k)
+			}
 			if _, ok := v.(bool); !ok {
 				return Invalid(k)
 			}
@@ -255,6 +315,7 @@ func (m Model) Validate(params Object, inputs int) error {
 // Failure is safe for job records. Never expose upstream response bodies, URLs
 // with signed query strings, network errors or request headers in error messages.
 type Failure struct {
+	RequestID  string `json:"request_id,omitempty"`
 	Code       string `json:"code"`
 	Parameter  string `json:"parameter,omitempty"`
 	HTTP       int    `json:"http,omitempty"`
@@ -264,3 +325,16 @@ type Failure struct {
 
 func (e *Failure) Error() string    { return fmt.Sprintf("%s %s", e.Code, e.Parameter) }
 func Invalid(field string) *Failure { return &Failure{Code: "invalid_parameter", Parameter: field} }
+
+// StopBatch applies to both paid queues. Only a known, item-specific outcome
+// permits the next dispatch; a new provider failure must not multiply charges.
+func (e *Failure) StopBatch() bool {
+	if e.Uncertain || e.HTTP >= 500 {
+		return true
+	}
+	switch e.Code {
+	case "refused", "location_uncertain", "caption_asset_not_in_stage", "caption_version_conflict", "description_too_long":
+		return false
+	}
+	return true
+}

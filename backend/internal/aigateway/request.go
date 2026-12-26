@@ -12,45 +12,29 @@ import (
 	"strings"
 )
 
-type Tool struct {
-	Name, Description string
-	Schema            Object
-}
-type Call struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments Object `json:"arguments"`
-}
-type Turn struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
-}
 type Input struct {
 	Role     string
 	Prompt   string
 	System   string
-	History  []Turn
-	Tools    []Tool
 	Images   [][]byte // oriented, metadata-free PNGs. The first one is the selected source.
 	Mask     []byte
 	MaskMode string
-	Params   Object
-	Omit     []string
-	Encoding string
 }
 type Request struct {
-	Endpoint  string
-	Encoding  string
-	Body      Object
-	Images    [][]byte
-	Mask      []byte
-	MaskKey   string
-	Requested Object
-	Preview   Object
-	Role      string
+	OnDelta    func(string) `json:"-"`
+	Endpoint   string
+	Encoding   string
+	Body       Object
+	Images     [][]byte
+	Mask       []byte
+	parameters Object // For classifying rejected parameters. No prompts or image bytes.
+	Role       string
 }
 
 func (p Profile) MaskMode() string {
+	if verdict := p.Capabilities["mask"]; verdict == "rejected" || verdict == "suspected_ignored" {
+		return "local"
+	}
 	m := Preset(p.Preset)
 	switch p.Protocol {
 	case Interactions:
@@ -58,7 +42,7 @@ func (p Profile) MaskMode() string {
 			return "binary"
 		}
 	case Edits, Responses:
-		if m.Family == "gpt" || m.Family == "custom" {
+		if m.Mask == "alpha" || p.Capabilities["mask"] == "verified" {
 			return "alpha"
 		}
 	}
@@ -92,42 +76,98 @@ func (p Profile) defaultParams(role string) Object {
 	} else if p.Protocol == Responses || p.Protocol == Interactions {
 		params["store"] = false
 	}
+	if p.Protocol == Interactions {
+		params["store"] = false
+	}
 	maps.Copy(params, p.Parameters)
 	for _, k := range p.Omit {
 		delete(params, k)
 	}
 	return params
 }
-func (p Profile) ParametersFor(role string, overrides Object, omit []string, inputs int) (Object, Object, error) {
+func (p Profile) ParametersFor(role string, inputs int) (Object, error) {
 	if !p.Supports(role) {
-		return nil, nil, Invalid("role")
+		return nil, Invalid("role")
 	}
-	if e := ValidateExtra(overrides); e != nil {
-		return nil, nil, e
+	if e := ValidateExtra(p.Parameters); e != nil {
+		return nil, e
 	}
-	requested := p.defaultParams(role)
-	maps.Copy(requested, overrides)
-	params := clone(requested)
-	for _, k := range omit {
-		if !allowedField(k) {
-			return nil, nil, Invalid("omit")
-		}
-		delete(params, k)
-	}
+	params := p.defaultParams(role)
 	if role == "edit" {
+		if e := p.validateSelectors(params); e != nil {
+			return nil, e
+		}
 		if e := Preset(p.Preset).Validate(params, inputs); e != nil {
-			return nil, nil, e
+			return nil, e
 		}
 		if p.Protocol == Responses && p.ToolModel == "" {
-			return nil, nil, Invalid("tool_model")
+			return nil, Invalid("tool_model")
 		}
 		if p.Protocol == Responses && Int(params["n"]) > 1 {
-			return nil, nil, Invalid("n")
+			return nil, Invalid("n")
 		}
 	} else if _, ok := params["n"]; ok && Int(params["n"]) != 1 {
-		return nil, nil, Invalid("n")
+		return nil, Invalid("n")
 	}
-	return requested, params, nil
+	if p.Auth == chatGPT {
+		if !p.directResponses(role) || len(p.Parameters) > 0 || len(p.Omit) > 0 {
+			return nil, Invalid("parameters")
+		}
+		if p.ChatGPT == nil || !p.ChatGPT.Enabled {
+			return nil, &Failure{Code: "plan_disabled"}
+		}
+		if !available(p.ChatGPT.Models, p.Model) {
+			return nil, &Failure{Code: "model_unavailable"}
+		}
+	}
+	if p.directResponses(role) {
+		params["stream"] = true
+		params["store"] = false
+
+	}
+	if role == "text" {
+		params["stream"] = p.textStreaming()
+
+		if p.Protocol == Responses {
+			params["store"] = false
+
+		}
+	}
+	return params, nil
+}
+
+// Conflicting spellings could silently override an approved value while
+// building a nested native request. Require a single unambiguous source.
+func (p Profile) validateSelectors(params Object) error {
+	var paths map[string]string
+	switch p.Protocol {
+	case Gemini:
+		paths = map[string]string{"aspect_ratio": "generationConfig.imageConfig.aspectRatio", "image_size": "generationConfig.imageConfig.imageSize", "mime_type": "generationConfig.imageConfig.imageOutputOptions.mimeType", "background": "generationConfig.imageConfig.background", "response_modalities": "generationConfig.responseModalities", "thinking_level": "generationConfig.thinkingConfig.thinkingLevel"}
+		if lookup(params, "generationConfig.imageConfig.imageDimensions") != nil {
+			return Invalid("image_size")
+		}
+	case Interactions:
+		paths = map[string]string{"thinking_level": "generation_config.thinking_level"}
+	case Chat:
+		paths = map[string]string{"image_size": "image_config.image_size", "aspect_ratio": "image_config.aspect_ratio"}
+		if v, ok := params["modalities"]; ok {
+			var mods []string
+			if json.Unmarshal([]byte(stringify(v)), &mods) != nil || !slices.Contains(mods, "image") {
+				return Invalid("modalities")
+			}
+		}
+	}
+	for k, path := range paths {
+		if params[k] != nil && lookup(params, path) != nil {
+			return Invalid(k)
+		}
+	}
+	for _, key := range []string{"generationConfig", "generation_config", "image_config"} {
+		if v, ok := params[key]; ok && asObject(v) == nil {
+			return Invalid(key)
+		}
+	}
+	return nil
 }
 func dataURL(b []byte) string { return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b) }
 func imageRef(data []byte) Object {
@@ -141,11 +181,16 @@ func move(o, into Object, from, to string) {
 	}
 }
 func (p Profile) Build(i Input) (Request, error) {
-	requested, params, e := p.ParametersFor(i.Role, i.Params, i.Omit, len(i.Images))
+	if i.Role == TextCapability && (len(i.Images) != 0 || len(i.Mask) != 0 || i.MaskMode != "") {
+		return Request{}, Invalid("text_only")
+	}
+	params, e := p.ParametersFor(i.Role, len(i.Images))
 	if e != nil {
 		return Request{}, e
 	}
-	if strings.TrimSpace(i.Prompt) == "" || len([]rune(i.Prompt)) > 32000 {
+	// The tag table alone can be 32 KiB. Allow room for the training goal,
+	// its instruction and JSON escaping without widening image-edit prompts.
+	if strings.TrimSpace(i.Prompt) == "" || len(i.Prompt) > 256<<10 || i.Role != TextCapability && len([]rune(i.Prompt)) > 32000 {
 		return Request{}, Invalid("prompt")
 	}
 	if len(i.Images) > 16 || len(i.Mask) > 4<<20 && i.MaskMode == "alpha" {
@@ -162,28 +207,16 @@ func (p Profile) Build(i Input) (Request, error) {
 		return Request{}, Invalid("input_bytes")
 	}
 	encoding := p.Encoding
-	if i.Encoding != "" {
-		encoding = i.Encoding
-	}
 	if encoding == "" {
 		encoding = "json"
 	}
 	if encoding != "json" && (encoding != "multipart" || p.Protocol != Edits && p.Protocol != Async) {
 		return Request{}, Invalid("encoding")
 	}
-	r := Request{Endpoint: p.Endpoint(""), Role: i.Role, Encoding: encoding, Requested: requested, MaskKey: "mask"}
-	if len(i.Mask) > 0 {
-		if i.Role != "edit" || i.MaskMode != p.MaskMode() && i.MaskMode != "markup" || i.MaskMode == "local" {
-			return Request{}, Invalid("mask")
-		}
-		if i.MaskMode == "markup" {
-			if !slices.Contains(Preset(p.Preset).Parameters, "markup") || p.Protocol != Edits && p.Protocol != Router {
-				return Request{}, Invalid("markup")
-			}
-			r.MaskKey = "markup"
-		}
+	r := Request{Endpoint: p.Endpoint(""), Role: i.Role, Encoding: encoding, parameters: clone(params)}
+	if len(i.Mask) > 0 && (i.Role != "edit" || i.MaskMode != p.MaskMode() || i.MaskMode == "local") {
+		return Request{}, Invalid("mask")
 	}
-	r.Preview = Object{"model": p.Model, "protocol": p.Protocol, "encoding": encoding, "endpoint": r.Endpoint, "parameters": clone(params), "input_count": len(i.Images), "mask_mode": i.MaskMode}
 	body := Object{"model": p.Model}
 	r.Body = body
 	switch p.Protocol {
@@ -209,7 +242,7 @@ func (p Profile) Build(i Input) (Request, error) {
 			}
 			body["images"] = refs
 			if len(i.Mask) > 0 {
-				body[r.MaskKey] = Object{"image_url": dataURL(i.Mask)}
+				body["mask"] = Object{"image_url": dataURL(i.Mask)}
 			}
 		case p.Protocol == Router:
 			refs := []Object{}
@@ -218,9 +251,6 @@ func (p Profile) Build(i Input) (Request, error) {
 			}
 			body["input_references"] = refs
 			body["provider"] = Object{"allow_fallbacks": false}
-			if len(i.Mask) > 0 {
-				body["markup"] = dataURL(i.Mask)
-			}
 		default:
 			urls := []string{}
 			for _, b := range i.Images {
@@ -246,13 +276,16 @@ func (p Profile) Build(i Input) (Request, error) {
 			}
 		}
 		messages := []Object{}
-		if i.System != "" {
+		if i.System != "" && (p.directResponses(i.Role) || i.Role == "text" && p.Protocol == Responses) {
+			body["instructions"] = i.System
+		} else if i.System != "" {
 			messages = append(messages, Object{"role": "system", "content": i.System})
 		}
-		for _, turn := range i.History {
-			messages = append(messages, Object{"role": turn.Role, "content": turn.Text})
+		if i.Role == "text" && p.Protocol == Chat {
+			messages = append(messages, Object{"role": "user", "content": i.Prompt})
+		} else {
+			messages = append(messages, Object{"role": "user", "content": content})
 		}
-		messages = append(messages, Object{"role": "user", "content": content})
 		if p.Protocol == Chat {
 			body["messages"] = messages
 		} else {
@@ -268,7 +301,7 @@ func (p Profile) Build(i Input) (Request, error) {
 			}
 			body["tools"] = []Object{tool}
 			body["tool_choice"] = Object{"type": "image_generation"}
-			r.Preview["tool_model"] = p.ToolModel
+
 		} else if i.Role == "edit" {
 			conf := clone(asObject(take(params, "image_config")))
 			for _, k := range []string{"aspect_ratio", "image_size"} {
@@ -277,24 +310,9 @@ func (p Profile) Build(i Input) (Request, error) {
 			if len(conf) > 0 {
 				body["image_config"] = conf
 			}
-		} else if len(i.Tools) > 0 {
-			tools := []Object{}
-			for _, t := range i.Tools {
-				f := Object{"name": t.Name, "description": t.Description, "parameters": t.Schema}
-				if p.Strict {
-					f["strict"] = true
-				}
-				if p.Protocol == Chat {
-					f = Object{"type": "function", "function": f}
-				} else {
-					f["type"] = "function"
-				}
-				tools = append(tools, f)
-			}
-			body["tools"] = tools
 		}
 	case Interactions:
-		r.Preview["api_revision"] = interactionRevision
+
 		content := []Object{}
 		image := func(b []byte, role string) Object {
 			v := Object{"type": "image", "mime_type": "image/png", "data": base64.StdEncoding.EncodeToString(b)}
@@ -352,31 +370,46 @@ func (p Profile) Build(i Input) (Request, error) {
 			move(params, img, "aspect_ratio", "aspectRatio")
 			move(params, img, "image_size", "imageSize")
 			if mime := take(params, "mime_type"); mime != nil {
-				img["imageOutputOptions"] = Object{"mimeType": mime}
+				output := clone(asObject(img["imageOutputOptions"]))
+				output["mimeType"] = mime
+				img["imageOutputOptions"] = output
+			}
+			move(params, img, "background", "background")
+			if w, h := Dimensions(Text(img["imageSize"])); w > 0 {
+				delete(img, "imageSize")
+				img["imageDimensions"] = Object{"width": w, "height": h}
 			}
 			if len(img) > 0 {
 				cfg["imageConfig"] = img
 			}
 			if mods := take(params, "response_modalities"); mods != nil {
 				var types []string
-				if json.Unmarshal([]byte(stringify(mods)), &types) != nil {
+				if json.Unmarshal([]byte(stringify(mods)), &types) != nil || len(types) == 0 {
 					return Request{}, Invalid("response_modalities")
 				}
 				for i := range types {
 					types[i] = strings.ToUpper(types[i])
 				}
+				if !slices.Contains(types, "IMAGE") {
+					return Request{}, Invalid("response_modalities")
+				}
 				cfg["responseModalities"] = types
 			}
 		}
 		if v := take(params, "thinking_level"); v != nil {
-			cfg["thinkingConfig"] = Object{"thinkingLevel": strings.ToUpper(Text(v))}
+			thinking := clone(asObject(cfg["thinkingConfig"]))
+			thinking["thinkingLevel"] = strings.ToUpper(Text(v))
+			cfg["thinkingConfig"] = thinking
 		}
 		if len(cfg) > 0 {
 			body["generationConfig"] = cfg
 		}
 		if take(params, "stream") == true {
+			if !strings.Contains(r.Endpoint, ":generateContent") && !strings.Contains(r.Endpoint, ":streamGenerateContent") {
+				return Request{}, Invalid("stream")
+			}
 			r.Endpoint = strings.Replace(r.Endpoint, ":generateContent", ":streamGenerateContent", 1) + "?alt=sse"
-			r.Preview["endpoint"] = r.Endpoint
+
 		}
 	default:
 		return Request{}, Invalid("protocol")
@@ -390,38 +423,7 @@ func (p Profile) Build(i Input) (Request, error) {
 		}
 		body[k] = v
 	}
-	// The request trace is a wire-level preview without prompts or image bytes.
-	r.Preview["wire"] = summarize(body)
-	if len(r.Images) > 0 {
-		r.Preview["wire"].(Object)["image"] = len(r.Images)
-		if len(r.Mask) > 0 {
-			r.Preview["wire"].(Object)[r.MaskKey] = "image/png"
-		}
-	}
 	return r, nil
-}
-func summarize(v any) any {
-	switch value := v.(type) {
-	case Object:
-		out := Object{}
-		for k, x := range value {
-			switch k {
-			case "prompt", "text", "content", "messages", "contents", "input", "data", "image", "images", "input_references", "image_url", "markup", "mask", "input_image_mask", "parameters", "description":
-				out[k] = "[local content]"
-			default:
-				out[k] = summarize(x)
-			}
-		}
-		return out
-	case []Object:
-		out := []any{}
-		for _, el := range value {
-			out = append(out, summarize(el))
-		}
-		return out
-	default:
-		return value
-	}
 }
 func (r Request) encode() ([]byte, string, error) {
 	if r.Encoding != "multipart" {
@@ -459,7 +461,7 @@ func (r Request) encode() ([]byte, string, error) {
 		}
 	}
 	if len(r.Mask) > 0 {
-		if e := file(r.MaskKey, len(r.Images), r.Mask); e != nil {
+		if e := file("mask", len(r.Images), r.Mask); e != nil {
 			return nil, "", e
 		}
 	}
