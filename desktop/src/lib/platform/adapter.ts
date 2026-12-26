@@ -1,4 +1,4 @@
-// 桌面宿主适配层，只调用 mygo Host 生成绑定的五个方法。
+// 桌面宿主适配层，只调用 mygo Host 生成绑定的方法。
 // 浏览器模式（vite dev、e2e）退回同源后端。
 
 import { isMyGo } from "mygo-runtime";
@@ -30,6 +30,8 @@ export interface MyGoBridge {
     backendStatus(): Promise<unknown>;
     selectDirectory(): Promise<unknown>;
     selectBrowserExecutable(): Promise<unknown>;
+    imageEditor(action: string): Promise<unknown>;
+    openImageCopy(id: string): Promise<unknown>;
     revealInFileManager(path: string): Promise<unknown>;
   };
 }
@@ -46,11 +48,12 @@ export interface PlatformCapabilities {
   readonly selectBrowserExecutable: boolean;
   /** 在系统文件管理器中定位结果。 */
   readonly revealInFileManager: boolean;
+  readonly imageEditor: boolean;
 }
 
 export interface PlatformAdapter {
   readonly mode: "browser" | "mygo";
-  /** 三项都只在桌面模式可用；界面据此隐藏按钮，而不是等调用失败。 */
+  /** 这些功能都只在桌面模式可用；界面据此隐藏按钮，而不是等调用失败。 */
   readonly capabilities: PlatformCapabilities;
   getRuntimeMetadata(): Promise<RuntimeMetadata>;
   /** 宿主调用失败时返回 `failed / platform_unavailable`，不抛错。 */
@@ -58,6 +61,8 @@ export interface PlatformAdapter {
   /** 用户取消返回 null；浏览器模式或宿主失败抛 PlatformCapabilityError。 */
   selectDirectory(purpose: PlatformDirectoryPurpose): Promise<string | null>;
   selectBrowserExecutable(): Promise<string | null>;
+  imageEditor(action: "choose" | "current" | "default"): Promise<string>;
+  openImageCopy(id: string): Promise<void>;
   revealInFileManager(path: string): Promise<void>;
 }
 
@@ -92,6 +97,7 @@ export function createPlatformAdapter({
       selectDirectory: desktop,
       selectBrowserExecutable: desktop,
       revealInFileManager: desktop,
+      imageEditor: desktop,
     }),
 
     async getRuntimeMetadata() {
@@ -119,6 +125,24 @@ export function createPlatformAdapter({
     selectDirectory: (_purpose: PlatformDirectoryPurpose) => pick(() => bridge.host.selectDirectory()),
     selectBrowserExecutable: () => pick(() => bridge.host.selectBrowserExecutable()),
 
+    async imageEditor(action: "choose" | "current" | "default") {
+      if (!desktop) unavailable();
+      try {
+        const value = await bridge.host.imageEditor(action);
+        if (typeof value === "string" && !/[\/\u0000-\u001f]/.test(value)) return value;
+      } catch {
+        unavailable();
+      }
+      unavailable();
+    },
+    async openImageCopy(id: string) {
+      if (!desktop || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) unavailable();
+      try {
+        await bridge.host.openImageCopy(id);
+      } catch {
+        unavailable();
+      }
+    },
     async revealInFileManager(path: string) {
       if (!desktop || hostPath(path) === null) unavailable();
       try {

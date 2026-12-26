@@ -21,11 +21,22 @@ export interface RuntimeMetadata {
 
 /**
  * Host is the only service exposed to the page. Business operations stay on
- * Python's existing HTTP/SSE API; lifecycle methods are deliberately unexported.
+ * the backend HTTP/SSE API; lifecycle methods are deliberately unexported.
  */
 export const Host = {
   backendStatus(): Promise<BackendStatus> {
     return call("Host.BackendStatus");
+  },
+  /**
+   * ImageEditor never accepts an executable from the webview. The native
+   * chooser is the only way to change the application. Return a name only.
+   */
+  imageEditor(action: string): Promise<string> {
+    return call("Host.ImageEditor", action);
+  },
+  /** OpenImageCopy only opens a backend-created PNG. The page cannot supply a path or command-line options. */
+  openImageCopy(id: string): Promise<void> {
+    return call("Host.OpenImageCopy", id);
   },
   revealInFileManager(path: string): Promise<void> {
     return call("Host.RevealInFileManager", path);

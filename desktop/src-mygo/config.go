@@ -182,11 +182,14 @@ func (s launchSpec) command() *exec.Cmd {
 	// AppImage Python variables must not override the controlled runtime.
 	for _, value := range os.Environ() {
 		key, _, _ := strings.Cut(value, "=")
-		if key != "PYTHONHOME" && key != "PYTHONPATH" && key != "LDOS_DESKTOP_RESOURCE_ROOT" && key != "LDOS_DESKTOP_DATA_ROOT" && key != "LDOS_DESKTOP_PYTHON" {
+		if key != "LDOS_DARKROOM_DIR" && key != "PYTHONHOME" && key != "PYTHONPATH" && key != "LDOS_DESKTOP_RESOURCE_ROOT" && key != "LDOS_DESKTOP_DATA_ROOT" && key != "LDOS_DESKTOP_PYTHON" {
 			cmd.Env = append(cmd.Env, value)
 		}
 	}
 	env := map[string]string{"GDL_BACKEND_PARENT_PIPE": "1", "LDOS_DESKTOP_DISTRIBUTION": "1", "LDOS_DESKTOP_ORIGIN": s.desktopOrigin}
+	if root, _, e := editorPaths(); e == nil {
+		env["LDOS_DARKROOM_DIR"] = root
+	}
 	for key, value := range s.environment {
 		env[key] = value
 	}

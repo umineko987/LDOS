@@ -222,7 +222,7 @@ func TestPublicProtocolAndBoundMethodSurface(t *testing.T) {
 	for i := 0; i < typeOf.NumMethod(); i++ {
 		methods = append(methods, typeOf.Method(i).Name)
 	}
-	if !reflect.DeepEqual(methods, []string{"BackendStatus", "RevealInFileManager", "RuntimeMetadata", "SelectBrowserExecutable", "SelectDirectory"}) {
+	if !reflect.DeepEqual(methods, []string{"BackendStatus", "ImageEditor", "OpenImageCopy", "RevealInFileManager", "RuntimeMetadata", "SelectBrowserExecutable", "SelectDirectory"}) {
 		t.Fatal(methods)
 	}
 	for _, path := range []string{"", "a\x00b", string([]byte{0xff})} {

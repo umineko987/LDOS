@@ -13,7 +13,7 @@ function platform(statuses: BackendStatus[], metadata: () => Promise<unknown> = 
   const queue = [...statuses];
   return {
     mode: "mygo",
-    capabilities: { selectDirectory: true, selectBrowserExecutable: true, revealInFileManager: true },
+    capabilities: { imageEditor:true, selectDirectory: true, selectBrowserExecutable: true, revealInFileManager: true },
     getBackendStatus: vi.fn(async () => (queue.length > 1 ? queue.shift()! : queue[0]!)),
     getRuntimeMetadata: vi.fn(async () => {
       await metadata();
@@ -21,6 +21,7 @@ function platform(statuses: BackendStatus[], metadata: () => Promise<unknown> = 
     }),
     selectDirectory: vi.fn(),
     selectBrowserExecutable: vi.fn(),
+    imageEditor: vi.fn(), openImageCopy:vi.fn(),
     revealInFileManager: vi.fn(),
   } satisfies PlatformAdapter;
 }

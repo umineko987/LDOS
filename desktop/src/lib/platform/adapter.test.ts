@@ -15,6 +15,8 @@ function bridge(isDesktop: boolean, responses: Record<string, unknown> = {}) {
       runtimeMetadata: vi.fn(() => response("runtimeMetadata")),
       backendStatus: vi.fn(() => response("backendStatus")),
       selectDirectory: vi.fn(() => response("selectDirectory")),
+      imageEditor: vi.fn(() => response("imageEditor")),
+      openImageCopy: vi.fn(() => response("openImageCopy")),
       selectBrowserExecutable: vi.fn(() => response("selectBrowserExecutable")),
       revealInFileManager: vi.fn((_path: string) => response("revealInFileManager")),
     },
@@ -33,6 +35,7 @@ describe("platform adapter", () => {
       selectDirectory: false,
       selectBrowserExecutable: false,
       revealInFileManager: false,
+      imageEditor: false,
     });
     await expect(adapter.getRuntimeMetadata()).resolves.toEqual({
       apiOrigin: "http://localhost:8787",
@@ -71,12 +74,17 @@ describe("platform adapter", () => {
         backendStatus: new Error("private process error"),
       }),
     });
-    await expect(adapter.getRuntimeMetadata()).rejects.toEqual(new RuntimeContractError("runtime_metadata_unavailable"));
+    await expect(adapter.getRuntimeMetadata()).rejects.toEqual(
+      new RuntimeContractError("runtime_metadata_unavailable"),
+    );
     await expect(adapter.getBackendStatus()).resolves.toEqual({ state: "failed", code: "platform_unavailable" });
   });
 
   it("目录和可执行文件选择返回消毒后的路径，取消返回 null", async () => {
-    const testBridge = bridge(true, { selectDirectory: "/home/user/图库", selectBrowserExecutable: "/usr/bin/chromium" });
+    const testBridge = bridge(true, {
+      selectDirectory: "/home/user/图库",
+      selectBrowserExecutable: "/usr/bin/chromium",
+    });
     const adapter = createPlatformAdapter({ bridge: testBridge });
     await expect(adapter.selectDirectory("gallery_import")).resolves.toBe("/home/user/图库");
     await expect(adapter.selectBrowserExecutable()).resolves.toBe("/usr/bin/chromium");
@@ -88,7 +96,9 @@ describe("platform adapter", () => {
     await expect(cancelled.selectBrowserExecutable()).resolves.toBeNull();
 
     for (const bad of ["", "  ", "/tmp/a\u0000b", 42, {}, new Error("dialog crashed")]) {
-      const failing = createPlatformAdapter({ bridge: bridge(true, { selectDirectory: bad, selectBrowserExecutable: bad }) });
+      const failing = createPlatformAdapter({
+        bridge: bridge(true, { selectDirectory: bad, selectBrowserExecutable: bad }),
+      });
       await expect(failing.selectDirectory("gallery_import")).rejects.toEqual(unavailable);
       await expect(failing.selectBrowserExecutable()).rejects.toEqual(unavailable);
     }
@@ -104,16 +114,21 @@ describe("platform adapter", () => {
     }
     expect(testBridge.host.revealInFileManager).toHaveBeenCalledTimes(1);
 
-    const failing = createPlatformAdapter({ bridge: bridge(true, { revealInFileManager: new Error("opener failed") }) });
+    const failing = createPlatformAdapter({
+      bridge: bridge(true, { revealInFileManager: new Error("opener failed") }),
+    });
     await expect(failing.revealInFileManager("/tmp/x")).rejects.toEqual(unavailable);
   });
 
-  it("默认桥接通过真实生成的 Host 绑定与 mygo-runtime 调用五个宿主方法", async () => {
+  it("默认桥接通过真实生成的 Host 绑定与 mygo-runtime 调用宿主方法", async () => {
     const call = vi.fn(async (method: string, ..._args: unknown[]) => {
-      if (method === "Host.RuntimeMetadata") return { apiOrigin: "http://127.0.0.1:9123", backendVersion: null, configPath: "/private" };
+      if (method === "Host.RuntimeMetadata")
+        return { apiOrigin: "http://127.0.0.1:9123", backendVersion: null, configPath: "/private" };
       if (method === "Host.BackendStatus") return { state: "ready", code: null };
       if (method === "Host.SelectDirectory") return "/home/user/图库";
       if (method === "Host.SelectBrowserExecutable") return null;
+      if (method === "Host.ImageEditor") return "Krita";
+      if (method === "Host.OpenImageCopy") return;
       if (method === "Host.RevealInFileManager") return undefined;
       throw new Error(`unexpected method ${method}`);
     });
@@ -121,17 +136,26 @@ describe("platform adapter", () => {
     try {
       const adapter = createPlatformAdapter();
       expect(adapter.mode).toBe("mygo");
-      await expect(adapter.getRuntimeMetadata()).resolves.toEqual({ apiOrigin: "http://127.0.0.1:9123", backendVersion: null });
+      await expect(adapter.getRuntimeMetadata()).resolves.toEqual({
+        apiOrigin: "http://127.0.0.1:9123",
+        backendVersion: null,
+      });
       await expect(adapter.getBackendStatus()).resolves.toEqual({ state: "ready", code: null });
       await expect(adapter.selectDirectory("gallery_import")).resolves.toBe("/home/user/图库");
       await expect(adapter.selectBrowserExecutable()).resolves.toBeNull();
       await expect(adapter.revealInFileManager("/exports/manifest.jsonl")).resolves.toBeUndefined();
+      const ticket = "a01c2ee1-0604-48bb-9d20-dfdabf548f05";
+      await expect(adapter.imageEditor("choose")).resolves.toBe("Krita");
+      await expect(adapter.openImageCopy("/tmp/not-allowed")).rejects.toEqual(unavailable);
+      await adapter.openImageCopy(ticket);
       expect(call.mock.calls).toEqual([
         ["Host.RuntimeMetadata"],
         ["Host.BackendStatus"],
         ["Host.SelectDirectory"],
         ["Host.SelectBrowserExecutable"],
         ["Host.RevealInFileManager", "/exports/manifest.jsonl"],
+        ["Host.ImageEditor", "choose"],
+        ["Host.OpenImageCopy", ticket],
       ]);
     } finally {
       vi.unstubAllGlobals();

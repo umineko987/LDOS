@@ -15,7 +15,7 @@ import (
 )
 
 // Host is the only service exposed to the page. Business operations stay on
-// Python's existing HTTP/SSE API; lifecycle methods are deliberately unexported.
+// the backend HTTP/SSE API; lifecycle methods are deliberately unexported.
 type Host struct{ backend *backendManager }
 
 func (h *Host) RuntimeMetadata() (RuntimeMetadata, error) { return h.backend.runtimeMetadata() }
