@@ -99,7 +99,7 @@ func writeInitialConfig(configPath, appRoot, dataRoot, python string) error {
 		"gallery":              map[string]any{"cache_file": filepath.Join(credentialsDir, "managed", "gallery-dl-cache.sqlite3"), "migrate_default_auth": false},
 		"auth":                 map[string]any{"chrome_executable": "", "authorization_proxy": ""},
 		"proxy":                map[string]any{"enabled": true, "auto_start": false, "engine": "native", "subscription_urls": []string{}, "inline_nodes": []string{}, "allowed_node_roots": []string{filepath.Join(dataRoot, "subscriptions")}, "transport_core_enabled": true},
-		"dedup":                map[string]any{"enabled": false, "python_executable": python, "worker_script": filepath.Join(appRoot, "dedup_review_worker.py"), "core_script": filepath.Join(appRoot, "dedup_core.py"), "atlas_script": filepath.Join(appRoot, "atlas_worker.py"), "model_dir": filepath.Join(dataRoot, "models"), "device": "auto"},
+		"dedup":                map[string]any{"enabled": true, "python_executable": python, "worker_script": filepath.Join(appRoot, "dedup_review_worker.py"), "core_script": filepath.Join(appRoot, "dedup_core.py"), "atlas_script": filepath.Join(appRoot, "atlas_worker.py"), "model_dir": filepath.Join(dataRoot, "models"), "device": "auto"},
 		"tagger":               map[string]any{"enabled": true, "python_executable": python, "cli_script": filepath.Join(appRoot, "tagger", "cli.py"), "model_dir": filepath.Join(dataRoot, "tagger", "models"), "cache_path": filepath.Join(dataRoot, "tagger", "tags.sqlite3")},
 	}
 	data, err := json.MarshalIndent(config, "", "  ")

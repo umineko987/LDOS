@@ -262,6 +262,11 @@ func TestProbeUsesControlledResults(t *testing.T) {
 	if value := probeModels(context.Background(), s); !ready(value) {
 		t.Fatal(value)
 	}
+	s.Dedup.NoSSCD, s.Dedup.NoDINO = false, false
+	s.Dedup.ModelDir = t.TempDir()
+	if value := probeModels(context.Background(), s); !ready(value) || value["sscd_model"]["status"] != "optional_missing" || value["dino_model"]["status"] != "optional_missing" {
+		t.Fatalf("missing optional weights blocked exact matching: %v", value)
+	}
 	if err := os.WriteFile(s.Dedup.PythonExecutable, []byte("#!/bin/sh\necho 'PRIVATE_PATH SECRET_PASSWORD' >&2\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}

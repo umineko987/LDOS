@@ -79,13 +79,18 @@ func probeModels(ctx context.Context, settings config.Settings) Snapshot {
 	result := Snapshot{"dedup_python": check(pythonOK, "去重 Python 可执行"), "torch": component("error", "Torch 推理环境不可用", true)}
 	sscd := nonempty(filepath.Join(d.ModelDir, sscdFile))
 	dino := nonempty(filepath.Join(d.ModelDir, dinoCheckpoint)) && present(filepath.Join(d.ModelDir, dinoRepository, "hubconf.py"))
-	result["sscd_model"], result["dino_model"] = check(sscd, "SSCD 模型缓存"), check(dino, "DINOv2 权重和固定 revision 源码缓存")
-	if d.NoSSCD {
-		result["sscd_model"] = component("disabled", "SSCD 已由配置禁用", false)
+	// Exact matching and the independent cleaning filters do not use either weight.
+	weight := func(installed, disabled bool, name string) Component {
+		if disabled {
+			return component("disabled", name+" 已由配置禁用", false)
+		}
+		if !installed {
+			return component("optional_missing", name+" 未就绪，可在模型页安装", false)
+		}
+		return component("ok", name+" 缓存就绪", false)
 	}
-	if d.NoDINO {
-		result["dino_model"] = component("disabled", "DINOv2 已由配置禁用", false)
-	}
+	result["sscd_model"] = weight(sscd, d.NoSSCD, "SSCD")
+	result["dino_model"] = weight(dino, d.NoDINO, "DINOv2")
 	scriptsOK := present(d.WorkerScript) && present(d.CoreScript)
 	if pythonOK && scriptsOK {
 		probe, err := runProbe(ctx, d.PythonExecutable, torchProbe, d.Device)
@@ -102,7 +107,7 @@ func probeModels(ctx context.Context, settings config.Settings) Snapshot {
 			result["torch"]["summary"] = "CPU 配置不是纯 CPU PyTorch/headless OpenCV 环境"
 		}
 	}
-	result["dedup"] = check(scriptsOK && ready(result), "去重环境与模型")
+	result["dedup"] = check(scriptsOK && ready(result), "去重运行环境")
 	result["dedup"]["configured_device"] = d.Device
 	result["dedup"]["configured_resources"] = map[string]any{"workers": d.Workers, "torch_threads": d.TorchThreads, "torch_interop_threads": d.TorchInteropThreads, "deep_batch_size": d.DeepBatchSize, "neighbor_block_size": d.NeighborBlockSize}
 	return result

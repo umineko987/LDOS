@@ -1,31 +1,64 @@
-name: Linux mygo build validation (no release)
+name: Linux mygo candidate and approved release
 
-# Public desktop publishing is paused during the host migration. Tags must not
-# publish the old Tauri installers. This manual job only validates a Linux build.
 on:
   workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
 
 concurrency:
-  group: ldos-mygo-validation-${{ github.ref }}
-  cancel-in-progress: true
+  group: ldos-desktop-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   linux-build:
-    name: Linux x86_64 source-runtime build
+    name: Verify standalone Linux x86_64 archive
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Publishing stays off until a maintainer accepts a manual candidate at this exact commit.
+      - name: Check stable tag, desktop versions and candidate approval
+        if: github.event_name == 'push'
+        env:
+          APPROVED_SHA: ${{ vars.LDOS_RELEASE_APPROVED_SHA }}
+        shell: python3 {0}
+        run: |
+          import json, os, re
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          part = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"v{part}\.{part}\.{part}", tag):
+              raise SystemExit("::error::Expected a stable vX.Y.Z tag without leading zeroes.")
+          for name in ("mygo.json", "package.json", "package-lock.json"):
+              metadata = json.loads((Path("desktop") / name).read_text())
+              if metadata["version"] != tag[1:] or (
+                  name == "package-lock.json" and metadata["packages"][""]["version"] != tag[1:]
+              ):
+                  raise SystemExit(f"::error::{tag} does not match desktop/{name}.")
+          if os.environ.get("APPROVED_SHA") != os.environ["GITHUB_SHA"]:
+              raise SystemExit(
+                  "::error::Publication blocked. Test the manual candidate and set the repository "
+                  "variable LDOS_RELEASE_APPROVED_SHA to its full commit SHA before tagging."
+              )
 
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: desktop/go.mod
-          cache-dependency-path: desktop/go.sum
+          cache-dependency-path: |
+            desktop/go.sum
+            backend/go.sum
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -34,29 +67,56 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      - name: Install Linux WebView libraries
+      - name: Install Linux packaging and headless WebView dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev patchelf zstd xvfb xauth dbus-daemon
 
-      - name: Install locked frontend dependencies
-        working-directory: desktop
-        run: npm ci
+      - name: Build and verify the standalone mygo archive
+        run: python3 scripts/desktop_release.py build
 
-      - name: Run Linux host tests
-        working-directory: desktop
-        run: go test ./src-mygo/...
+      - name: Smoke test the extracted archive in a private display session
+        run: xvfb-run -a dbus-run-session -- python3 scripts/smoke-mygo-linux.py --bundle desktop/build/linux-amd64/*.tar.gz
 
-      - name: Build Linux host with embedded frontend
-        working-directory: desktop
-        run: npm run build
+      - name: Upload the tested archive without a ZIP wrapper
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: desktop/build/linux-amd64/*.tar.gz
+          archive: false
+          if-no-files-found: error
 
-      - name: Verify build and checkout
+  publish:
+    name: Publish approved Linux x86_64 release
+    needs: linux-build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download only the verified archive from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.linux-build.outputs.artifact-id }}
+          merge-multiple: true
+          skip-decompress: true
+          path: release
+
+      - name: Verify live tag and publish the matching archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ vars.LDOS_RELEASE_APPROVED_SHA }}
         run: |
-          test -x desktop/build/linux-amd64/ldos
-          test -x backend/build/ldos-backend
-          git diff --check
-          test -z "$(git status --short --untracked-files=no)"
-
-      # No upload-artifact, write token, GitHub Release or native runtime claim.
-      # Native GUI/Go-backend acceptance uses scripts/smoke-mygo-linux.py locally.
+          bundle="release/ldos-${GITHUB_REF_NAME#v}-linux-amd64.tar.gz"
+          if [[ ! -s "$bundle" ]]; then
+            echo "::error::The tested artifact does not contain the expected $bundle."
+            exit 1
+          fi
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$APPROVED_SHA" != "$GITHUB_SHA" || "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag and LDOS_RELEASE_APPROVED_SHA must still match the tested commit."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "$bundle" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

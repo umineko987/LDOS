@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 import shlex
 import struct
 import sys
@@ -217,40 +218,126 @@ class DesktopReleaseTests(unittest.TestCase):
         command = shlex.split(package["scripts"]["build"])
         self.assertEqual(command[command.index("-platform") + 1], "linux/amd64")
 
-    def test_release_workflow_is_manual_linux_validation_without_publishing(self) -> None:
-        workflow = (ROOT / ".github/workflows/desktop-release.yml").read_text(
-            encoding="utf-8"
-        )
-        active_workflow = "\n".join(
-            line for line in workflow.splitlines()
-            if not line.lstrip().startswith("#")
-        )
-        triggers = active_workflow.split("\non:\n", maxsplit=1)[1].split(
-            "\npermissions:", maxsplit=1
-        )[0]
-        self.assertEqual(triggers.strip(), "workflow_dispatch:")
-        self.assertIn("permissions:\n  contents: read", active_workflow)
-        self.assertNotRegex(active_workflow, r"(?m):\s*[\"']?write(?:-all)?[\"']?\s*$")
-        self.assertNotIn("secrets.", active_workflow)
+    def test_packaged_import_waits_for_background_scan_and_rejects_scan_failure(self) -> None:
+        smoke = runpy.run_path(str(ROOT / "scripts/smoke-mygo-linux.py"))
+        wait = smoke["wait_for_import"]
+        query = mock.Mock(side_effect=[{"state": "running"}, {"state": "succeeded"}, {"state": "failed"}])
+        with mock.patch.dict(wait.__globals__, http_json=query), mock.patch("time.sleep"):
+            wait(None, 8787, "source", 10)
+            self.assertEqual(query.call_count, 2)
+            query.assert_called_with(None, 8787, "/api/v1/gallery/sources/source/scan")
+            with self.assertRaisesRegex(RuntimeError, "packaged import failed"):
+                wait(None, 8787, "source", 10)
 
-        jobs = active_workflow.split("\njobs:\n", maxsplit=1)[1]
-        self.assertEqual(
-            [line.strip() for line in jobs.splitlines()
-             if line.startswith("  ") and not line.startswith("   ")],
-            ["linux-build:"],
-        )
-        self.assertRegex(jobs, r"(?m)^    runs-on: ubuntu-")
-        self.assertIn("run: go test ./src-mygo/...", jobs)
-        self.assertIn("run: npm run build", jobs)
-        self.assertIn("test -x desktop/build/linux-amd64/ldos", jobs)
-        for publishing_step in (
-            "upload-artifact@", "gh release", "gh api", "/releases",
-            "action-gh-release@", "release-action@", "desktop_release.py build",
-            "npm run tauri", "npx tauri",
+    def test_release_workflow_only_publishes_the_smoke_tested_tag_artifact(self) -> None:
+        workflow = (ROOT / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8")
+        header, jobs = workflow.split("\njobs:\n", 1)
+        build, publish = jobs.split("\n  publish:\n", 1)
+        self.assertIn("workflow_dispatch:", header)
+        self.assertIn("push:\n    tags: ['v[0-9]+.[0-9]+.[0-9]+']", header)
+        self.assertIn("permissions:\n  contents: read", header)
+        self.assertNotIn("secrets.", workflow)
+        self.assertNotIn("LDOS_DESKTOP_SOURCE", workflow)
+        self.assertNotIn("tauri", workflow.lower())
+        self.assertIn("if: github.event_name == 'workflow_dispatch' || github.event.created", build)
+        self.assertIn("if: github.event_name == 'push'\n        env:", build)
+        self.assertIn("APPROVED_SHA: ${{ vars.LDOS_RELEASE_APPROVED_SHA }}", build)
+        self.assertIn("go-version-file: desktop/go.mod", build)
+        self.assertIn("node-version-file: desktop/.node-version", build)
+        archive = "desktop/build/linux-amd64/*.tar.gz"
+        smoke = f"xvfb-run -a dbus-run-session -- python3 scripts/smoke-mygo-linux.py --bundle {archive}"
+        self.assertLess(build.index("python3 scripts/desktop_release.py build"), build.index(smoke))
+        self.assertLess(build.index(smoke), build.index("uses: actions/upload-artifact@"))
+        self.assertIn(f"path: {archive}", build)
+        self.assertIn("archive: false", build)
+        self.assertIn("if-no-files-found: error", build)
+        self.assertIn("artifact-id: ${{ steps.upload.outputs.artifact-id }}", build)
+        self.assertNotIn("contents: write", build)
+        self.assertNotIn("gh release", build)
+
+        self.assertIn("needs: linux-build", publish)
+        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'", publish)
+        self.assertIn("permissions:\n      contents: write", publish)
+        self.assertNotIn("actions/checkout@", publish)
+        self.assertIn("actions/download-artifact@", publish)
+        self.assertIn("artifact-ids: ${{ needs.linux-build.outputs.artifact-id }}", publish)
+        self.assertNotIn("run-id:", publish)
+        self.assertIn("skip-decompress: true", publish)
+        self.assertIn("APPROVED_SHA: ${{ vars.LDOS_RELEASE_APPROVED_SHA }}", publish)
+
+    def test_release_workflow_checks_stable_tag_version_and_exact_approval(self) -> None:
+        import subprocess
+        import textwrap
+
+        workflow = (ROOT / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8")
+        guard = workflow.split("shell: python3 {0}\n        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        version = json.loads((ROOT / "desktop/mygo.json").read_text(encoding="utf-8"))["version"]
+        tag = f"v{version}"
+        sha = "a1" * 20
+        for ref, approval, error in (
+            (tag, sha, ""),
+            (tag, "", "LDOS_RELEASE_APPROVED_SHA"),
+            (tag, sha[:7], "LDOS_RELEASE_APPROVED_SHA"),
+            (tag, sha.upper(), "LDOS_RELEASE_APPROVED_SHA"),
+            (tag, "b" * 40, "LDOS_RELEASE_APPROVED_SHA"),
+            (f"{tag}-rc.1", sha, "stable vX.Y.Z"),
+            ("v01.0.0", sha, "stable vX.Y.Z"),
+            ("v999.999.999", sha, "desktop/mygo.json"),
         ):
-            with self.subTest(publishing_step=publishing_step):
-                self.assertNotIn(publishing_step, active_workflow)
+            with self.subTest(ref=ref, approval=approval):
+                result = subprocess.run(
+                    [sys.executable, "-c", textwrap.dedent(guard)], cwd=ROOT,
+                    env={"GITHUB_REF_NAME": ref, "GITHUB_SHA": sha, "APPROVED_SHA": approval},
+                    capture_output=True, text=True,
+                )
+                if error:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_release_workflow_rechecks_approval_live_tag_and_archive_before_publish(self) -> None:
+        import subprocess
+        import textwrap
+
+        workflow = (ROOT / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8")
+        publish = workflow.split("\n  publish:\n", 1)[1].split("\n        run: |\n", 1)[1]
+        # No token, checkout or external commands: simulate the live tag API and record release calls.
+        fake_gh = '''
+        gh() {
+          if [[ "$*" == "api repos/example/LDOS/commits/refs/tags/v1.2.3 --jq .sha" ]]; then
+            echo "$LIVE_SHA"
+          else
+            echo "$*"
+          fi
+        }
+        '''
+        sha = "a1" * 20
+        for approval, live, version, allowed in (
+            (sha, sha, "1.2.3", True),
+            ("", sha, "1.2.3", False),
+            (sha, "b" * 40, "1.2.3", False),
+            (sha, sha, "1.2.2", False),
+        ):
+            with self.subTest(approval=approval, live=live, version=version), temporary_path() as work:
+                (work / "release").mkdir()
+                (work / f"release/ldos-{version}-linux-amd64.tar.gz").write_bytes(b"archive")
+                result = subprocess.run(
+                    ["/bin/bash", "-ec", fake_gh + textwrap.dedent(publish)], cwd=work,
+                    env={"PATH": "", "GITHUB_REPOSITORY": "example/LDOS", "GITHUB_SHA": sha,
+                         "GITHUB_REF": "refs/tags/v1.2.3", "GITHUB_REF_NAME": "v1.2.3",
+                         "APPROVED_SHA": approval, "LIVE_SHA": live},
+                    capture_output=True, text=True,
+                )
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("release create v1.2.3 release/ldos-1.2.3-linux-amd64.tar.gz", result.stdout)
+                    self.assertIn("--verify-tag", result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("release create", result.stdout)
+
+    def test_build_command_uses_native_release(self) -> None:
         with mock.patch.object(release, "build_release", return_value={"target": "linux-x86_64"}) as native_build:
             with mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(release.main(["build"]), 0)

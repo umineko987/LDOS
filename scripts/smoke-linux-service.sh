@@ -55,9 +55,11 @@ data["server"]["port"] = int(port)
 data["tagger"] = {"enabled": False, "cache_path": str(root / "tagger" / "tags.sqlite3"), "model_dir": str(root / "tagger" / "models") }
 data["proxy"]["enabled"] = False
 data["proxy"]["auto_start"] = False
-data["dedup"]["enabled"] = mode == "missing-models"
+data["dedup"]["enabled"] = mode != "disabled"
 data["dedup"]["device"] = "cpu"
-data["dedup"]["python_executable"] = str(workspace / ".venv" / "bin" / "python")
+data["dedup"]["python_executable"] = str(
+    root / "missing-python" if mode == "missing-runtime" else workspace / ".venv" / "bin" / "python"
+)
 data["dedup"]["worker_script"] = str(workspace / "dedup" / "dedup_review_worker.py")
 data["dedup"]["core_script"] = str(workspace / "dedup" / "dedup_core.py")
 data["dedup"]["model_dir"] = str(root / "missing-models")
@@ -123,6 +125,26 @@ run_server "$missing_config"
 "$python_bin" - "$port" <<'PY'
 import json
 import sys
+import urllib.request
+
+# Exact dedup can run without either optional similarity model.
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/readyz", timeout=30) as response:
+    body = json.load(response)
+    assert response.status == 200 and body["ready"] is True
+    components = body["components"]
+    for name in ("dedup", "dedup_python", "torch"):
+        assert components[name]["status"] == "ok", components[name]
+    for name in ("sscd_model", "dino_model"):
+        assert components[name]["status"] == "optional_missing", components[name]
+        assert components[name]["required"] is False, components[name]
+PY
+stop_server
+
+runtime_config="$(make_config missing-runtime)"
+run_server "$runtime_config"
+"$python_bin" - "$port" <<'PY'
+import json
+import sys
 import urllib.error
 import urllib.request
 try:
@@ -132,13 +154,11 @@ except urllib.error.HTTPError as exc:
     assert exc.code == 503 and body["ready"] is False
     components = body["components"]
     assert components["dedup"]["status"] == "error", components["dedup"]
-    assert components["dedup_python"]["status"] == "ok", components["dedup_python"]
-    assert components["torch"]["status"] == "ok", components["torch"]
-    for name in ("sscd_model", "dino_model"):
-        assert components[name]["status"] == "error", components[name]
+    assert components["dedup_python"]["status"] == "error", components["dedup_python"]
+    assert components["dedup_python"]["required"] is True, components["dedup_python"]
 else:
-    raise AssertionError("模型缺失时 /readyz 不应返回 200")
+    raise AssertionError("启用去重但缺少 Python 运行时时 /readyz 不应返回 200")
 PY
 stop_server
 
-printf 'Linux 服务 smoke 通过：healthz=200，禁用去重 readyz=200，缺模型 readyz=503。\n'
+printf 'Linux 服务 smoke 通过，healthz=200，禁用去重或缺少可选权重时 readyz=200，缺少必需运行时时 readyz=503。\n'

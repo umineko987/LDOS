@@ -177,6 +177,9 @@ func TestLinuxPathsAndPackagedConfigPreserveExistingData(t *testing.T) {
 	}
 	python := filepath.Join(backendRoot, "runtime/python/bin/python3.13")
 	for _, key := range []string{"dedup", "tagger"} {
+		if config[key].(map[string]any)["enabled"] != true {
+			t.Errorf("fresh installation disabled %s before model selection", key)
+		}
 		if got := config[key].(map[string]any)["python_executable"]; got != python {
 			t.Errorf("%s Python = %v, want %s", key, got, python)
 		}
