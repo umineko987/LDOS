@@ -100,8 +100,7 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 		sampleNames := []string{}
 		sourceNames := []string{}
 		sourcePaths := []string{}
-		seenSourceNames := map[string]bool{}
-		seenSourcePaths := map[string]bool{}
+		seenSources := map[string]bool{}
 		for _, it := range items {
 			if len(sampleNames) < maxSampleNames && it.Origin != "" {
 				label := it.Origin
@@ -110,14 +109,11 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 				}
 				sampleNames = append(sampleNames, label)
 			}
-			if it.SourceID != "" {
+			if it.SourceID != "" && !seenSources[it.SourceID] {
+				seenSources[it.SourceID] = true
 				meta := sourceFor(it.SourceID)
-				if meta.name != "" && !seenSourceNames[meta.name] {
-					seenSourceNames[meta.name] = true
-					sourceNames = append(sourceNames, meta.name)
-				}
-				if meta.path != "" && !seenSourcePaths[meta.path] {
-					seenSourcePaths[meta.path] = true
+				sourceNames = append(sourceNames, meta.name)
+				if meta.path != "" {
 					sourcePaths = append(sourcePaths, meta.path)
 				}
 			}
@@ -161,14 +157,74 @@ func (s *Service) ListTrash(ctx context.Context, cursor string, limit int) (Row,
 	}
 	return Row{"operations": out, "next_cursor": next}, nil
 }
-func (s *Service) PurgeAllTrash(ctx context.Context) (Row, error) {
-	rows, e := s.db.QueryRows(ctx, "SELECT id FROM gallery_file_operations WHERE kind='trash' AND status='committed' ORDER BY created_at,id")
+func (s *Service) PurgeAllTrash(ctx context.Context, operationIDs []string) (Row, error) {
+	if len(operationIDs) == 0 {
+		return nil, failure("invalid_request", 422)
+	}
+	approved := make(map[string]bool, len(operationIDs))
+	for _, opID := range operationIDs {
+		if _, duplicate := approved[opID]; duplicate || opID == "" {
+			return nil, failure("invalid_request", 422)
+		}
+		approved[opID] = false
+	}
+
+	// Collect the complete lock set from the journal, including every source
+	// of a mixed operation. Keep the existing oldest-first failure order.
+	rows, e := s.db.QueryRows(ctx, `
+		SELECT o.id, i.source_id FROM gallery_file_operations o
+		JOIN gallery_file_operation_items i ON i.operation_id = o.id
+		WHERE o.kind = 'trash' AND o.status = 'committed'
+		GROUP BY o.id, i.source_id ORDER BY o.created_at, o.id`)
 	if e != nil {
 		return nil, e
 	}
-	operations, count := 0, 0
+	ops := make([]string, 0, len(operationIDs))
+	sources := map[string]bool{}
 	for _, row := range rows {
-		result, e := s.Purge(ctx, str(row, "id"))
+		opID := str(row, "id")
+		seen, ok := approved[opID]
+		if !ok {
+			return nil, failure("trash_changed", 409)
+		}
+		if !seen {
+			ops = append(ops, opID)
+			approved[opID] = true
+		}
+		sources[str(row, "source_id")] = true
+	}
+	if len(ops) != len(operationIDs) {
+		return nil, failure("trash_changed", 409)
+	}
+	sourceIDs := make([]string, 0, len(sources))
+	for sid := range sources {
+		sourceIDs = append(sourceIDs, sid)
+	}
+	var result Row
+	e = s.WithSources(ctx, sourceIDs, func(ctx context.Context) error {
+		// An operation may have settled or arrived while we waited for locks.
+		current, err := s.db.QueryRows(ctx, "SELECT id FROM gallery_file_operations WHERE kind='trash' AND status='committed' ORDER BY created_at,id")
+		if err != nil {
+			return err
+		}
+		if len(current) != len(ops) {
+			return failure("trash_changed", 409)
+		}
+		for i, row := range current {
+			if str(row, "id") != ops[i] {
+				return failure("trash_changed", 409)
+			}
+		}
+		result, err = s.purgeTrashGroups(ctx, ops)
+		return err
+	})
+	return result, e
+}
+
+func (s *Service) purgeTrashGroups(ctx context.Context, ops []string) (Row, error) {
+	operations, count := 0, 0
+	for _, opID := range ops {
+		result, e := s.Purge(ctx, opID)
 		if e != nil {
 			// Earlier operations are already committed; preserve the failure of this
 			// operation and report the portion that was never attempted.
@@ -180,8 +236,8 @@ func (s *Service) PurgeAllTrash(ctx context.Context) (Row, error) {
 			}
 			partial.Details["purged_operations"] = operations
 			partial.Details["purged_items"] = count
-			partial.Details["failed_operation_id"] = row["id"]
-			partial.Details["unattempted_operations"] = len(rows) - operations - 1
+			partial.Details["failed_operation_id"] = opID
+			partial.Details["unattempted_operations"] = len(ops) - operations - 1
 			return nil, partial
 		}
 		operations++

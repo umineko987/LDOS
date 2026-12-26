@@ -227,12 +227,14 @@ func (s *Service) UpdateSource(ctx context.Context, sourceID, displayName string
 	}
 	return s.GetSource(ctx, sourceID)
 }
-func (s *Service) sourceBusy(ctx context.Context, sourceID string) error {
+func (s *Service) scanRunning(sourceID string) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	scan := s.scans[sourceID]
-	running := scan != nil && str(scan.row, "state") == "running"
-	s.mu.Unlock()
-	if running {
+	return scan != nil && str(scan.row, "state") == "running"
+}
+func (s *Service) sourceBusy(ctx context.Context, sourceID string) error {
+	if s.scanRunning(sourceID) {
 		return failure("scan_in_progress", 409)
 	}
 	row, e := s.db.QueryRow(ctx, `SELECT 1 FROM gallery_file_operations WHERE status IN ('planned','applying','rolling_back','failed') AND EXISTS(SELECT 1 FROM json_each(source_ids_json) WHERE value=?) LIMIT 1`, sourceID)
@@ -276,71 +278,90 @@ func (s *Service) RelinkSource(ctx context.Context, sourceID, rootPath string) (
 	}
 	return s.GetSource(ctx, sourceID)
 }
-func (s *Service) activeTrashForSource(ctx context.Context, sourceID string) ([]string, int64, error) {
+
+// Trash operations are indivisible. Count only this source's items in the
+// preview, but inspect every member before settling even the first operation.
+func (s *Service) settleSourceTrash(ctx context.Context, sourceID string, deleteFiles bool, action, snapshot string) error {
 	rows, e := s.db.QueryRows(ctx, `
-		SELECT o.id, COUNT(i.ordinal) AS item_count
+		SELECT o.id, COUNT(*) FILTER (WHERE i.source_id = ?) AS item_count, COUNT(*) AS total_count
 		FROM gallery_file_operations o
 		JOIN gallery_file_operation_items i ON i.operation_id = o.id
-		WHERE o.kind = 'trash' AND o.status = 'committed' AND i.source_id = ?
-		GROUP BY o.id
+		WHERE o.kind = 'trash' AND o.status = 'committed'
+		GROUP BY o.id HAVING item_count > 0
 		ORDER BY o.created_at, o.id`, sourceID)
 	if e != nil {
-		return nil, 0, e
+		return e
 	}
-	ops := make([]string, 0, len(rows))
+	if len(rows) == 0 {
+		if action != "" {
+			return failure("trash_changed", 409)
+		}
+		return nil
+	}
 	var items int64
+	mixed := false
 	for _, r := range rows {
-		ops = append(ops, str(r, "id"))
 		items += num(r, "item_count")
+		mixed = mixed || num(r, "item_count") != num(r, "total_count")
 	}
-	return ops, items, nil
+	if deleteFiles && !mixed {
+		return nil
+	}
+	// Operation IDs are immutable. Bind the ordered groups and counts to
+	// their source, not just the number of items shown in the dialog.
+	preview, e := json.Marshal([]any{sourceID, rows})
+	if e != nil {
+		return e
+	}
+	token := digest(preview)
+	if mixed || action == "" || snapshot != token {
+		ops := make([]string, len(rows))
+		for i, row := range rows {
+			ops[i] = str(row, "id")
+		}
+		return &Error{Code: "source_has_trashed_items", Status: 409, Details: Row{
+			"source_id":         sourceID,
+			"trash_batch_count": len(rows),
+			"trash_item_count":  items,
+			"operation_ids":     ops,
+			"trash_snapshot":    token,
+			"mixed_sources":     mixed,
+		}}
+	}
+	for _, row := range rows {
+		if _, e := s.restoreOrPurge(ctx, str(row, "id"), action == "purge"); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 func (s *Service) UnregisterSource(ctx context.Context, sourceID string) error {
-	return s.removeSource(ctx, sourceID, false)
+	return s.UnregisterSourceWithTrash(ctx, sourceID, "", "")
 }
-func (s *Service) UnregisterSourceWithTrash(ctx context.Context, sourceID, trashAction string) error {
-	switch trashAction {
-	case "":
-		return s.UnregisterSource(ctx, sourceID)
-	case "restore", "purge":
-		if _, e := s.Source(ctx, sourceID); e != nil {
-			return e
-		}
-		if e := s.sourceBusy(ctx, sourceID); e != nil {
-			return e
-		}
-		ops, _, e := s.activeTrashForSource(ctx, sourceID)
-		if e != nil {
-			return e
-		}
-		for _, opID := range ops {
-			if trashAction == "restore" {
-				if _, e := s.Restore(ctx, opID); e != nil {
-					return e
-				}
-			} else {
-				if _, e := s.Purge(ctx, opID); e != nil {
-					return e
-				}
-			}
-		}
-		return s.UnregisterSource(ctx, sourceID)
-	default:
+func (s *Service) UnregisterSourceWithTrash(ctx context.Context, sourceID, trashAction, trashSnapshot string) error {
+	if (trashAction == "") != (trashSnapshot == "") || (trashAction != "" && trashAction != "restore" && trashAction != "purge") {
 		return failure("invalid_request", 422)
 	}
+	return s.removeSource(ctx, sourceID, false, trashAction, trashSnapshot)
 }
 func (s *Service) DeleteBatchSource(ctx context.Context, sourceID string) error {
-	return s.removeSource(ctx, sourceID, true)
+	return s.removeSource(ctx, sourceID, true, "", "")
 }
-func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles bool) error {
+func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles bool, action, snapshot string) error {
+	// Reject running scans immediately rather than waiting for a full tree walk.
+	if s.scanRunning(sourceID) {
+		return failure("scan_in_progress", 409)
+	}
+	return s.WithSources(ctx, []string{sourceID}, func(ctx context.Context) error {
+		return s.removeSourceLocked(ctx, sourceID, deleteFiles, action, snapshot)
+	})
+}
+
+// The source lock spans preview validation, nested operations and removal.
+func (s *Service) removeSourceLocked(ctx context.Context, sourceID string, deleteFiles bool, action, snapshot string) error {
 	if e := s.sourceBusy(ctx, sourceID); e != nil {
 		return e
 	}
-	release, e := s.LockSources(ctx, sourceID)
-	if e != nil {
-		return e
-	}
-	defer release()
 	source, e := s.Source(ctx, sourceID)
 	if e != nil {
 		return e
@@ -348,23 +369,8 @@ func (s *Service) removeSource(ctx context.Context, sourceID string, deleteFiles
 	if deleteFiles && str(source, "kind") != "crawl_batch" {
 		return failure("gallery_batch_source_required", 409)
 	}
-	if !deleteFiles {
-		ops, itemCount, e := s.activeTrashForSource(ctx, sourceID)
-		if e != nil {
-			return e
-		}
-		if len(ops) > 0 {
-			return &Error{
-				Code:   "source_has_trashed_items",
-				Status: 409,
-				Details: Row{
-					"source_id":         sourceID,
-					"trash_batch_count": len(ops),
-					"trash_item_count":  itemCount,
-					"operation_ids":     ops,
-				},
-			}
-		}
+	if e = s.settleSourceTrash(ctx, sourceID, deleteFiles, action, snapshot); e != nil {
+		return e
 	}
 	if deleteFiles {
 		root, e := OpenSafeRoot(str(source, "root_path"))

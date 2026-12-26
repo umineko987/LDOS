@@ -27,7 +27,7 @@ func TestPurgeAllReportsCommittedAndUnattemptedGroups(t *testing.T) {
 	// Removing root[1] on disk causes operations[1] to fail during PurgeAllTrash while
 	// leaving operations[0] purged and operations[2] untouched and restorable.
 	must(t, os.RemoveAll(roots[1]))
-	_, err := s.PurgeAllTrash(ctx)
+	_, err := s.PurgeAllTrash(ctx, operations)
 	var reported *Error
 	if !errors.As(err, &reported) || num(reported.Details, "purged_operations") != 1 || num(reported.Details, "purged_items") != 1 || reported.Details["failed_operation_id"] != operations[1] || num(reported.Details, "unattempted_operations") != 1 {
 		t.Fatalf("wrong partial purge result: %#v", reported)
@@ -58,7 +58,7 @@ func TestUnregisterSourceBlockedByTrashAndActions(t *testing.T) {
 				t.Fatalf("unexpected details: %#v", reported)
 			}
 
-			must(t, s.UnregisterSourceWithTrash(ctx, sid, action))
+			must(t, s.UnregisterSourceWithTrash(ctx, sid, action, str(reported.Details, "trash_snapshot")))
 			_, err = s.Source(ctx, sid)
 			wantError(t, err, "source_not_found")
 			trash, e := s.ListTrash(ctx, "", 10)
@@ -155,7 +155,7 @@ func TestTrashAfterDeviceRenumber(t *testing.T) {
 				}
 				return
 			}
-			result, e := s.PurgeAllTrash(ctx)
+			result, e := s.PurgeAllTrash(ctx, []string{op.OperationID})
 			if scenario == "legacy purge" {
 				must(t, e)
 				if num(result, "purged_items") != 1 || exists(t, root, it.Target) || exists(t, root, CaptionRelativePath(it.Target)) || exists(t, root, proseTrack.relativePath(it.Target)) {

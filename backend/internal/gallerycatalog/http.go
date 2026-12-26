@@ -154,14 +154,15 @@ func (s *Service) Register(mux *http.ServeMux) {
 			}
 		}
 		trashAction := strings.TrimSpace(r.URL.Query().Get("trash_action"))
-		if removeFiles && trashAction != "" {
+		trashSnapshot := r.URL.Query().Get("trash_snapshot")
+		if removeFiles && (trashAction != "" || trashSnapshot != "") {
 			return nil, failure("invalid_request", 422)
 		}
 		var e error
 		if removeFiles {
 			e = s.DeleteBatchSource(r.Context(), sid)
 		} else {
-			e = s.UnregisterSourceWithTrash(r.Context(), sid, trashAction)
+			e = s.UnregisterSourceWithTrash(r.Context(), sid, trashAction, trashSnapshot)
 		}
 		return Row{"source_id": sid, "removed": true}, e
 	})
@@ -303,7 +304,15 @@ func (s *Service) Register(mux *http.ServeMux) {
 	})
 	s.route(mux, "POST "+base+"/trash/{operation_id}/restore", 200, false, func(r *http.Request) (any, error) { return s.Restore(r.Context(), r.PathValue("operation_id")) })
 	s.route(mux, "DELETE "+base+"/trash/{operation_id}", 200, false, func(r *http.Request) (any, error) { return s.Purge(r.Context(), r.PathValue("operation_id")) })
-	s.route(mux, "DELETE "+base+"/trash", 200, false, func(r *http.Request) (any, error) { return s.PurgeAllTrash(r.Context()) })
+	s.route(mux, "DELETE "+base+"/trash", 200, false, func(r *http.Request) (any, error) {
+		var body struct {
+			OperationIDs []string `json:"operation_ids"`
+		}
+		if e := decodeRequest(r, &body); e != nil {
+			return nil, e
+		}
+		return s.PurgeAllTrash(r.Context(), body.OperationIDs)
+	})
 	s.route(mux, "POST "+base+"/directory-exports", 202, false, func(r *http.Request) (any, error) {
 		var body struct {
 			DirectoryIDs []string `json:"directory_ids"`
