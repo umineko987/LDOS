@@ -240,7 +240,9 @@ func TestDownloadChecksActualBytesAndOriginalURL(t *testing.T) {
 		err, wantErr error
 		wantExt      string
 	}{
-		{name: "html listed as jpeg", data: []byte("<html>not an image</html>"), wantErr: ErrNoCollectibleImages},
+		{name: "html listed as jpeg", data: []byte("<html>not an image</html>"), wantErr: ErrInvalidMediaResponse},
+		{name: "html fragment with BOM", data: []byte("\xef\xbb\xbf  <div>unavailable</div>"), wantErr: ErrInvalidMediaResponse},
+		{name: "empty response", wantErr: ErrInvalidMediaResponse},
 		{name: "video listed as jpeg", data: []byte("\x00\x00\x00\x14ftypmp42\x00\x00\x00\x00mp42"), wantErr: ErrNoCollectibleImages},
 		{name: "redirected thumbnail", data: jpeg, redirect: "https://pbs.twimg.com/media/photo?format=jpeg&name=small", wantErr: ErrNoCollectibleImages},
 		{name: "auth", status: 403},
@@ -298,6 +300,103 @@ func TestDownloadChecksActualBytesAndOriginalURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDownloadPawchivePartialResponseRetriesOnlyFailedPage(t *testing.T) {
+	const post = `{"id":"34","user":"12","service":"fanbox","file":{"path":"/first.jpg"},
+		"attachments":[{"path":"/skip.jpg","preview_only":true},{"path":"/last.jpg","server":"https://file2.pawchive.pw"}]}`
+	for _, tc := range []struct {
+		name, body, contentType string
+		status                  int
+		length                  int64
+		want                    error
+	}{
+		{"empty stream", "", "image/jpeg", 200, -1, ErrInvalidMediaResponse},
+		{"no content", "", "", 204, 0, ErrInvalidMediaResponse},
+		{"html header", "private error page", "Text/HTML; charset=UTF-8", 200, -1, ErrInvalidMediaResponse},
+		{"html body", "<!doctype html><title>private</title>", "image/jpeg", 200, -1, ErrInvalidMediaResponse},
+		{"truncated", "partial", "image/jpeg", 200, 120, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			data := fixtureDownloadBytes(t, "jpg")
+			var first, last int
+			c := fixtureDownloadClient(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.String() {
+				case "https://pawchive.pw/api/v1/fanbox/user/12/post/34":
+					return fixtureDownloadResponse(r, 200, []byte(post)), nil
+				case "https://file.pawchive.pw/data/first.jpg":
+					first++
+				case "https://file2.pawchive.pw/data/last.jpg":
+					last++
+					if last == 1 {
+						resp := fixtureDownloadResponse(r, tc.status, []byte(tc.body))
+						resp.Header.Set("Content-Type", tc.contentType)
+						resp.ContentLength = tc.length
+						return resp, nil
+					}
+				default:
+					t.Fatalf("unexpected media request %s", r.URL)
+				}
+				return fixtureDownloadResponse(r, 200, data), nil
+			})
+			in := Input{Site: "pawchive", URL: downloadFixturePost}
+			var files []string
+			report := func(file string) error { files = append(files, file); return nil }
+			n, err := Download(t.Context(), c, in, root, report)
+			if !errors.Is(err, tc.want) || n != 1 || len(files) != 1 || strings.Contains(err.Error(), "private") {
+				t.Fatalf("partial download: count=%d, files=%v, err=%v", n, files, err)
+			}
+			assertDownloadFiles(t, root, files[0], files[0]+".json")
+			files = nil
+			n, err = Download(t.Context(), c, in, root, report)
+			if err != nil || n != 2 || first != 1 || last != 2 || len(files) != 2 || filepath.Base(files[1]) != "page-000003.jpg" {
+				t.Fatalf("retry: count=%d, files=%v, requests=%d/%d, err=%v", n, files, first, last, err)
+			}
+			assertDownloadFiles(t, root, files[0], files[0]+".json", files[1], files[1]+".json")
+		})
+	}
+}
+
+func TestDownloadEHMediaPageErrorsTakePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want error
+	}{
+		{"Please log in first", exhentaiErrLogin},
+		{"Image viewing limit exceeded", exhentaiErrImageLimit},
+		{"Downloading this file requires GP", exhentaiErrGP},
+		{"Unexpected gateway page", ErrInvalidMediaResponse},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, exhentaiFixtureOriginal, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := exhentaiFixtureResponse(req, 200, "text/html", "<p>"+tc.body+"</p>")
+			defer resp.Body.Close()
+			_, ext, err := sniffDownloadMedia(resp, "exhentai", req.URL, "original", "png")
+			if ext != "" || !errors.Is(err, tc.want) {
+				t.Fatalf("got %q, %v; want %v", ext, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDownloadLoginRedirectIsNotAnEmptyAlbum(t *testing.T) {
+	c := fixtureDownloadClient(func(r *http.Request) (*http.Response, error) {
+		resp := fixtureDownloadResponse(r, 200, []byte("<html>login</html>"))
+		resp.Request, _ = http.NewRequest("GET", "https://x.com/i/flow/login/", nil)
+		return resp, nil
+	})
+	in := Input{Site: "twitter", URL: "https://pbs.twimg.com/media/photo.jpg"}
+	root := t.TempDir()
+	n, err := Download(t.Context(), c, in, root, nil)
+	var status *StatusError
+	if n != 0 || !errors.As(err, &status) || status.Status != http.StatusUnauthorized {
+		t.Fatalf("login redirect: %d, %v", n, err)
+	}
+	assertDownloadFiles(t, root)
 }
 
 func TestDownloadRemovesUncommittedFiles(t *testing.T) {

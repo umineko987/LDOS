@@ -25,6 +25,7 @@ const (
 
 var (
 	pawchiveInline        = regexp.MustCompile(`src="(?:https?://pawchive\.(?:pw|st))?(/inline/[^\"]+|/[0-9a-f]{2,4}/[0-9a-f]{2}/[0-9a-f]{64}\.[^\"]+)"`)
+	pawchiveShardHost     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.pawchive\.(?:pw|st)$`)
 	pawchiveTemporaryHost = regexp.MustCompile(`^t[0-9]+\.pawchive\.pw$`)
 )
 
@@ -42,14 +43,18 @@ type pawchiveCreator struct {
 type pawchiveFile struct {
 	Name        string `json:"name"`
 	Path        string `json:"path"`
+	Server      string `json:"server"`
 	TempURL     string `json:"temp_url"`
 	PreviewOnly bool   `json:"preview_only"`
+	Deferred    bool   `json:"deferred"`
 }
 
 type pawchivePost struct {
 	ID          string          `json:"id"`
 	User        string          `json:"user"`
 	Service     string          `json:"service"`
+	Origin      string          `json:"origin"`
+	HasFull     bool            `json:"has_full"`
 	Title       string          `json:"title"`
 	Username    string          `json:"username"`
 	UserProfile pawchiveCreator `json:"user_profile"`
@@ -281,24 +286,49 @@ func pawchiveWork(post pawchivePost, pages []int) Item {
 		files = append(files, post.File)
 	}
 	files = append(files, post.Attachments...)
+	inlineStart := len(files)
 	for _, match := range pawchiveInline.FindAllStringSubmatch(post.Content, -1) {
 		files = append(files, pawchiveFile{Path: html.UnescapeString(match[1])})
 	}
 	seen := make(map[string]bool, len(files))
+	// Kemono imports often have only a thumbnail at the advertised path.
+	// A signed attachment is independent of the post-level archive status.
+	staticOriginals := post.HasFull || !strings.EqualFold(post.Origin, "kemono")
 	// Keep the upstream attachment order even when a slot cannot be downloaded.
 	for i, file := range files {
+		file.Path = strings.ReplaceAll(file.Path, "\\", "/")
 		static := pawchiveStaticURL(file.Path)
-		mediaURL := pawchiveTempURL(file.TempURL)
-		if mediaURL == nil && !file.PreviewOnly {
-			mediaURL = static
+		if static != nil && inlineStart < len(files) {
+			// An inline copy must not bypass a preview-only attachment or
+			// duplicate an original served via a different host or temp URL.
+			if i >= inlineStart && seen[static.Path] {
+				continue
+			}
+			seen[static.Path] = true
 		}
 		if item.PreviewURL == "" && static != nil && pawchivePreviewImage(strings.ToLower(path.Ext(static.Path))) {
 			item.PreviewURL = pawchivePreviews + static.EscapedPath()
 		}
-		if mediaURL == nil || seen[mediaURL.String()] {
+		mediaURL := pawchiveTempURL(file.TempURL)
+		if mediaURL == nil && static != nil && staticOriginals && !file.PreviewOnly && !file.Deferred {
+			if file.Server != "" && strings.HasPrefix(file.Path, "/") {
+				server, err := url.Parse(file.Server)
+				if err != nil || !pawchiveFileOrigin(server) || (server.Path != "" && server.Path != "/") ||
+					server.RawQuery != "" || server.ForceQuery {
+					continue
+				}
+				static.Host = server.Host
+			}
+			mediaURL = static
+		}
+		if mediaURL == nil {
 			continue
 		}
-		seen[mediaURL.String()] = true
+		source := mediaURL.String()
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
 		ext := strings.ToLower(path.Ext(mediaURL.Path))
 		if ext == "" || ext == ".bin" {
 			if nameExt := path.Ext(file.Name); nameExt != "" {
@@ -309,7 +339,7 @@ func pawchiveWork(post pawchivePost, pages []int) Item {
 		page := i + 1
 		if len(pages) == 0 || slices.Contains(pages, page) {
 			item.Media = append(item.Media, Media{
-				URL: mediaURL.String(), Extension: strings.TrimPrefix(ext, "."), Quality: "original", Page: page,
+				URL: source, Extension: strings.TrimPrefix(ext, "."), Quality: "original", Page: page,
 				Headers: http.Header{"Accept-Encoding": {"identity"}, "Referer": {work}},
 			})
 		}
@@ -329,15 +359,21 @@ func pawchiveTags(raw json.RawMessage) []string {
 	return nil
 }
 
+func pawchiveFileOrigin(u *url.URL) bool {
+	host := strings.ToLower(u.Host)
+	return u.Scheme == "https" && u.User == nil && u.Fragment == "" && pawchiveShardHost.MatchString(host) &&
+		!strings.HasPrefix(host, "img.") && !strings.HasPrefix(host, "www.")
+}
+
 func pawchiveStaticURL(raw string) *url.URL {
-	u, err := url.Parse(strings.ReplaceAll(raw, "\\", "/"))
+	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Fragment != "" || u.Path == "" || path.Clean(u.Path) != u.Path {
 		return nil
 	}
 	if u.Host == "" && u.Scheme == "" && strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") {
 		return &url.URL{Scheme: "https", Host: pawchiveFileHost, Path: "/data" + u.Path, RawQuery: u.RawQuery}
 	}
-	if u.Scheme == "https" && strings.EqualFold(u.Host, pawchiveFileHost) && strings.HasPrefix(u.Path, "/data/") {
+	if pawchiveFileOrigin(u) && strings.HasPrefix(u.Path, "/data/") {
 		return u
 	}
 	return nil

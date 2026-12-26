@@ -442,6 +442,11 @@ func (s *Service) persistNativeItems(
 }
 
 func nativeCollectiblePages(site string, item nativesites.Item) []int {
+	// Pawchive lists attachments even for posts with previews only. An
+	// empty list there is conclusive, not an unknown contiguous page set.
+	if site == "pawchive" {
+		return item.ImagePages()
+	}
 	// Gallery and profile summaries may carry only the total page count.
 	if site == "exhentai" || (!item.Restricted && len(item.Media) == 0 && item.Meta["type"] != "ugoira") {
 		return nil

@@ -36,6 +36,8 @@ Select **New dataset**, give it a name and choose Character, Style or Concept. F
 - **Add from library** reuses indexed images without importing them again.
 - **Online Collect** accepts artist names or links. Check the source and selection before starting downloads. Some sites require sign-in. Only collect material you have permission to use.
 
+You can view preview-only Pawchive posts, but you can’t collect them, including from the subscription inbox. If a site returns an empty response or a web page instead of an image, LDOS follows the task’s retry settings and keeps that response out of the dataset.
+
 To see the output first, choose **Go to export** at the top right and [skip to step 4](#4-preview-and-export). This opens the export page without writing files.
 
 ## 2. Clean and deduplicate

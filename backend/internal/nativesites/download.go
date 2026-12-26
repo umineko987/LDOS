@@ -23,6 +23,9 @@ import (
 // selected attachment was a collectible still image.
 var ErrNoCollectibleImages = errors.New("no collectible images")
 
+// ErrInvalidMediaResponse marks a failed transfer, not an unsupported attachment.
+var ErrInvalidMediaResponse = errors.New("invalid image response")
+
 // Download publishes each selected still image together with its provenance.
 // onFile receives the absolute image path once per source position in this run,
 // including complete pairs reused on retry. The count includes a published file
@@ -308,6 +311,9 @@ func downloadMedia(ctx context.Context, c *Client, site string, m Media, declara
 }
 
 func sniffDownloadMedia(resp *http.Response, site string, target *url.URL, quality, declaration string) (*bufio.Reader, string, error) {
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusResetContent {
+		return nil, "", fmt.Errorf("%w: empty body", ErrInvalidMediaResponse)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", NewStatusError(resp.StatusCode)
 	}
@@ -317,11 +323,10 @@ func sniffDownloadMedia(resp *http.Response, site string, target *url.URL, quali
 	if site == "exhentai" && exhentaiLimitImage(target) {
 		return nil, "", exhentaiErrImageLimit
 	}
-	if target.Hostname() == "forums.e-hentai.org" || strings.HasPrefix(target.Path, "/accounts/login") || target.Path == "/login" || target.Path == "/i/flow/login" {
+	loginPath := strings.TrimSuffix(target.Path, "/")
+	if target.Hostname() == "forums.e-hentai.org" || strings.HasPrefix(loginPath, "/accounts/login") || loginPath == "/login" ||
+		loginPath == "/i/flow/login" || (site == "danbooru" && loginPath == "/session/new") {
 		return nil, "", NewStatusError(http.StatusUnauthorized)
-	}
-	if downloadThumbnail(site, target, quality) {
-		return nil, "", nil
 	}
 	reader := bufio.NewReader(resp.Body)
 	prefix, err := reader.Peek(512)
@@ -331,17 +336,15 @@ func sniffDownloadMedia(resp *http.Response, site string, target *url.URL, quali
 	if err == io.EOF && resp.ContentLength > int64(len(prefix)) {
 		return nil, "", io.ErrUnexpectedEOF
 	}
-	switch http.DetectContentType(prefix) {
-	case "image/jpeg":
-		if declaration == "jpeg" {
-			return reader, "jpeg", nil
-		}
-		return reader, "jpg", nil
-	case "image/png":
-		return reader, "png", nil
-	case "image/webp":
-		return reader, "webp", nil
-	case "text/html; charset=utf-8", "text/plain; charset=utf-8":
+	if len(prefix) == 0 {
+		return nil, "", fmt.Errorf("%w: empty body", ErrInvalidMediaResponse)
+	}
+	detected := http.DetectContentType(prefix)
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	contentType = strings.TrimSpace(contentType)
+	html := detected == "text/html; charset=utf-8" || strings.EqualFold(contentType, "text/html") ||
+		strings.EqualFold(contentType, "application/xhtml+xml")
+	if html || detected == "text/plain; charset=utf-8" {
 		if site == "exhentai" {
 			doc, err := xhtml.Parse(bytes.NewReader(prefix))
 			if err != nil {
@@ -354,6 +357,25 @@ func sniffDownloadMedia(resp *http.Response, site string, target *url.URL, quali
 				return nil, "", exhentaiErrGP
 			}
 		}
+		// Some gateways retain the image Content-Type and return a fragment
+		// or a BOM-prefixed page not recognized by DetectContentType.
+		if html || bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))), []byte("<")) {
+			return nil, "", fmt.Errorf("%w: HTML instead of image", ErrInvalidMediaResponse)
+		}
+	}
+	if downloadThumbnail(site, target, quality) {
+		return nil, "", nil
+	}
+	switch detected {
+	case "image/jpeg":
+		if declaration == "jpeg" {
+			return reader, "jpeg", nil
+		}
+		return reader, "jpg", nil
+	case "image/png":
+		return reader, "png", nil
+	case "image/webp":
+		return reader, "webp", nil
 	}
 	return nil, "", nil
 }
@@ -375,7 +397,7 @@ func downloadThumbnail(site string, u *url.URL, quality string) bool {
 	case "exhentai":
 		return strings.HasPrefix(u.Path, "/t/") && (hostIn(u.Hostname(), "ehgt.org") || u.Hostname() == "s.exhentai.org")
 	case "pawchive":
-		return u.Hostname() == "img.pawchive.pw" || strings.HasPrefix(path.Clean(u.Path), "/thumbnail/")
+		return strings.HasPrefix(strings.ToLower(u.Hostname()), "img.") || strings.HasPrefix(path.Clean(u.Path), "/thumbnail/")
 	}
 	return false
 }

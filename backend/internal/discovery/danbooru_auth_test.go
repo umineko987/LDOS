@@ -26,7 +26,7 @@ func TestDanbooruSearchKeepsAuthenticationAcrossAttempts(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			a, _, _ := danTestAdapter()
 			request := danTestRequest()
-			request.ConfigFile = writeDanAuthConfig(t, `{"extractor":{"danbooru":{"`+kind+`":{"headers":{"Authorization":"Basic fixture-auth","Cookie":"session=fixture-cookie"}}}}}`)
+			request.ConfigFile = writeDanAuthConfig(t, `{"extractor":{"danbooru":{"`+kind+`":{"headers":{"Authorization":"Basic fixture-auth","Cookie":"_danbooru2_session=browser; session=fixture-cookie"}}}}}`)
 			request.Policy.RetryLimit = 1
 			called := 0
 			a.Transport.HTTPRequest = func(ctx context.Context, _, target string, params url.Values, _ any, _ string, _ time.Duration) (HTTPResult, error) {

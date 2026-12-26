@@ -233,7 +233,10 @@ func TestDanbooruTagKeysetPagination(t *testing.T) {
 
 func TestDanbooruAuthAndCookiesDoNotFollowRedirect(t *testing.T) {
 	config := danbooruTestFile(t, "config.json", `{"extractor":{"danbooru":{"post":{"username":"fixture","password":"fixture-key","headers":{"X-Fixture":"private"}}}}}`)
-	cookie := danbooruTestFile(t, "cookies.txt", "# Netscape HTTP Cookie File\n.donmai.us\tTRUE\t/\tTRUE\t2147483647\tsession\tfixture-cookie\n")
+	cookie := danbooruTestFile(t, "cookies.txt", "# Netscape HTTP Cookie File\n"+
+		".donmai.us\tTRUE\t/\tTRUE\t2147483647\t_danbooru2_session\tbrowser\n"+
+		"danbooru.donmai.us\tFALSE\t/posts/42.json\tTRUE\t2147483647\t_danbooru2_session\tpath\n"+
+		".donmai.us\tTRUE\t/\tTRUE\t2147483647\tsession\tfixture-cookie\n")
 	calls := 0
 	client := danbooruTestClient(t, func(r *http.Request) *http.Response {
 		calls++

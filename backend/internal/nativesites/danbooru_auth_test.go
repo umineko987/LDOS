@@ -68,6 +68,27 @@ func TestDanbooruHeadersAPICookieScope(t *testing.T) {
 	}
 }
 
+func TestDanbooruSessionAndAPIKeyAreMutuallyExclusive(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, wantCookie string
+		basic                    bool
+	}{
+		{"cookie only", `{"cookies":{"_danbooru2_session":"browser"}}`, "_danbooru2_session=browser", false},
+		{"key and session only", `{"username":"a","password":"key","cookies":{"_danbooru2_session":"browser"}}`, "", true},
+		{"inline cookies", `{"username":"a","password":"key","cookies":{"_danbooru2_session":"browser","lang":"en"}}`, "lang=en", true},
+		{"explicit header", `{"headers":{"Authorization":"basic YTprZXk=","Cookie":"lang=en; _danbooru2_session=one; other_session=a=b; _danbooru2_session=two"}}`, "lang=en; other_session=a=b", true},
+		{"explicit header overrides jar", `{"username":"a","password":"key","cookies":{"ignored":"yes"},"headers":{"Cookie":"_danbooru2_session=browser"}}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := DanbooruHeaders(Input{URL: danbooruRoot + "/posts?tags=art", ConfigFile: danbooruTestFile(t, "config.json", tc.config)})
+			_, _, basic := (&http.Request{Header: h}).BasicAuth()
+			if err != nil || basic != tc.basic || h.Get("Cookie") != tc.wantCookie || (len(h.Values("Cookie")) != 0) != (tc.wantCookie != "") {
+				t.Fatalf("incorrect API authentication: basic=%v, cookies=%q, err=%v", basic, h.Get("Cookie"), err)
+			}
+		})
+	}
+}
+
 func TestDanbooruHeadersRejectCredentialDowngrade(t *testing.T) {
 	for _, tc := range []struct{ name, config string }{
 		{"username only", `{"extractor":{"danbooru":{"username":"private-secret"}}}`},

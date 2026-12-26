@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -66,6 +67,8 @@ func classifyNativeDownload(err error, tail string, timedOut, hasProxy bool) Dec
 		return Decision{"no_collectible_images", false, false, tail}
 	case errors.Is(err, nativesites.ErrMediaIdleTimeout):
 		return Decision{"download_stall_timeout", true, false, tail}
+	case errors.Is(err, nativesites.ErrInvalidMediaResponse), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return Decision{"download_error", true, false, tail}
 	case errors.As(err, &status) && (status.Status == http.StatusUnauthorized || status.Status == http.StatusForbidden):
 		code = 16
 	case errors.As(err, &status) && (status.Status == http.StatusTooManyRequests || status.Status >= 500):

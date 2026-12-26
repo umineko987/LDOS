@@ -2,6 +2,7 @@ package nativesites
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -198,6 +199,43 @@ func TestExhentaiOriginalAndGPPolicy(t *testing.T) {
 				if len(got) != 0 || !errors.As(err, &status) || status.Status != tc.status {
 					t.Fatalf("items=%+v err=%v; want HTTP %d", got, err, tc.status)
 				}
+			}
+		})
+	}
+}
+
+func TestExhentaiDisplayOriginalQuality(t *testing.T) {
+	for _, tc := range []struct{ path, quality string }{
+		{"/h/image/key=abc;page=3;xres=org/file.jpg", "original"},
+		{"/h/image/key=abc;xres=org;page=3/file.jpg", "original"},
+		{"/h/image/file.jpg;xres=org", "original"},
+		{"/h/image/key=abc;xres=orgwide/file.jpg", "display"},
+		{"/h/image/key=abc;xres=1280/file.jpg?next=;xres=org", "display"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			const root = "https://sample.hath.network"
+			data := fixtureDownloadBytes(t, "jpg")
+			c := exhentaiFixtureClient(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.String() {
+				case exhentaiFixturePage:
+					body := strings.Replace(exhentaiFixtureImageHTML, exhentaiFixtureDisplay, root+tc.path, 1)
+					return exhentaiFixtureResponse(r, 200, "text/html", body), nil
+				case root + tc.path:
+					return fixtureDownloadResponse(r, 200, data), nil
+				default:
+					t.Fatalf("unexpected original probe: %s", r.URL)
+					return nil, nil
+				}
+			})
+			in := Input{Site: "exhentai", URL: exhentaiFixturePage, EHImageMode: "resample"}
+			var saved string
+			n, err := Download(t.Context(), c, in, t.TempDir(), func(f string) error { saved = f; return nil })
+			if err != nil || n != 1 {
+				t.Fatalf("download: %d, %v", n, err)
+			}
+			var meta downloadProvenance
+			if err := json.Unmarshal(fixtureReadDownload(t, saved+".json"), &meta); err != nil || meta.Quality != tc.quality || meta.SourceURL != exhentaiFixtureGallery {
+				t.Fatalf("wrong provenance: %+v, %v", meta, err)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -75,6 +76,10 @@ func TestNativeDownloadClassification(t *testing.T) {
 		{gallery.ErrNativeConfiguration, "incompatible_legacy_args", 0, false},
 		{nativesites.ErrNoCollectibleImages, "no_collectible_images", 0, false},
 		{errors.Join(nativesites.ErrMediaIdleTimeout, errors.New("login required")), "download_stall_timeout", 1, true},
+		{nativesites.ErrInvalidMediaResponse, "download_error", 0, true},
+		{errors.Join(nativesites.ErrInvalidMediaResponse, errors.New("partial transfer")), "download_error", 1, true},
+		{io.ErrUnexpectedEOF, "download_error", 0, true},
+		{io.EOF, "download_error", 0, true},
 		{nativesites.NewStatusError(http.StatusForbidden), "authentication", 1, false},
 		{nativesites.NewStatusError(http.StatusTooManyRequests), "site_transient", 0, true},
 		{errors.New("unrecognized gallery layout"), "extraction_error", 0, false},

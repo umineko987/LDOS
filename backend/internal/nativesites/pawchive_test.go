@@ -191,6 +191,63 @@ func TestPawchiveSinglePostMedia(t *testing.T) {
 	}
 }
 
+func TestPawchiveOriginalAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, source string
+	}{
+		{"legacy post", `"file":{"path":"/a.jpg"}`, "https://file.pawchive.pw/data/a.jpg"},
+		{"shard", `"file":{"path":"/a.jpg","server":"https://file2.pawchive.pw/"}`, "https://file2.pawchive.pw/data/a.jpg"},
+		{"absolute path", `"file":{"path":"https://s3.pawchive.st/data/a.jpg"}`, "https://s3.pawchive.st/data/a.jpg"},
+		{"missing originals", `"origin":"kemono","has_full":false,"file":{"path":"/a.jpg"}`, ""},
+		{"unconfirmed import", `"origin":"kemono","file":{"path":"/a.jpg"}`, ""},
+		{"confirmed archive", `"origin":"kemono","has_full":true,"file":{"path":"/a.jpg"}`, "https://file.pawchive.pw/data/a.jpg"},
+		{"individual preview", `"has_full":true,"file":{"path":"/a.jpg","preview_only":true}`, ""},
+		{"missing deferred link", `"file":{"path":"/a.jpg","deferred":true}`, ""},
+		{"temporary original", `"origin":"kemono","has_full":false,"file":{"path":"/a.jpg","preview_only":true,"temp_url":"https://t1.pawchive.pw/f/key/a.jpg?s=private"}`, "https://t1.pawchive.pw/f/key/a.jpg?s=private"},
+		{"invalid temporary link", `"origin":"kemono","file":{"path":"/a.jpg","temp_url":"https://t1.pawchive.pw.invalid/f/key/a.jpg"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := pawchiveTestClient(t, func(*http.Request) (int, string) {
+				return 200, `{"id":"34","service":"fanbox","user":"12",` + tc.fields + `}`
+			})
+			var items []Item
+			err := PawchiveItems(t.Context(), c, Input{URL: downloadFixturePost, Mode: "browse"}, func(item Item) error {
+				items = append(items, item)
+				return nil
+			})
+			if err != nil || len(items) != 1 || items[0].PreviewURL != "https://img.pawchive.pw/thumbnail/data/a.jpg" {
+				t.Fatalf("expected one preview without credentials, got %+v, %v", items, err)
+			}
+			item := items[0]
+			if tc.source == "" {
+				if len(item.Media) != 0 || len(item.ImagePages()) != 0 {
+					t.Fatalf("invented an original: %+v", item)
+				}
+			} else if len(item.Media) != 1 || item.Media[0].URL != tc.source || item.Media[0].Quality != "original" || !slices.Equal(item.ImagePages(), []int{1}) {
+				t.Fatalf("wrong original: %+v", item)
+			}
+		})
+	}
+}
+
+func TestPawchiveRejectsInvalidShardAndInlinePreviewPromotion(t *testing.T) {
+	for _, server := range []string{
+		"http://file.pawchive.pw", "https://file.pawchive.pw.invalid", "https://img.pawchive.pw",
+		"https://user@file.pawchive.pw", "https://file.pawchive.pw:444", "https://127.0.0.1",
+		"https://file.pawchive.pw/other", "https://file.pawchive.pw?token=private", "https://file.pawchive.pw#frag",
+	} {
+		post := pawchivePost{
+			File:        pawchiveFile{Path: "/inline/a.jpg", Server: server},
+			Attachments: []pawchiveFile{{Path: "/inline/b.jpg", PreviewOnly: true}, {Path: "/inline/c.jpg", Server: "https://n2.pawchive.pw"}},
+			Content:     `<img src="/inline/a.jpg"><img src="/inline/b.jpg"><img src="/inline/c.jpg"><img src="/inline/d.jpg">`,
+		}
+		item := pawchiveWork(post, nil)
+		if !slices.Equal(item.ImagePages(), []int{3, 7}) || item.Media[0].URL != "https://n2.pawchive.pw/data/inline/c.jpg" {
+			t.Fatalf("server %q: unexpected media %+v", server, item.Media)
+		}
+	}
+}
+
 func TestPawchiveDoesNotRetryDeniedPosts(t *testing.T) {
 	calls := 0
 	c := pawchiveTestClient(t, func(*http.Request) (int, string) {

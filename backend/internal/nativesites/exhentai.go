@@ -26,6 +26,7 @@ const (
 var (
 	exhentaiGalleryPath   = regexp.MustCompile(`(?i)^/g/([0-9]+)/([0-9a-f]{10})/?$`)
 	exhentaiPagePath      = regexp.MustCompile(`(?i)^/s/([0-9a-f]{10})/([0-9]+)-([1-9][0-9]*)/?$`)
+	exhentaiOriginalSize  = regexp.MustCompile(`;xres=org(?:[;/]|$)`)
 	exhentaiErrLogin      = errors.New("AuthorizationError: EH requires valid site cookies or permission to view this gallery")
 	exhentaiErrCapacity   = errors.New("EH gallery capacity or bandwidth limit exceeded")
 	exhentaiErrImageLimit = errors.New("EH image limit exceeded")
@@ -369,6 +370,11 @@ func exhentaiImage(ctx context.Context, c *Client, in Input, page *url.URL, item
 		URL: display.String(), Page: item.Meta["page"].(int), Extension: exhentaiExt(display.Path), Quality: "display",
 		Headers: http.Header{"Referer": {page.String()}},
 	}
+	// The display route can itself serve the original. Record its actual
+	// quality without changing the user's fullimg or GP policy.
+	if exhentaiOriginalSize.MatchString(display.EscapedPath()) {
+		m.Quality = "original"
+	}
 	if original != nil && in.EHImageMode != "resample" {
 		switch m.Extension {
 		case "", "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "tiff", "tif", "jxl":
@@ -391,6 +397,7 @@ func exhentaiLimitImage(u *url.URL) bool {
 }
 
 func exhentaiExt(name string) string {
+	name, _, _ = strings.Cut(path.Base(name), ";xres=")
 	return strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
 }
 
@@ -457,7 +464,7 @@ func exhentaiOriginal(ctx context.Context, c *Client, page, original *url.URL) (
 		if exhentaiHost(final.Host) == page.Host && final.Path == original.Path && strings.Contains(exhentaiTextLower(doc), " requires gp") {
 			return "", "", exhentaiErrGP
 		}
-		return "", "", errors.New("EH original link did not return an image")
+		return "", "", fmt.Errorf("%w: EH original link did not return an image", ErrInvalidMediaResponse)
 	}
 	if !strings.HasPrefix(mediaType, "image/") && mediaType != "application/octet-stream" {
 		return "", "", errors.New("EH original link returned an unexpected media type")

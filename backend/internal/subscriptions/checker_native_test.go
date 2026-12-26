@@ -153,6 +153,45 @@ func TestCheckerPawchiveRealPaginationAndOffsetDrift(t *testing.T) {
 	}
 }
 
+func TestCheckerPawchivePreviewOnlyCannotBeQueued(t *testing.T) {
+	const posts = `[
+		{"service":"fanbox","user":"42","id":"3","origin":"kemono","file":{"path":"/a.jpg"}},
+		{"service":"fanbox","user":"42","id":"2","file":{"path":"/b.jpg","preview_only":true}},
+		{"service":"fanbox","user":"42","id":"1","origin":"kemono","file":{"path":"/c.jpg"},
+		 "attachments":[{"temp_url":"https://t1.pawchive.pw/f/fixture/d.png?s=private"}]}
+	]`
+	env := newTestEnv(t)
+	client := &nativesites.Client{HTTP: &http.Client{Transport: checkerRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{Request: r, StatusCode: 200, Body: io.NopCloser(strings.NewReader(posts))}, nil
+	})}}
+	s := env.newService(Dependencies{
+		WalkNative: func(ctx context.Context, _ discovery.Request, target string, limit int, yield func(nativesites.Item) error) error {
+			return nativesites.PawchiveItems(ctx, client, nativesites.Input{URL: target, Mode: "browse", Limit: limit}, yield)
+		},
+	})
+	sub := env.checkerSeed(s, collect.SourceSpec{Site: "pawchive", Kind: "search", Query: "cat"}, 10, "fanbox:42:old")
+	env.checkerRun(s, sub, "incremental", "ok", 3)
+	list, err := s.ListInbox(t.Context(), env.datasetID, InboxQuery{Site: "pawchive", Status: "pending"})
+	if err != nil || len(list.Items) != 3 {
+		t.Fatalf("inbox: %+v, %v", list, err)
+	}
+	var ids []string
+	for _, item := range list.Items {
+		ids = append(ids, item.ID)
+		if item.WorkID == "fanbox:42:1" {
+			if !item.Downloadable || !slices.Equal(item.imagePages, []int{2}) || strings.Contains(item.PreviewURL, "private") {
+				t.Fatalf("expected the signed second attachment only: %+v", item)
+			}
+		} else if item.Downloadable || item.UnavailableReason != "no_collectible_images" || item.imagePages == nil || len(item.imagePages) != 0 || item.PreviewURL == "" {
+			t.Fatalf("preview-only post was not preserved as unavailable: %+v", item)
+		}
+	}
+	plan, err := s.prepareInboxPlan(t.Context(), env.datasetID, ids)
+	if err != nil || plan.Skipped != 2 || len(plan.Items) != 1 || !plan.Items[0].Download || plan.Items[0].WorkID != "fanbox:42:1" {
+		t.Fatalf("wrong download selection: %+v, %v", plan, err)
+	}
+}
+
 func TestCheckerCancelNeverCheckpointsBufferedItems(t *testing.T) {
 	for _, count := range []int{1, 26} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {

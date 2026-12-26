@@ -53,18 +53,38 @@ func (a *danbooruAuth) forEndpoint(u *url.URL) (http.Header, error) {
 		return nil, danbooruErrTarget
 	}
 	out := a.headers.Clone()
-	if a.jar != nil && !danbooruHeaderPresent(out, "Cookie") {
-		parts := a.jar.Cookies(u)
+	scheme, _, _ := strings.Cut(strings.TrimSpace(out.Get("Authorization")), " ")
+	apiKey := strings.EqualFold(scheme, "Basic")
+	const session = "_danbooru2_session"
+	var parts []*http.Cookie
+	if danbooruHeaderPresent(out, "Cookie") {
+		raw := out.Get("Cookie")
+		if !apiKey || !strings.Contains(raw, session) {
+			return out, nil
+		}
+		var err error
+		parts, err = http.ParseCookie(raw)
+		if err != nil {
+			return nil, danbooruErrConfig
+		}
+		out.Del("Cookie")
+	} else if a.jar != nil {
+		parts = a.jar.Cookies(u)
 		if len(parts) == 0 {
 			return nil, danbooruErrCookies
 		}
-		req := http.Request{Header: out}
-		for _, ck := range parts {
-			if ck.Valid() != nil {
-				return nil, danbooruErrConfig
-			}
-			req.AddCookie(ck)
+	}
+	// Danbooru rejects API keys paired with a logged-in browser session.
+	// Keep non-session cookies and never modify the source jar or headers.
+	req := http.Request{Header: out}
+	for _, ck := range parts {
+		if apiKey && ck.Name == session {
+			continue
 		}
+		if ck.Valid() != nil {
+			return nil, danbooruErrConfig
+		}
+		req.AddCookie(ck)
 	}
 	return out, nil
 }
