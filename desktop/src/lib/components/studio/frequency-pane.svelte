@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
   import BookmarkIcon from "@lucide/svelte/icons/bookmark";
@@ -23,17 +24,17 @@
   import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import {
+    frequencyTable,
+    matchingIds,
     normalizeTag,
     parseTagInput,
-    type FrequencyTable,
+    type CategoryLookup,
     type TagCategory,
     type TagCount,
   } from "#lib/domain/captions.ts";
   import {
-    distillSemanticTags,
     type AbsorbReason,
     type BiasGuardReason,
-    type DistillInputTag,
     type HygieneReason,
     type KeepForPromptBucket,
     type SemanticDistillTag,
@@ -44,6 +45,7 @@
   import { m } from "#lib/paraglide/messages.js";
   import { cn } from "#lib/utils.ts";
 
+  import type { StudioItem } from "./caption-studio.svelte";
   import { getDistillContext } from "./distill-context.ts";
   import {
     biasGuardBackfillQuery,
@@ -53,7 +55,6 @@
   } from "./semantic-helpers.ts";
 
   interface StudioDistillExtras {
-    readonly captions: readonly string[];
     readonly targetEntityTag: string | null;
     readonly onrememberPreference: (
       tag: string,
@@ -74,28 +75,38 @@
   // ② 留给提示词控制（常规保留：服装配饰 / 动作表情 / 镜头背景 / 其它 + 同簇漏标修复 + 偏置锁定保护）
   // ③ 疑似干扰项（清晰区分「移出本阶段训练集（反模式整图）」与「仅删标签 / 词表规范与单图噪音」）
   let {
-    table,
+    results,
+    triggerWord,
+    categoryOf,
     query,
     blacklist,
     ontoggle,
+    oninspect,
     onblacklist,
     gallery = false,
-    datasetKind,
     settings,
   }: {
-    table: FrequencyTable;
+    results: readonly StudioItem[];
+    triggerWord: string;
+    categoryOf: CategoryLookup | undefined;
     query: ParsedQuery;
     blacklist: readonly string[];
     ontoggle: (tag: string, negate: boolean) => void;
     onblacklist: (tag: string) => void;
+    oninspect: (ids: readonly string[]) => void;
     gallery?: boolean;
-    datasetKind?: DatasetKind;
     settings?: Snippet;
   } = $props();
 
   const distillCtx = getDistillContext();
   const distillExtras = getContext<StudioDistillExtras | undefined>(STUDIO_DISTILL_EXTRAS_KEY);
-  const effectiveKind = $derived(gallery ? undefined : (datasetKind ?? distillCtx?.datasetKind));
+  const effectiveKind = $derived(distillCtx?.datasetKind);
+  const scope = $derived(distillCtx?.scopeFor(results));
+  const table = $derived(scope?.table ?? frequencyTable(results.map((item) => item.tags), { triggerWord, categoryOf }));
+  const semantic = $derived(scope && distillCtx ? distillCtx.semanticFor(scope) : null);
+  const preferenceScopeLabel = $derived(distillExtras?.targetEntityTag
+    ? m.studio_preference_scope_entity({ entity: distillExtras.targetEntityTag })
+    : m.studio_override_scope_global());
 
   const GROUP_ROWS = 40;
   const BUCKET_PREVIEW_ROWS = 12;
@@ -128,39 +139,6 @@
     }
     return Math.max(1, best);
   });
-
-  const distillEntries = $derived.by((): DistillInputTag[] => {
-    const rows: DistillInputTag[] = [];
-    if (table.trigger) {
-      rows.push({ tag: table.trigger.tag, count: table.trigger.count, category: "character" });
-    }
-    for (const group of table.groups) {
-      for (const item of group.rows) {
-        rows.push({ tag: item.tag, count: item.count, category: group.category });
-      }
-    }
-    return rows;
-  });
-
-  const semantic = $derived(
-    effectiveKind
-      ? distillSemanticTags({
-          kind: effectiveKind,
-          total: table.total,
-          entries: distillEntries,
-          captions: distillExtras?.captions,
-          triggerWord: table.trigger?.tag ?? "",
-          blacklist,
-          brief: distillCtx?.brief ?? null,
-          knowledge: distillCtx?.knowledge ?? null,
-          characterPrior: distillCtx?.characterPrior ?? null,
-          clusterOf: distillCtx?.clusterOf ?? null,
-          candidateScores: distillCtx?.candidateScores ?? null,
-          activeThreshold: distillCtx?.activeThreshold ?? 0.35,
-          overTokenBudget: distillCtx?.overTokenBudget ?? false,
-        })
-      : null,
-  );
 
   const singletonNoiseItems = $derived(
     semantic
@@ -231,6 +209,7 @@
 
   const checkedTags = $derived(removableEntries.filter((entry) => isChecked(entry)).map((entry) => entry.tag));
   const checkedToBlacklist = $derived(checkedTags.filter((tag) => !isTagBlacklisted(tag)));
+  const checkedToRemove = $derived(checkedTags.filter((tag) => scope?.idsByTag.has(tag)));
 
   function toggleDistillTag(tag: string, next: boolean) {
     const updated = new Map(userChecks);
@@ -242,33 +221,25 @@
     userChecks = new Map();
   }
 
-  function maybeRememberStripped(tags: readonly string[]) {
-    if (!rememberOnApply || !distillExtras?.onrememberPreferences) return;
-    const toRemember = tags.filter((tag) => bindToTriggerTagSet.has(tag));
-    if (toRemember.length > 0) {
-      void distillExtras.onrememberPreferences(toRemember, "bind_to_trigger");
-    }
+  function preferencesFor(tags: readonly string[]) {
+    return rememberOnApply ? tags.filter((tag) => bindToTriggerTagSet.has(tag)) : [];
   }
 
-  function applyDistillBlacklist() {
-    if (!checkedToBlacklist.length) return;
-    const batch = [...checkedToBlacklist];
-    if (distillCtx?.onaddBlacklist) {
-      distillCtx.onaddBlacklist(batch);
-    } else {
-      for (const tag of batch) onblacklist(tag);
-    }
-    maybeRememberStripped(batch);
+  async function applyDistillBlacklist() {
+    if (!checkedToBlacklist.length || !distillCtx) return;
+    const batch = checkedToBlacklist;
+    const remember = preferencesFor(batch);
+    if (!await distillCtx.onaddBlacklist(batch)) return;
+    if (remember.length) await distillExtras?.onrememberPreferences(remember, "bind_to_trigger");
     const updated = new Map(userChecks);
     for (const tag of batch) updated.delete(tag);
     userChecks = updated;
   }
 
   function applyDistillRemove() {
-    if (!checkedTags.length || !distillCtx?.onbatchRemove) return;
-    const batch = [...checkedTags];
-    maybeRememberStripped(batch);
-    distillCtx.onbatchRemove(batch);
+    if (!checkedToRemove.length || !distillCtx || !scope) return;
+    const ids = matchingIds(scope.idsByTag, checkedToRemove);
+    distillCtx.onbatchRemove(checkedToRemove, ids, preferencesFor(checkedToRemove));
   }
 
   function expand(category: TagCategory) {
@@ -384,14 +355,8 @@
     anti_pattern_image: m.studio_hygiene_anti_pattern_image,
   };
 
-  function repairPillSummary(repairs: readonly SubThresholdRepairItem[]): { totalMissed: number; best: SubThresholdRepairItem } {
-    let totalMissed = 0;
-    let best = repairs[0]!;
-    for (const item of repairs) {
-      totalMissed += item.missedAssetIds.length;
-      if (item.missedAssetIds.length > best.missedAssetIds.length) best = item;
-    }
-    return { totalMissed, best };
+  function largestRepair(repairs: readonly SubThresholdRepairItem[]) {
+    return repairs.reduce((best, item) => item.missedAssetIds.length > best.missedAssetIds.length ? item : best);
   }
 </script>
 
@@ -430,6 +395,7 @@
         <DropdownMenu.Label class="flex flex-col gap-0.5 px-2 py-1.5">
           <span class="truncate font-mono text-2xs text-fg">{tag}</span>
           <span class="text-2xs font-normal text-fg3">{m.studio_preference_menu_title()}</span>
+          {#if !entityLabel}<span class="text-2xs text-fg2">{m.studio_override_scope_global()}</span>{/if}
         </DropdownMenu.Label>
         {#if entityLabel}
           <div class="flex items-center gap-1 px-2 pb-1.5">
@@ -551,6 +517,62 @@
   </li>
 {/snippet}
 
+{#snippet exclusions()}
+  {#if antipatternItems.length && scope && distillCtx}
+    <div
+      class="flex flex-col gap-1.5 rounded-md border border-danger/40 bg-danger-12/30 p-2"
+      data-testid="studio-hygiene-image-exclusions"
+    >
+      <div class="flex items-center gap-1.5 text-2xs font-semibold text-danger">
+        <ImageOffIcon class="size-3 flex-none" />
+        <span>{m.studio_interference_exclude_images_title({ count: antipatternItems.length })}</span>
+      </div>
+      <p class="text-2xs leading-4 text-fg2">{m.studio_interference_exclude_images_hint()}</p>
+      <ul class="flex flex-col gap-1.5">
+        {#each antipatternItems as entry (entry.tag)}
+          {@const ids = scope.idsByTag.get(entry.tag)!}
+          {@const otherName = primaryOtherName(resolvedFor(entry.tag), entry.tag)}
+          <li
+            class="group/row flex flex-col gap-1.5 rounded-sm border border-danger/25 bg-bg1/80 px-2 py-1.5 text-xs"
+            data-distill-tag={entry.tag}
+            data-action-kind="exclude_images"
+          >
+            <div class="flex items-center justify-between gap-1.5">
+              <div class="flex min-w-0 flex-1 items-baseline gap-1.5">
+                <span class="truncate font-medium text-danger">{entry.tag}</span>
+                {#if otherName}<span class="truncate text-2xs text-fg3">{otherName}</span>{/if}
+              </div>
+              <div class="flex flex-none items-center gap-0.5">
+                {@render preferenceControl(entry.tag, entry.category)}
+                <span class="font-mono text-2xs text-fg3 tabular-nums">{m.studio_hygiene_image_count({ count: ids.length })}</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Button variant="ghost" size="xs" class="h-6 px-2 text-2xs" disabled={distillCtx.saving}
+                onclick={() => oninspect(ids)} data-testid="studio-antipattern-filter">
+                <FilterIcon class="size-3" />
+                {m.studio_hygiene_filter_images()}
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                class="h-6 flex-1 justify-center border-danger/45 bg-danger-12 px-2 text-2xs text-danger hover:bg-danger-12/80"
+                disabled={distillCtx.saving}
+                onclick={() => distillCtx.onexcludeAntiPattern(entry.tag, ids)}
+                data-testid="studio-antipattern-exclude"
+                data-exclude-tag={entry.tag}
+              >
+                <ImageOffIcon class="size-3" />
+                {m.studio_hygiene_exclude_action({ count: ids.length })}
+              </Button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+{/snippet}
+
 <div class="flex min-h-0 flex-1 flex-col" data-testid="studio-frequency">
   {#if effectiveKind}
     <div class="flex flex-none items-center justify-between gap-2 border-b border-line px-3 py-2">
@@ -570,8 +592,16 @@
     </div>
   {/if}
 
-  {#if effectiveKind && semantic && mode === "distill"}
+  {#if !gallery && distillCtx?.onaudit}
+    <div class="flex shrink-0 px-3 pt-2">
+      <Button size="sm" variant="outline" class="w-full justify-between" data-testid="audit-open" disabled={distillCtx.saving} onclick={distillCtx.onaudit}>
+        {m.audit_open()} {#if distillCtx.auditCount}<span class="text-info tabular-nums">{distillCtx.auditCount}</span>{:else}<ArrowUpRight class="size-3.5 text-fg3"/>{/if}
+      </Button>
+    </div>
+  {/if}
+  {#if effectiveKind && semantic && scope && distillCtx && mode === "distill"}
     <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3" data-testid="studio-distill-pane">
+      <p class="px-1 text-2xs leading-4 text-fg2 tabular-nums">{m.studio_distill_scope({ count: table.total })}</p>
       {#if semantic.naturalLanguageMode}
         <div
           class="flex items-start gap-2 rounded-md border border-info/35 bg-info-12/30 p-2.5 text-2xs leading-4 text-fg2"
@@ -581,63 +611,7 @@
           <p>{m.studio_nl_mode_banner()}</p>
         </div>
 
-        {#if antipatternItems.length > 0}
-          <div
-            class="flex flex-col gap-1.5 rounded-md border border-danger/40 bg-danger-12/30 p-2"
-            data-testid="studio-hygiene-image-exclusions"
-          >
-            <div class="flex items-center gap-1.5 text-2xs font-semibold text-danger">
-              <ImageOffIcon class="size-3 flex-none" />
-              <span>{m.studio_interference_exclude_images_title({ count: antipatternItems.length })}</span>
-            </div>
-            <p class="text-2xs leading-4 text-fg2">{m.studio_interference_exclude_images_hint()}</p>
-            <ul class="flex flex-col gap-1.5">
-              {#each antipatternItems as entry (entry.tag)}
-                <li
-                  class="group/row flex flex-col gap-1.5 rounded-sm border border-danger/25 bg-bg1/80 px-2 py-1.5 text-xs"
-                  data-distill-tag={entry.tag}
-                  data-action-kind="exclude_images"
-                >
-                  <div class="flex items-center justify-between gap-1.5">
-                    <span class="truncate font-medium text-danger">{entry.tag}</span>
-                    <span class="font-mono text-2xs text-fg3 tabular-nums">
-                      {m.studio_hygiene_image_count({ count: entry.count })}
-                    </span>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      class="h-6 px-2 text-2xs"
-                      onclick={() => {
-                        if (distillCtx?.onfilterTag) distillCtx.onfilterTag(entry.tag);
-                        else ontoggle(entry.tag, false);
-                      }}
-                      data-testid="studio-antipattern-filter"
-                    >
-                      <FilterIcon class="size-3" />
-                      {m.studio_hygiene_filter_images()}
-                    </Button>
-                    {#if distillCtx?.onexcludeAntiPattern}
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        class="h-6 flex-1 justify-center border-danger/45 bg-danger-12 px-2 text-2xs text-danger hover:bg-danger-12/80"
-                        disabled={distillCtx.saving}
-                        onclick={() => distillCtx.onexcludeAntiPattern?.(entry.tag)}
-                        data-testid="studio-antipattern-exclude"
-                        data-exclude-tag={entry.tag}
-                      >
-                        <ImageOffIcon class="size-3" />
-                        {m.studio_hygiene_exclude_action({ count: entry.count })}
-                      </Button>
-                    {/if}
-                  </div>
-                </li>
-              {/each}
-            </ul>
-          </div>
-        {/if}
+        {@render exclusions()}
       {:else}
         <p class="px-1 text-2xs leading-4 text-fg2">{KIND_HINT[effectiveKind]()}</p>
 
@@ -673,19 +647,17 @@
               <BanIcon class="size-3" />
               {m.studio_distill_add_blacklist({ count: checkedToBlacklist.length })}
             </Button>
-            {#if distillCtx?.onbatchRemove}
-              <Button
-                variant="outline"
-                size="xs"
-                class="w-full justify-start"
-                disabled={!checkedTags.length || distillCtx.saving}
-                onclick={applyDistillRemove}
-                data-testid="studio-distill-remove"
-              >
-                <Trash2Icon class="size-3" />
-                {m.studio_distill_batch_remove({ count: checkedTags.length })}
-              </Button>
-            {/if}
+            <Button
+              variant="outline"
+              size="xs"
+              class="w-full justify-start"
+              disabled={!checkedToRemove.length || distillCtx.saving}
+              onclick={applyDistillRemove}
+              data-testid="studio-distill-remove"
+            >
+              <Trash2Icon class="size-3" />
+              {m.studio_distill_batch_remove({ count: checkedToRemove.length })}
+            </Button>
             {#if distillExtras?.onrememberPreferences}
               <label class="flex cursor-pointer items-center gap-1.5 px-0.5 pt-0.5 text-2xs text-fg3 hover:text-fg2">
                 <Checkbox
@@ -693,7 +665,7 @@
                   onCheckedChange={(next) => (rememberOnApply = next === true)}
                   data-testid="studio-remember-on-apply"
                 />
-                <span>{m.studio_remember_preference_on_apply()}</span>
+                <span class="min-w-0 wrap-anywhere">{m.studio_remember_preference_on_apply({ scope: preferenceScopeLabel })}</span>
               </label>
             {/if}
           </div>
@@ -717,7 +689,7 @@
           </ul>
         {/if}
 
-        {#if distillEntries.length === 0}
+        {#if scope.entries.length === 0}
           <p class="px-1 text-xs text-fg3">{m.studio_distill_empty()}</p>
         {:else}
           <!-- Group ① 交给触发词记住（建议剥离） -->
@@ -951,13 +923,14 @@
                             {/if}
                           </button>
                           {#if entry.repairs?.length}
-                            {@const summary = repairPillSummary(entry.repairs)}
+                            {@const repair = largestRepair(entry.repairs)}
                             <button
                               type="button"
                               class="flex-none rounded-sm border border-info/35 bg-info-12 px-1 py-0.5 text-2xs text-info"
-                              onclick={() => distillCtx?.onopenRepair?.(summary.best)}
+                              disabled={distillCtx.saving}
+                              onclick={() => distillCtx.onopenRepair(repair)}
                             >
-                              {m.studio_repair_pill({ count: summary.totalMissed })}
+                              {m.studio_repair_pill({ count: repair.missedAssetIds.length })}
                             </button>
                           {/if}
                           {@render preferenceControl(entry.tag, entry.category)}
@@ -997,73 +970,7 @@
               </header>
 
               <!-- 3A: 移出本阶段训练集（反模式整图，绝不推荐仅删标签） -->
-              {#if antipatternItems.length > 0}
-                <div
-                  class="flex flex-col gap-1.5 rounded-md border border-danger/40 bg-danger-12/30 p-2"
-                  data-testid="studio-hygiene-image-exclusions"
-                >
-                  <div class="flex items-center gap-1.5 text-2xs font-semibold text-danger">
-                    <ImageOffIcon class="size-3 flex-none" />
-                    <span>{m.studio_interference_exclude_images_title({ count: antipatternItems.length })}</span>
-                  </div>
-                  <p class="text-2xs leading-4 text-fg2">{m.studio_interference_exclude_images_hint()}</p>
-                  <ul class="flex flex-col gap-1.5">
-                    {#each antipatternItems as entry (entry.tag)}
-                      {@const resolved = resolvedFor(entry.tag)}
-                      {@const otherName = primaryOtherName(resolved, entry.tag)}
-                      <li
-                        class="group/row flex flex-col gap-1.5 rounded-sm border border-danger/25 bg-bg1/80 px-2 py-1.5 text-xs"
-                        data-distill-tag={entry.tag}
-                        data-action-kind="exclude_images"
-                      >
-                        <div class="flex items-center justify-between gap-1.5">
-                          <div class="flex min-w-0 flex-1 items-baseline gap-1.5">
-                            <span class="truncate font-medium text-danger">{entry.tag}</span>
-                            {#if otherName}
-                              <span class="truncate text-2xs text-fg3">{otherName}</span>
-                            {/if}
-                          </div>
-                          <div class="flex flex-none items-center gap-0.5">
-                            {@render preferenceControl(entry.tag, entry.category)}
-                            <span class="font-mono text-2xs text-fg3 tabular-nums">
-                              {m.studio_hygiene_image_count({ count: entry.count })}
-                            </span>
-                          </div>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            class="h-6 px-2 text-2xs"
-                            onclick={() => {
-                              if (distillCtx?.onfilterTag) distillCtx.onfilterTag(entry.tag);
-                              else ontoggle(entry.tag, false);
-                            }}
-                            data-testid="studio-antipattern-filter"
-                          >
-                            <FilterIcon class="size-3" />
-                            {m.studio_hygiene_filter_images()}
-                          </Button>
-                          {#if distillCtx?.onexcludeAntiPattern}
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              class="h-6 flex-1 justify-center border-danger/45 bg-danger-12 px-2 text-2xs text-danger hover:bg-danger-12/80"
-                              disabled={distillCtx.saving}
-                              onclick={() => distillCtx.onexcludeAntiPattern?.(entry.tag)}
-                              data-testid="studio-antipattern-exclude"
-                              data-exclude-tag={entry.tag}
-                            >
-                              <ImageOffIcon class="size-3" />
-                              {m.studio_hygiene_exclude_action({ count: entry.count })}
-                            </Button>
-                          {/if}
-                        </div>
-                      </li>
-                    {/each}
-                  </ul>
-                </div>
-              {/if}
+              {@render exclusions()}
 
               <!-- 3B: 仅删标签 / 词表规范（废弃别名、近义词合并、水印与平台元噪声） -->
               {#if semantic.tagHygiene.length > 0}
@@ -1131,27 +1038,29 @@
                           </div>
                         </div>
 
-                        {#if entry.actionKind === "replace_alias" && entry.targetTag && distillCtx?.onreplaceAlias}
+                        {#if entry.actionKind === "replace_alias" && entry.targetTag}
+                          {@const ids = scope.idsByTag.get(entry.tag)!}
                           <Button
                             variant="outline"
                             size="xs"
-                            class="h-6 self-start px-2 text-2xs"
+                            class="h-auto min-h-6 max-w-full self-start px-2 text-2xs wrap-anywhere whitespace-normal"
                             disabled={distillCtx.saving}
-                            onclick={() => distillCtx.onreplaceAlias?.(entry.tag, entry.targetTag!)}
+                            onclick={() => distillCtx.onreplaceAlias(entry.tag, entry.targetTag!, ids)}
                             data-testid="studio-hygiene-replace-alias"
                           >
-                            {m.studio_hygiene_replace_alias_action({ target: entry.targetTag })}
+                            {m.studio_hygiene_replace_alias_action({ target: entry.targetTag, count: ids.length })}
                           </Button>
-                        {:else if entry.actionKind === "merge_synonyms" && entry.targetTag && distillCtx?.onmergeSynonym}
+                        {:else if entry.actionKind === "merge_synonyms" && entry.targetTag}
+                          {@const ids = scope.idsByTag.get(entry.tag)!}
                           <Button
                             variant="outline"
                             size="xs"
-                            class="h-6 self-start px-2 text-2xs"
+                            class="h-auto min-h-6 max-w-full self-start px-2 text-2xs wrap-anywhere whitespace-normal"
                             disabled={distillCtx.saving}
-                            onclick={() => distillCtx.onmergeSynonym?.(entry.tag, entry.targetTag!)}
+                            onclick={() => distillCtx.onmergeSynonym(entry.tag, entry.targetTag!, ids)}
                             data-testid="studio-hygiene-merge-synonym"
                           >
-                            {m.studio_hygiene_merge_synonym_action({ target: entry.targetTag })}
+                            {m.studio_hygiene_merge_synonym_action({ target: entry.targetTag, count: ids.length })}
                           </Button>
                         {/if}
                       </li>

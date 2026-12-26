@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import FolderSearchIcon from "@lucide/svelte/icons/folder-search";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
@@ -6,6 +7,7 @@
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { atlasQuery } from "#lib/api/queries/atlas.ts";
   import { captionsQuery, proseCaptionsQuery } from "#lib/api/queries/captions.ts";
@@ -154,6 +156,8 @@
   // 黑名单默认同步打标阶段「标签工作室」（dataset.config.tag_blacklist），用户在这里改过以后仅作用于本次导出。
   const studioBlacklist = $derived(storedBlacklist(dataset.detail?.config));
   let blacklistEdited = $state(false);
+  let initialBlacklist = "";
+  let approvedToken = $state<string | null>(null);
   let plan = $state.raw<ExportPlan | null>(null);
   let planKey = $state<string | null>(null);
   let planning = $state(false);
@@ -161,6 +165,7 @@
   let starting = $state(false);
   let acting = $state(false);
   let currentId = $state<string | null>(null);
+  let reportPane = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     owner = scope;
@@ -169,6 +174,7 @@
     initialized = false;
     blacklistEdited = false;
     modeEdited = false;
+    approvedToken = null;
     plan = null;
     planKey = null;
     planError = null;
@@ -183,17 +189,20 @@
     if (owner !== scope || initialized || history.isPending || dataset.loading) return;
     if (dataset.detail && dataset.detail.dataset_id !== id) return;
     const last = history.data?.find((record) => record.dataset_id === id)?.options ?? null;
+    // 回到导出页时，保留正在运行的这条记录，完成后仍能直接审查。
+    currentId = history.data?.find((record) => record.dataset_id === id && isActiveExport(record.status))?.export_id ?? null;
     untrack(() => {
       initialTarget = brief.annotationTarget;
-      form = { ...exportFormDefaults(dataset.triggerWord, last, studioBlacklist, brief.annotationTarget) };
+      form = { ...exportFormDefaults(dataset.triggerWord, last, null, brief.annotationTarget) };
+      initialBlacklist = form.blacklist;
       initialized = true;
     });
   });
 
   $effect(() => {
     const tags = studioBlacklist;
-    if (!initialized || blacklistEdited || tags === null) return;
-    untrack(() => (form.blacklist = tags.join(", ")));
+    if (!initialized || blacklistEdited) return;
+    untrack(() => (form.blacklist = tags?.join(", ") ?? initialBlacklist));
   });
 
   // 在导出页编辑训练配置时，未手动选过的输出方式随目标更新。
@@ -215,6 +224,10 @@
     form.captions ? captions.data?.etag : null, usesProse ? prose.data?.etag : null, hint,
   ]));
   const fresh = $derived(plan !== null && planKey === previewKey);
+  // 改过选项再改回来也不能复用先前的勾选。
+  $effect(() => {
+    if (!fresh) approvedToken = null;
+  });
   const records = $derived((history.data ?? []).filter((record) => record.dataset_id === id));
   const current = $derived(
     records.find((record) => record.export_id === currentId) ?? records.find((record) => isActiveExport(record.status)) ?? null,
@@ -226,7 +239,8 @@
   const canPreview = $derived(owner === scope && initialized && issue === null && !planning && !starting);
   const canStart = $derived(
     canPreview && !acting && !exporting &&
-      (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0)),
+      (!fresh || (plan !== null && !plan.target_exists && plan.blockers.length === 0 && plan.image_count > 0 &&
+        (!plan.reintroduced_count || (!!plan.preview_token && approvedToken === plan.preview_token)))),
   );
   const rawTagsToResolve = $derived.by(() => {
     const bag: string[] = [
@@ -322,6 +336,11 @@
     });
   });
 
+  const workspace = useWorkspace();
+  $effect(() => {
+    workspace.blockers = fresh ? plan?.blockers : undefined;
+    return () => { workspace.blockers = undefined; };
+  });
   const hasSucceededExport = $derived(records.some((record) => record.status === "succeeded"));
 
   // ---- 保存为本地实体模板 ----
@@ -415,8 +434,10 @@
 
   async function preview() {
     if (!canPreview) return;
+    reportPane?.scrollTo({ top: 0 });
     const visit = scope;
     planning = true;
+    approvedToken = null;
     planError = null;
     const key = previewKey;
     try {
@@ -440,7 +461,8 @@
     starting = true;
     planError = null;
     try {
-      const record = await startExport(api, visit.id, request);
+      const body = fresh && plan?.preview_token ? { ...request, preview_token: plan.preview_token } : request;
+      const record = await startExport(api, visit.id, body);
       // 页面自己给反馈：成功时不再弹通用的任务完成提示。
       jobs.silence(record.job_id);
       upsertExport(client, record);
@@ -451,9 +473,15 @@
       toast(m.export_started());
     } catch (error) {
       if (!isCurrent(visit)) return;
-      toast.error(m.export_start_failed({ reason: apiErrorMessage(error) }));
       // 导出开始时已重算；之前的预览不再代表当前状态。
       planKey = null;
+      if (isApiError(error) && error.code === "approval_expired") {
+        starting = false;
+        toast.warning(m.export_plan_review_required());
+        await preview();
+      } else {
+        toast.error(m.export_start_failed({ reason: apiErrorMessage(error) }));
+      }
     } finally {
       if (isCurrent(visit)) starting = false;
     }
@@ -499,7 +527,7 @@
   function reviewHrefFor(record: DatasetExport): string | null {
     const location = record.gallery_location;
     if (record.status !== "succeeded" || !location?.source_id || !location.directory_id) return null;
-    return `#${galleryStudioPath(location.source_id, location.directory_id)}`;
+    return `#${galleryStudioPath(location.source_id, location.directory_id, record.export_id)}`;
   }
 
   const layouts = [
@@ -680,9 +708,9 @@
 {/snippet}
 
 {#if owner === scope}
-<div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] overflow-hidden" data-testid="export">
+<div class="grid min-h-0 flex-1 grid-cols-[minmax(380px,460px)_minmax(0,1fr)] grid-rows-[fit-content(40%)_minmax(0,1fr)] overflow-hidden" data-testid="export">
   <form
-    class="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
+    class="row-span-2 flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-bg1/45 px-7 py-5"
     onsubmit={(event) => {
       event.preventDefault();
       void preview();
@@ -733,9 +761,32 @@
         {#if starting}<LoaderCircleIcon class="animate-spin" />{/if}{m.export_start()}
       </Button>
     </div>
+    <p class="text-xs leading-5 text-fg2" data-testid="export-copy-hint">{m.export_copy_hint()}</p>
   </form>
 
-  <div class="flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
+  <!-- 当前记录留在检查列表之外，任务完成时不改变用户正在查看的位置。 -->
+  {#if pinned}
+    <div class="min-h-0 overflow-y-auto px-7 pt-5">
+      <ExportRecord
+        record={pinned}
+        job={isActiveExport(pinned.status) ? jobs.get(pinned.job_id) : null}
+        prominent
+        canReveal={platform.capabilities.revealInFileManager}
+        reviewHref={reviewHrefFor(pinned)}
+        busy={acting}
+        oncancel={cancel}
+        onresume={resume}
+        onreveal={reveal}
+      />
+    </div>
+  {/if}
+
+  <div bind:this={reportPane} class="col-start-2 row-start-2 flex min-h-0 flex-col gap-5 overflow-y-auto px-7 py-5">
+    {#if plan}
+      {#key plan}
+        <ExportPlanView {plan} stale={!fresh} busy={planning || starting} bind:approvedToken />
+      {/key}
+    {/if}
     <PreflightRadar
       report={preflightReport}
       loading={preflightLoading}
@@ -760,24 +811,7 @@
       onsavePersonalCard={openPersonalCardDialog}
     />
 
-    <!-- 这一页开始的导出、进行中的导出，或者可以续传的中断导出（后端重启过）。 -->
-    {#if pinned}
-      <ExportRecord
-        record={pinned}
-        job={isActiveExport(pinned.status) ? jobs.get(pinned.job_id) : null}
-        prominent
-        canReveal={platform.capabilities.revealInFileManager}
-        reviewHref={reviewHrefFor(pinned)}
-        busy={acting}
-        oncancel={cancel}
-        onresume={resume}
-        onreveal={reveal}
-      />
-    {/if}
-
-    {#if plan}
-      <ExportPlanView {plan} stale={!fresh} />
-    {:else if !pinned}
+    {#if !plan && !pinned}
       <div class="flex max-w-[540px] flex-col gap-1.5 rounded-lg border border-dashed border-line2 bg-bg1/50 px-5 py-4" data-testid="export-plan-empty">
         <h2 class="text-sm font-semibold text-fg">{m.export_preview_guide_title()}</h2>
         <p class="text-xs leading-5 text-fg2">{m.export_plan_hint()}</p>

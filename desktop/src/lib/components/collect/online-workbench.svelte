@@ -14,6 +14,8 @@
   import { toast } from "svelte-sonner";
 
   import { resolve } from "$app/paths";
+  import { captionsQuery } from "#lib/api/queries/captions.ts";
+  import BackfillResult from "./backfill-result.svelte";
   import { useApi } from "#lib/api/context.ts";
   import { isAbortError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
@@ -31,6 +33,7 @@
     type CollectEntityKind,
     type CollectResolvedEntity,
     type CollectResolveResponse,
+    type CollectSubmitResponse,
     type CollectSiteStatus,
   } from "#lib/api/queries/collect.ts";
   import { createDanbooruRequestScope } from "#lib/api/queries/danbooru.ts";
@@ -111,6 +114,7 @@
   let {
     datasetId,
     datasetKind,
+    directed = false,
     initialQuery,
     initialEntityKind,
     initialSite,
@@ -120,6 +124,7 @@
   }: {
     datasetId: string;
     datasetKind?: CollectDatasetKind;
+    directed?: boolean;
     initialQuery?: string;
     initialEntityKind?: CollectEntityKind;
     initialSite?: CollectSite;
@@ -150,6 +155,20 @@
   let input = $state("");
   let entityKind = $state<CollectEntityKind>("auto");
   let cleanFilter = $state(false);
+  let backfillSites = $state.raw<CollectSite[]>([]);
+  let baseline = $state.raw<Set<string>>();
+  let backfillResult = $state.raw<CollectSubmitResponse>();
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
+  const selectedSites = $derived(directed ? backfillSites : prefs.collectSites);
+  function setSites(sites: readonly CollectSite[]) {
+    if (directed) backfillSites = [...new Set(sites)];
+    else prefs.setCollectSites(sites);
+  }
+  function toggleSite(site: CollectSite) {
+    if (directed) setSites(selectedSites.includes(site) ? selectedSites.filter(s => s !== site) : [...selectedSites, site]);
+    else prefs.toggleCollectSite(site);
+  }
   let backfillBanner = $state(false);
   let appliedPrefillKey = $state<string | null>(null);
   let lookups = $state.raw<CollectDraftLookup[]>([]);
@@ -216,10 +235,10 @@
       countController = new AbortController();
       submitTracker.reset();
 
-      const draft = readCollectDraft(id);
+      const draft = directed ? null : readCollectDraft(id);
       if (draft) {
         input = draft.input;
-        if (draft.sites.length > 0) prefs.setCollectSites(draft.sites);
+        if (draft.sites.length > 0) setSites(draft.sites);
         chosenArtistId = draft.chosenArtistId;
         lookups = [...draft.lookups];
         sources = [...draft.sources];
@@ -246,11 +265,11 @@
   });
 
   $effect(() => {
-    if (hydratedDatasetId !== datasetId) return;
+    if (directed || hydratedDatasetId !== datasetId) return;
     writeCollectDraft({
       datasetId,
       input,
-      sites: prefs.collectSites,
+      sites: selectedSites,
       chosenArtistId,
       lookups,
       sources,
@@ -260,11 +279,11 @@
   });
 
   $effect(() => {
-    if (hydratedDatasetId !== datasetId) return;
+    if (directed || hydratedDatasetId !== datasetId) return;
     writeCollectMemoryPages(datasetId, pagesBySource);
   });
 
-  // Gap-to-Collect 定向补采预填：收到 `?q=...&kind=...&site=...` 时自动填入搜索框并触发解析。
+  // 补采只预填本页，用户确认站点和词条后才开始搜索。
   $effect(() => {
     const q = initialQuery?.trim() ?? "";
     const kind = initialEntityKind;
@@ -277,8 +296,12 @@
       input = q;
       backfillBanner = true;
       if (kind) entityKind = kind;
-      if (site && !prefs.collectSites.includes(site)) {
-        prefs.setCollectSites([...prefs.collectSites, site]);
+      if (directed) {
+        setSites(site ? [site] : [...prefs.collectSites]);
+        return;
+      }
+      if (site && !selectedSites.includes(site)) {
+        setSites([...selectedSites, site]);
       }
       lookups = [];
       void handleResolve(q);
@@ -307,7 +330,7 @@
       query: input,
       isUrlInput,
       resolving,
-      selectedSites: prefs.collectSites,
+      selectedSites: selectedSites,
       lookups,
     }),
   );
@@ -427,6 +450,19 @@
     backfillBanner = false;
     resolveController.abort();
     lookups = [];
+    if (directed) {
+      // Selections belong only to the exact search the user reviewed.
+      browseScope.cancel();
+      countController.abort();
+      countController = new AbortController();
+      submitTracker.reset();
+      chosenArtistId = undefined;
+      sources = [];
+      selections = {};
+      pagesBySource = {};
+      activeSourceId = null;
+      submitError = null;
+    }
   }
 
   function applyResolved(direct: boolean, keepActive: boolean) {
@@ -446,7 +482,9 @@
     }
     sources = [...byId.values()];
     selections = Object.fromEntries(sources.map((source) => [
-      source.id, selections[source.id] ?? defaultSelectionForSource(source, source.auto_enable ?? direct),
+      source.id, selections[source.id] ?? (directed
+        ? { ...defaultSelectionForSource(source, false), mode: "explicit" as const }
+        : defaultSelectionForSource(source, source.auto_enable ?? direct)),
     ]));
     const activeAlias = activeSourceId ? byId.get(activeSourceId)?.alias_keyword : undefined;
     if (activeSourceId && (!byId.has(activeSourceId) || (activeAlias && activeAlias !== existing.get(activeSourceId)?.alias_keyword))) {
@@ -498,8 +536,8 @@
     resolveController = new AbortController();
     chosenArtistId = undefined;
     submitError = null;
-    const directory = prefs.collectSites.filter((site) => !independent(site));
-    const groups = isUrlInput ? [[]] : [directory, ...prefs.collectSites.filter(independent).map((site) => [site])]
+    const directory = selectedSites.filter((site) => !independent(site));
+    const groups = isUrlInput ? [[]] : [directory, ...selectedSites.filter(independent).map((site) => [site])]
       .filter((sites) => sites.length > 0);
     lookups = groups.map((sites) => ({ sites }));
     const signal = resolveController.signal;
@@ -530,17 +568,15 @@
 
   function pickEntity(tag: string, kind: CollectEntityKind) {
     entityKind = kind;
-    input = tag;
-    backfillBanner = false;
-    lookups = [];
+    updateInput(tag);
     void handleResolve(tag);
   }
 
   function enablePixivAndTwitter() {
-    const next = new Set<CollectSite>(prefs.collectSites);
+    const next = new Set<CollectSite>(selectedSites);
     next.add("pixiv");
     next.add("twitter");
-    prefs.setCollectSites([...next]);
+    setSites([...next]);
     const q = input.trim();
     if (q) {
       lookups = [];
@@ -586,7 +622,7 @@
   function trySiteSearchFallback() {
     const query = input.trim();
     if (!query || resolving) return;
-    prefs.setCollectSites([...prefs.collectSites, "exhentai", "pawchive"]);
+    setSites([...selectedSites, "exhentai", "pawchive"]);
     lookups = [];
     void handleResolve(query);
   }
@@ -775,12 +811,21 @@
     submitError = null;
 
     const { body, key } = submitTracker.attemptFor({ sources: compiledSubmit });
-    const entityToBind = resolvedEntity;
+    const entityToBind = directed ? null : resolvedEntity;
     const toSubscribe: SubscriptionCreateItem[] = subscribeOnSubmit
       ? subscribableCompiled.map(({ source }) => buildCreateItem(source))
       : [];
 
     try {
+      if (directed && !baseline) {
+        try {
+          const captions = await client.fetchQuery({ ...captionsQuery(api, datasetId), staleTime: 0, retry: false });
+          baseline = new Set(captions.list.items.map(item => item.asset_id));
+        } catch {
+          // A failed baseline is shown as unknown and never counted as zero.
+        }
+        if (disposed) return;
+      }
       const res = await submitCollect(api, datasetId, body, key);
       submitTracker.reset();
 
@@ -814,7 +859,7 @@
                 is_banned: entityToBind.is_banned,
               });
               const updated = await updateDataset(api, datasetId, {
-                config: withTrainingBrief(detail?.config, nextBrief),
+                config: withTrainingBrief(detail?.config, nextBrief), expected_config: detail?.config ?? {},
               });
               client.setQueryData<DatasetDetail>(datasetKeys.detail(datasetId), updated);
               void client.invalidateQueries({ queryKey: datasetKeys.list() });
@@ -830,6 +875,8 @@
         dataset_id: datasetId,
         reason: "roots",
       });
+
+      if (directed) { backfillResult = res; return; }
 
       const baseMsg = res.batch_id
         ? res.reused_count > 0
@@ -928,7 +975,10 @@
   </div>
 {/snippet}
 
-<div class="flex min-h-0 flex-1 flex-col bg-bg0" data-testid="collect-workbench">
+{#if backfillResult}
+  <BackfillResult dataset={datasetId} result={backfillResult} before={baseline} {onjobs} {onback} />
+{:else}
+<div class="flex min-h-0 flex-1 flex-col bg-bg0" data-testid="collect-workbench" data-directed={directed || undefined}>
   <div class="flex flex-col gap-2.5 border-b border-line bg-bg1 px-7 py-3">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
@@ -937,16 +987,17 @@
           variant="ghost"
           size="sm"
           class="-ml-2 text-fg2 hover:text-fg"
-          data-testid="collect-back"
+          data-testid={directed ? "backfill-return" : "collect-back"}
+          disabled={submitting}
           onclick={onback}
         >
           <ArrowLeftIcon class="size-3.5" data-icon="inline-start" />
-          {m.collect_v2_back_to_collect()}
-          <Kbd class="ml-1">Esc</Kbd>
+          {directed ? m.ai_search_back() : m.collect_v2_back_to_collect()}
+          {#if !directed}<Kbd class="ml-1">Esc</Kbd>{/if}
         </Button>
         <span class="h-3.5 w-px bg-line2" aria-hidden="true"></span>
-        <h2 class="text-sm font-semibold text-fg">{m.collect_v2_title()}</h2>
-        <span class="hidden text-xs text-fg3 lg:inline">{m.collect_v2_hint()}</span>
+        <h2 class="text-sm font-semibold text-fg">{directed ? m.guide_online() : m.collect_v2_title()}</h2>
+        <span class="hidden text-xs text-fg3 lg:inline">{directed ? m.ai_search_safe() : m.collect_v2_hint()}</span>
       </div>
 
       {#if onnetworksettings}
@@ -1021,7 +1072,8 @@
               options={entityKindOptions}
               onchange={(next) => {
                 entityKind = next;
-                if (input.trim() && !resolving) {
+                if (directed) updateInput(input);
+                if (!directed && input.trim() && !resolving) {
                   lookups = [];
                   void handleResolve(input.trim());
                 }
@@ -1033,11 +1085,11 @@
           <div role="group" aria-label={m.collect_v2_sites_label()} data-testid="collect-site-pills" class="flex flex-wrap items-center gap-1.5">
             <span class="text-xs text-fg3">{m.collect_v2_sites_label()}</span>
             {#each COLLECT_SITES as site (site)}
-              {@const checked = prefs.collectSites.includes(site)}
+              {@const checked = selectedSites.includes(site)}
               <Button type="button" size="sm" variant={checked ? "secondary" : "outline"}
                 class="h-7 rounded-full" data-collect-site={site} aria-pressed={checked}
-                disabled={resolving || (checked && prefs.collectSites.length === 1)}
-                onclick={() => { prefs.toggleCollectSite(site); updateInput(input); }}>
+                disabled={resolving || (checked && selectedSites.length === 1)}
+                onclick={() => { toggleSite(site); updateInput(input); }}>
                 {#if checked}<CheckIcon data-icon="inline-start" aria-hidden="true" />{/if}
                 {siteLabels[site]}
               </Button>
@@ -1054,7 +1106,7 @@
         </div>
       {/if}
 
-      {#if backfillBanner}
+      {#if backfillBanner && !directed}
         <p class="text-2xs text-info" role="status" data-testid="collect-backfill-banner">
           {m.collect_backfill_banner()}
         </p>
@@ -1113,7 +1165,7 @@
                 <TriangleAlertIcon class="size-3.5 shrink-0" aria-hidden="true" />
                 {m.collect_entity_banned_warn()}
               </span>
-              {#if !prefs.collectSites.includes("pixiv") || !prefs.collectSites.includes("twitter")}
+              {#if !selectedSites.includes("pixiv") || !selectedSites.includes("twitter")}
                 <Button type="button" size="xs" variant="outline" onclick={enablePixivAndTwitter}>
                   {m.collect_entity_enable_pixiv_x()}
                 </Button>
@@ -1418,7 +1470,7 @@
           <div class="flex w-full max-w-3xl flex-col gap-4">
             <div class="flex flex-col gap-1">
               <h3 class="text-sm font-semibold text-fg">{m.collect_v2_entry_title()}</h3>
-              <p class="text-xs text-fg3">{m.collect_v2_hint()}</p>
+              <p class="text-xs text-fg3">{directed ? m.ai_search_safe() : m.collect_v2_hint()}</p>
             </div>
             <div class="grid gap-3 md:grid-cols-3">
               <div class="flex flex-col gap-1.5 rounded-lg border border-line bg-bg1 p-4">
@@ -1482,7 +1534,7 @@
         </label>
       {/if}
       <Button type="button" variant="ghost" size="sm" onclick={onback}>
-        {m.collect_v2_back_to_collect()}
+        {directed ? m.ai_search_back() : m.collect_v2_back_to_collect()}
       </Button>
       <Button
         type="button"
@@ -1502,3 +1554,4 @@
     </div>
   </div>
 </div>
+{/if}

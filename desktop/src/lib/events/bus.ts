@@ -7,7 +7,7 @@ import type { components } from "#lib/api/schema.d.ts";
 export type Job = components["schemas"]["JobResponse"];
 
 export interface DomainEvents {
-  agent_run_updated: { readonly session_id: string; readonly run_id: string; readonly status: string; readonly revision: number };
+  "text.progress": { readonly request_id: string; readonly characters: number };
   "job.updated": { readonly job: Job };
   "dataset.updated": { readonly dataset_id: string; readonly reason?: string };
   "dataset.subscriptions.updated": {

@@ -15,6 +15,7 @@
     galleryCaptionsQuery,
     galleryKeptQuery,
     galleryStudioDirectoryQuery,
+    galleryStudioExportQuery,
     invalidateGalleryCaptions,
     saveGalleryKept,
   } from "#lib/api/queries/gallery-studio.ts";
@@ -43,7 +44,7 @@
     type ReviewFilter,
   } from "./gallery-studio-state.ts";
 
-  const props: { sourceId: string; directoryId: string | null } = $props();
+  const props: { sourceId: string; directoryId: string | null; exportId: string | null } = $props();
   // This instance belongs to one route scope, even if an async write settles after navigation.
   const { sourceId, directoryId } = untrack(() => ({ sourceId: props.sourceId, directoryId: props.directoryId }));
   const api = useApi();
@@ -51,6 +52,8 @@
   const source = createQuery(() => librarySourceQuery(api, sourceId));
   const directory = createQuery(() => ({ ...galleryStudioDirectoryQuery(api, directoryId ?? ""), enabled: directoryId !== null }));
   const scopeName = $derived(directory.data?.source_id === sourceId ? directory.data.name : source.data?.display_name);
+  const exported = createQuery(() => galleryStudioExportQuery(api, directoryId ? props.exportId ?? "" : ""));
+  const reviewingCopy = $derived(exported.isSuccess && exported.data?.source_id === sourceId && exported.data.directory_id === directoryId);
   const captions = createQuery(() => galleryCaptionsQuery(api, sourceId, directoryId));
   const batches = createQuery(() => galleryCaptionBatchesQuery(api, sourceId));
   const approvals = createQuery(() => galleryKeptQuery(api, sourceId));
@@ -130,7 +133,7 @@
     </Button>
   {/snippet}
   <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg2" data-testid="studio-gallery-scope">
-    <span class="font-medium text-fg">{scopeName ?? source.data?.display_name}</span>
+    <span class="max-w-full truncate font-medium text-fg">{scopeName ?? source.data?.display_name}</span>
     {#if directoryId}
       <span>{m.studio_gallery_subtree()}</span>
       <a class="underline underline-offset-2 hover:text-fg" href={`#${galleryStudioPath(sourceId)}`} data-testid="studio-gallery-source-scope">{m.studio_gallery_source_scope()}</a>
@@ -142,6 +145,9 @@
       options={[{ value: "tags" as const, label: m.prose_tags() }, { value: "prose" as const, label: m.prose_track() }]}
       onchange={(value) => (track = value)} />
     </fieldset>
+    <span class="font-medium text-fg" data-testid="studio-gallery-edit-scope">
+      {reviewingCopy ? m.studio_gallery_edit_copy() : m.studio_gallery_edit_source()}
+    </span>
     {#if track === "tags"}<span>{m.studio_gallery_shared_txt()}</span>{/if}
   </div>
 </PageHeader>

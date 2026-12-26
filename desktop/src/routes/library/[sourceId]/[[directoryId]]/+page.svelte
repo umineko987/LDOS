@@ -395,7 +395,7 @@
     <div class="flex h-11 flex-none items-center gap-3 border-b border-line px-7" data-testid="library-toolbar">
       {#if selection.size > 0}
         <span class="text-xs text-fg2" data-testid="library-selection">{m.library_selected({ count: selection.size })}</span>
-        <Button variant="outline" size="sm" onclick={trashTargets} data-testid="library-trash-selected">
+        <Button variant="outline" size="sm" onclick={trashTargets} title={m.library_trash_scope()} data-testid="library-trash-selected">
           <Trash2Icon />{m.library_trash_selected()} <Kbd>Del</Kbd>
         </Button>
         <Button variant="ghost" size="sm" onclick={() => selection.clear()}>{m.library_clear_selection()} <Kbd>Esc</Kbd></Button>
@@ -527,7 +527,7 @@
       <Button variant="outline" size="sm" onclick={() => askRename(asset)} data-testid="viewer-rename">
         <PencilIcon />{m.library_rename()}
       </Button>
-      <Button variant="outline" size="sm" onclick={() => void trash([asset.asset_id])} data-testid="viewer-trash">
+      <Button variant="outline" size="sm" onclick={() => void trash([asset.asset_id])} title={m.library_trash_scope()} data-testid="viewer-trash">
         <Trash2Icon />{m.library_trash_selected()}
       </Button>
     {/if}

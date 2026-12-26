@@ -16,7 +16,10 @@ import {
   parseDensity,
   parseMotion,
   readCollectSites,
+  readTextPreferencesEnabled,
+  writeTextPreferencesEnabled,
   readPreferences,
+  takeFirstHomeVisit,
   writeCollectSites,
   writePreferences,
   type PreferenceStorage,
@@ -43,6 +46,27 @@ const broken: PreferenceStorage = {
 };
 
 describe("preferences", () => {
+  it("remembers the text preference choice without storing a provider identity or grant", () => {
+    const { storage, values } = memoryStorage();
+    expect(readTextPreferencesEnabled(storage)).toBe(true);
+    writeTextPreferencesEnabled(false, storage);
+    expect(readTextPreferencesEnabled(storage)).toBe(false);
+    expect([...values.values()]).toEqual(["off"]);
+    writeTextPreferencesEnabled(true, storage);
+    expect(readTextPreferencesEnabled(storage)).toBe(true);
+    expect(readTextPreferencesEnabled(null)).toBe(false);
+    expect(readTextPreferencesEnabled(broken)).toBe(false);
+    expect(readTextPreferencesEnabled({ ...storage, getItem: () => "corrupt" })).toBe(false);
+    expect(() => writeTextPreferencesEnabled(false, broken)).not.toThrow();
+  });
+  it("only offers the tutorial once and defers to manual replay without persistent storage", () => {
+    const { storage } = memoryStorage();
+    expect(takeFirstHomeVisit(storage)).toBe(true);
+    expect(takeFirstHomeVisit(storage)).toBe(false);
+    expect(takeFirstHomeVisit(null)).toBe(false);
+    expect(takeFirstHomeVisit(broken)).toBe(false);
+    expect(takeFirstHomeVisit({ getItem: () => null, setItem: broken.setItem })).toBe(false);
+  });
   it("parses only known values and falls back to the defaults", () => {
     expect(parseMotion("on")).toBe("on");
     expect(parseMotion("off")).toBe("off");

@@ -178,7 +178,7 @@ describe("写操作", () => {
     expect(pathname(requests[1]!.request)).toBe("/api/v1/datasets/d1/captions/ops");
     expect(requests[1]!.body).toMatchObject({ dry_run: true });
 
-    await captionsFromTagger(api, "d1", { models: ["wd"], mode: "merge" });
+    await captionsFromTagger(api, "d1", { models: ["wd"], mode: "merge", dry_run: false, preview_token: "reviewed" });
     expect(pathname(requests[2]!.request)).toBe("/api/v1/datasets/d1/captions/from-tagger");
 
     await undoCaptionBatch(api, "b1");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import BanIcon from "@lucide/svelte/icons/ban";
@@ -102,6 +103,7 @@
   // 设置不单独保存：打开页面时沿用最近一次打标写入的参数。
   const api = useApi();
   const client = useQueryClient();
+  const workspace = useWorkspace();
   const dataset = useDataset();
   const jobs = useJobs();
   const keymap = useKeymap();
@@ -127,11 +129,10 @@
   let view = $state<"tagger" | "studio" | "prose">("tagger");
   let focusAsset = $state<string | null>(null);
   let proseLocked = $state(false);
-  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), enabled: view === "prose" }));
+  const prose = createQuery(() => ({ ...proseCaptionsQuery(api, id), enabled: view === "prose" || (workspace.request?.to === "writeback" && workspace.request.dataset === id) }));
   let ready = $state(false);
   let showAll = $state(false);
   let writeOpen = $state(false);
-  let frozenWriteRequest = $state.raw<CaptionsFromTaggerRequest | null>(null);
   let initializedFor = "";
 
   // 模型表和批次历史都到了以后初始化一次：沿用最近一次打标写入的设置，否则选第一个已安装的模型。
@@ -200,9 +201,11 @@
   );
   const currentBlacklist = $derived(blacklistOf(dataset.detail?.config));
   const brief = $derived(readTrainingBrief(dataset.detail?.config));
-  let viewDataset = "";
+  let viewDataset = $state("");
   $effect(() => {
-    if (viewDataset === id || !dataset.detail) return;
+    if (viewDataset === id) return;
+    writeOpen = false;
+    if (!dataset.detail) return;
     viewDataset = id;
     view = brief.annotationTarget === "prose" ? "prose" : "tagger";
     focusAsset = null;
@@ -372,16 +375,18 @@
     }
   }
 
-  // ---- 写入（冻结预览时的 expected_versions 防止并发覆盖，W01） ----
-
-  function openWriteDialog() {
-    if (!request) return;
+  // 候选或标注更新会产生新请求。确认框只允许提交实际预览过的那一份。
+  const writeRequest = $derived.by(() => {
+    if (!writeOpen || !request) return null;
     const versions: Record<string, string> = {};
     for (const item of entries) {
       if (item.version) versions[item.asset_id] = item.version;
     }
-    frozenWriteRequest = Object.keys(versions).length ? { ...request, expected_versions: versions } : request;
-    writeOpen = true;
+    return { ...request, expected_versions: versions };
+  });
+
+  async function refreshWriteInputs() {
+    await Promise.all([captions.refetch({ throwOnError: true }), candidates.refetch({ throwOnError: true })]);
   }
 
   const previewWrite = (body: CaptionsFromTaggerRequest) =>
@@ -392,7 +397,11 @@
     feedback.written(result, m.tag_written({ count: result.stats.written }));
   }
 
-  const canWrite = () => view === "tagger" && request !== null && plan !== null && !writeOpen;
+
+  const needsTagging = $derived(ready && selected.length > 0 && !!stats?.missing_scores && !tagging);
+  // 合并预估没有上次写入的来源信息。即使预计改动为 0，也要能用后端预览核对。
+  const previewReady = $derived(ready && candidates.isSuccess && captions.isSuccess && request !== null && !!plan?.planned);
+  const canWrite = () => view === "tagger" && previewReady && !writeOpen;
   const group = m.keys_group_tag;
   useBindings("page", () => [
     {
@@ -402,7 +411,7 @@
       group,
       palette: true,
       when: canWrite,
-      run: () => openWriteDialog(),
+      run: () => (writeOpen = true),
     },
     {
       id: "tag.run",
@@ -414,6 +423,32 @@
     },
   ]);
 
+  $effect(() => {
+    const req = workspace.request;
+    if (!req || !["studio", "prose", "audit", "rewrite", "tag", "thresholds", "writeback"].includes(req.to) || req.dataset !== id || viewDataset !== id) return;
+    if (proseLocked) {
+      workspace.request = null;
+      toast.info(m.ai_finish_prose());
+      return;
+    }
+    if (req.to === "writeback") {
+      // Keep the current track whenever it has changes. The shortcut only
+      // locates the existing review trigger and never starts a write.
+      if (captions.isPending || prose.isPending) return;
+      workspace.request = null;
+      if (overlayCount) return;
+      if (entries.some((item) => item.overlay)) view = "studio";
+      else if (prose.data?.list.items.some((item) => item.overlay)) view = "prose";
+      else toast.info(captions.isError || prose.isError ? m.ai_target_unavailable() : m.ai_no_private_annotations());
+      return;
+    }
+    if(req.to==="audit" || req.to==="rewrite"){
+      view=req.to==="audit"?"studio":"prose";
+      return;
+    }
+    view = req.to === "studio" || req.to === "prose" ? req.to : "tagger";
+    if (req.to !== "studio" || !req.ids?.length) workspace.request = null;
+  });
   const viewOptions = $derived([
     { value: "tagger" as const, label: m.tag_view_tagger() },
     { value: "studio" as const, label: m.tag_view_studio() },
@@ -440,10 +475,13 @@
       const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(id));
       const baseConfig = latestDetail?.config ?? dataset.detail?.config;
       const merged = dedupe([...blacklistOf(baseConfig), ...additions]);
-      const updated = await updateDataset(api, id, { config: withBlacklist(baseConfig, merged) });
+      const updated = await updateDataset(api, id, { config: withBlacklist(baseConfig, merged), expected_config: baseConfig ?? {} });
       client.setQueryData(datasetKeys.detail(id), updated);
       void client.invalidateQueries({ queryKey: datasetKeys.list() });
-      toast.success(m.tag_distill_blacklisted_done({ count: additions.length }));
+      const batch = updated.blacklist_batch_id;
+      toast.success(m.tag_distill_blacklisted_done({ count: additions.length }), batch ? {
+        action: {label:m.captions_undo(),onClick:()=> void feedback.undo(batch)},
+      } : undefined);
     } catch (error) {
       toast.error(m.tag_distill_blacklisted_failed({ reason: apiErrorMessage(error) }));
     } finally {
@@ -468,6 +506,7 @@
       data-testid="tag-view-mode"
     />
     </fieldset>
+    <span class="text-xs text-fg2" data-testid="tag-edit-scope">{m.tag_edit_scope()}</span>
     {#if view === "studio"}
       {#if dataset.triggerWord}
         <span class="text-xs text-fg3" data-testid="tag-studio-trigger">
@@ -616,13 +655,21 @@
       </section>
     </div>
 
-    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5">
-      <Button variant="primary" disabled={!canWrite()} onclick={openWriteDialog} data-testid="tag-write">
-        {m.tag_write()}
-      </Button>
-      <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
-        <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
-      </p>
+    <div class="flex flex-none flex-col gap-2 border-t border-line bg-bg1 px-5 py-3.5 empty:hidden">
+      {#if needsTagging}
+        <Button variant="primary" disabled={starting} onclick={runTagger} data-testid="tag-run">
+          {m.tag_run()}
+        </Button>
+      {/if}
+      {#if previewReady}
+        <Button variant={needsTagging || tagging || !plan?.changes.length ? "outline" : "primary"}
+          disabled={!canWrite()} onclick={() => (writeOpen = true)} data-testid="tag-write">
+          {m.tag_write()}
+        </Button>
+        <p class="flex items-center justify-center gap-1 text-2xs text-fg3">
+          <KbdGroup>{#each formatChord("mod+enter", keymap.isMac) as part}<Kbd>{part}</Kbd>{/each}</KbdGroup>
+        </p>
+      {/if}
       {#if latestTagBatch(batches.data)}
         <Button variant="outline" onclick={() => (view = "studio")} data-testid="tag-open-studio">
           {m.tag_open_studio()}<ArrowRightIcon data-icon="inline-end" />
@@ -654,37 +701,44 @@
             <Button variant="ghost" size="sm" onclick={() => void cancelRun(jobId)}>{m.tag_cancel()}</Button>
           {/key}
         {:else}
-          <span class="min-w-0 flex-1 text-xs text-fg2">
+          <span class="min-w-0 flex-1 text-xs text-fg2" role="status">
             {#if candidates.isError}
               <span class="text-danger" role="alert">{apiErrorMessage(candidates.error)}</span>
             {:else if !stats}
               {m.tag_loading()}
+            {:else if !stats.total}
+              {m.tag_scores_empty()}
             {:else if stats.missing_scores}
               {m.tag_scores_missing({ count: stats.missing_scores, total: stats.total })}
-            {:else}
+            {:else if stats.ok}
               {m.tag_scores_ready({ count: stats.ok })}
+            {:else}
+              {m.tag_scores_unavailable()}
+            {/if}
+            {#if previewReady && plan}
+              <span class="text-fg" data-testid="tag-preview-status"> · {m.tag_scores_preview({ count: plan.changes.length })}</span>
             {/if}
             {#if stats && stats.decode_error + stats.unreadable + stats.unavailable > 0}
               <span class="text-fg3"> · {m.tag_scores_unreadable({ count: stats.decode_error + stats.unreadable + stats.unavailable })}</span>
             {/if}
           </span>
-          <Button
-            variant={!stats || stats.missing_scores ? "default" : "ghost"}
-            size="sm"
-            disabled={starting || !selected.length}
-            onclick={runTagger}
-            data-testid="tag-run"
-          >
-            {!stats || stats.missing_scores ? m.tag_run() : m.tag_run_again()}
-          </Button>
+          {#if !needsTagging && (stats?.total || candidates.isError)}
+            <Button variant="ghost" size="sm" disabled={starting} onclick={runTagger} data-testid="tag-run">
+              {stats?.ok ? m.tag_run_again() : m.tag_run()}
+            </Button>
+          {/if}
         {/if}
       </section>
-      <p class="-mt-3 text-2xs text-fg3">{m.tag_run_hint()}</p>
+      {#if stats?.ok || stats?.missing_scores}
+        <div class="-mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg2">
+          <p data-testid="tag-run-hint">{m.tag_run_hint()}</p>
+        </div>
+      {/if}
       {#if interrupted && !tagging}
         <p class="-mt-3 text-2xs text-warn" role="status" data-testid="tag-interrupted">{m.tag_run_interrupted()}</p>
       {/if}
 
-      {#if plan}
+      {#if previewReady && plan}
         <section
           class="grid flex-none grid-cols-4 gap-px overflow-hidden rounded-lg border border-line bg-line"
           data-testid="tag-stats"
@@ -863,6 +917,8 @@
         <p class="text-xs text-fg3">{m.tag_categories_none()}</p>
       {:else if captions.isError}
         <p class="text-xs text-danger" role="alert">{apiErrorMessage(captions.error)}</p>
+      {:else if stats?.ok && plan?.skipped && captions.isSuccess}
+        <p class="text-xs text-fg3">{m.tag_skipped({ count: plan.skipped })}</p>
       {/if}
     {/if}
       </div>
@@ -895,4 +951,4 @@
   {/if}
 </div>
 
-<WriteDialog bind:open={writeOpen} request={frozenWriteRequest ?? request} {nameOf} preview={previewWrite} apply={applyWrite} />
+<WriteDialog bind:open={writeOpen} request={writeRequest} {nameOf} preview={previewWrite} apply={applyWrite} refresh={refreshWriteInputs} />

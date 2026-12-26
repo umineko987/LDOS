@@ -3,32 +3,55 @@ import { isApiError } from "#lib/api/errors.ts";
 import { apiErrorMessage } from "#lib/api/messages.ts";
 
 const notes = new Map<string, () => string>([
-  ["target_unavailable", m.ai_note_target_unavailable],
-  ["interrupted", m.ai_note_interrupted],
-  ["query_existing_task", m.ai_note_query_existing_task],
-  ["job_missing", m.ai_note_job_missing],
-  ["forbidden_tool", m.ai_note_forbidden_tool],
+  ["audit_changed", m.audit_refresh],
+  ["caption_version_conflict", m.text_ai_conflict],
+  ["caption_asset_not_in_stage", m.text_ai_removed],
+  ["description_too_long", m.text_ai_long],
+  ["copy_unavailable", m.dark_copy_unavailable],
+  ["copy_expired", m.dark_copy_unavailable],
+  ["copy_cleanup", m.dark_copy_cleanup],
+  ["subject_changed", m.dark_subject_changed],
+  ["retry_failed", m.dark_retry_failed],
+  ["observation_failed", m.dark_observation_failed],
+  ["observation_invalid", m.dark_observation_failed],
+  ["location_uncertain", m.dark_location_uncertain],
+  ["observer_unavailable", m.dark_no_vision],
+  ["image_edit_failed", m.dark_edit_failed],
+  ["image_edit_busy", m.ai_edit_busy],
+  ["outside_pixels_changed", m.ai_direct_outside],
+  ["image_data_invalid", m.ai_note_invalid_image],
+  ["dataset_asset_not_member", m.ai_target_unavailable],
+  ["image_request_used", m.ai_result_uncertain],
+  ["sign_in_required", m.ai_note_sign_in_required],
+  ["consent_declined", m.ai_note_consent_declined],
+  ["sign_in_failed", m.ai_note_sign_in_failed],
+  ["sign_in_busy", m.ai_note_sign_in_busy],
+  ["authorization_failed", m.ai_note_authorization_failed],
+  ["callback_unavailable", m.ai_note_callback_unavailable],
+  ["sign_in_expired", m.ai_note_sign_in_expired],
+  ["account_mismatch", m.ai_note_account_mismatch],
+  ["invalid_registration", m.ai_note_invalid_registration],
+  ["invalid_identity", m.ai_note_invalid_identity],
+  ["plan_disabled", m.ai_note_plan_disabled],
+  ["model_unavailable", m.ai_note_model_unavailable],
+  ["plan_limit", m.ai_note_plan_limit],
+  ["plan_unavailable", m.ai_note_plan_unavailable],
+  ["plan_busy", m.ai_note_plan_busy],
+  ["plan_unsupported", m.ai_note_plan_unsupported],
+  ["sign_out_first", m.ai_note_sign_out_first],
+  ["preference_limit", m.ai_note_preference_limit],
+  ["private_input", m.ai_note_private_input],
   ["remote_failed", m.ai_note_remote_failed],
   ["download_failed", m.ai_note_download_failed],
   ["invalid_status", m.ai_note_invalid_status],
   ["too_many_images", m.ai_note_too_many_images],
   ["response_too_large", m.ai_note_response_too_large],
-  ["inspect_pending", m.ai_note_inspect_pending],
   ["invalid_parameter", m.ai_note_invalid_parameter],
   ["reenter_key", m.ai_note_reenter_key],
   ["provider_missing", m.ai_note_provider_missing],
   ["key_missing", m.ai_note_key_missing],
   ["revision_changed", m.ai_note_revision_changed],
-  ["approval_expired", m.ai_note_approval_expired],
-  ["request_budget_exhausted", m.ai_note_request_budget_exhausted],
-  ["time_budget_exhausted", m.ai_note_time_budget_exhausted],
-  ["cost_budget_exhausted", m.ai_note_cost_budget_exhausted],
-  ["unknown_price", m.ai_note_unknown_price],
-  ["invalid_tool_call", m.ai_note_invalid_tool_call],
-  ["invalid_vision_result", m.ai_note_invalid_vision_result],
-  ["no_watermark_tags", m.ai_note_no_watermark_tags],
   ["selection_required", m.ai_note_selection_required],
-  ["review_required", m.ai_note_review_required],
   ["invalid_selection", m.ai_note_invalid_selection],
   ["empty_selection", m.ai_note_empty_selection],
   ["invalid_image", m.ai_note_invalid_image],
@@ -39,8 +62,6 @@ const notes = new Map<string, () => string>([
   ["image_individual_review_required", m.ai_note_image_individual_review_required],
   ["image_stage_running", m.ai_note_image_stage_running],
   ["dataset_required", m.ai_note_dataset_required],
-  ["dataset_scope_required", m.ai_note_dataset_scope_required],
-  ["scope_changed", m.ai_note_scope_changed],
   ["scope_empty", m.ai_note_scope_empty],
   ["unsafe_target", m.ai_note_unsafe_target],
   ["redirect_blocked", m.ai_note_redirect_blocked],
@@ -60,9 +81,6 @@ const notes = new Map<string, () => string>([
   ["incomplete_response", m.ai_note_incomplete_response],
   ["network_error", m.ai_note_network_error],
   ["whole_image", m.ai_note_whole_image],
-  ["local_mask", m.ai_note_local_mask],
-  ["synthid", m.ai_note_synthid],
-  ["rejected", m.ai_note_rejected],
   ["suspected_ignored", m.ai_note_suspected_ignored],
   ["aspect_changed", m.ai_note_aspect_changed],
   ["low_resolution", m.ai_note_low_resolution],
@@ -74,85 +92,19 @@ const notes = new Map<string, () => string>([
   ["partial_response", m.ai_note_partial_response],
   ["unexpected_count", m.ai_note_unexpected_count],
   ["duplicate", m.ai_note_duplicate],
-  ["provider_default", m.ai_note_provider_default],
-  ["local_validation", m.ai_note_local_validation],
-  ["encoding_change", m.ai_note_encoding_change],
-  ["mask_local", m.ai_note_mask_local],
   ["visible_watermark", m.ai_note_visible_watermark],
-  ["resolution_change", m.ai_note_resolution_change],
-  ["transparency_loss", m.ai_note_transparency_loss],
-  ["quality_change", m.ai_note_quality_change],
-  ["remote_storage", m.ai_note_remote_storage],
 ]);
-export function note(code: string, field?: string) {
-  const [name, parameter] = code.split(":", 2);
-  return [notes.get(name)?.() ?? name, field ?? parameter].filter(Boolean).join(" · ");
+export function note(code: string) {
+  return notes.get(code.split(":", 1)[0])?.() ?? m.ai_unavailable_detail();
 }
 export function errorMessage(error: unknown) {
-  if (error instanceof SyntaxError) return m.ai_json_invalid();
-  if (isApiError(error) && notes.has(error.code)) {
-    const details = error.details as { parameter?: string } | null;
-    return note(error.code, details?.parameter);
+  if (isApiError(error)) {
+    const detail = error.details as { parameter?: string; uncertain?: boolean } | null;
+    if (detail?.uncertain) return (notes.has(error.code) ? note(error.code) + " " : "") + m.ai_result_uncertain();
+    if (detail?.parameter === "reenter_key") return m.ai_note_reenter_key();
+    if (detail?.parameter === "base_url") return m.ai_workbench_bad_address();
+    if (detail?.parameter === "private_input") return m.ai_note_private_input();
+    if (notes.has(error.code)) return note(error.code);
   }
   return apiErrorMessage(error);
 }
-const tools = new Map<string, () => string>([
-  ["model", m.ai_tool_model],
-  ["datasets_list", m.ai_tool_datasets_list],
-  ["dataset_stats", m.ai_tool_dataset_stats],
-  ["dataset_create", m.ai_tool_dataset_create],
-  ["members_filter", m.ai_tool_members_filter],
-  ["stage_status", m.ai_tool_stage_status],
-  ["collect_resolve", m.ai_tool_collect_resolve],
-  ["collect_search", m.ai_tool_collect_search],
-  ["collect_submit", m.ai_tool_collect_submit],
-  ["clean_run", m.ai_tool_clean_run],
-  ["clean_items", m.ai_tool_clean_items],
-  ["dedup_run", m.ai_tool_dedup_run],
-  ["dedup_groups", m.ai_tool_dedup_groups],
-  ["atlas_run", m.ai_tool_atlas_run],
-  ["atlas_query", m.ai_tool_atlas_query],
-  ["image_locate", m.ai_tool_image_locate],
-  ["image_edit", m.ai_tool_image_edit],
-  ["image_candidates", m.ai_tool_image_candidates],
-  ["tags_query", m.ai_tool_tags_query],
-  ["tag_run", m.ai_tool_tag_run],
-  ["tag_merge", m.ai_tool_tag_merge],
-  ["tags_preview", m.ai_tool_tags_preview],
-  ["tags_apply", m.ai_tool_tags_apply],
-  ["export_check", m.ai_tool_export_check],
-  ["export_preview", m.ai_tool_export_preview],
-  ["export_run", m.ai_tool_export_run],
-  ["tasks_list", m.ai_tool_tasks_list],
-  ["task_cancel", m.ai_tool_task_cancel],
-  ["export_resume", m.ai_tool_export_resume],
-]);
-const stages = new Map<string, () => string>([
-  ["overview", m.ai_stage_overview],
-  ["collect", m.ai_stage_collect],
-  ["clean", m.ai_stage_clean],
-  ["dedup", m.ai_stage_dedup],
-  ["tag", m.ai_stage_tag],
-  ["export", m.ai_stage_export],
-  ["atlas", m.ai_stage_atlas],
-  ["review", m.ai_stage_review],
-  ["images", m.ai_stage_images],
-]);
-const statuses = new Map<string, () => string>([
-  ["idle", m.ai_status_idle],
-  ["planned", m.ai_status_planned],
-  ["planning", m.ai_status_planning],
-  ["waiting_approval", m.ai_status_waiting_approval],
-  ["running", m.ai_status_running],
-  ["paused", m.ai_status_paused],
-  ["waiting_review", m.ai_status_waiting_review],
-  ["result_unknown", m.ai_status_result_unknown],
-  ["partial", m.ai_status_partial],
-  ["failed", m.ai_status_failed],
-  ["cancelled", m.ai_status_cancelled],
-  ["succeeded", m.ai_status_succeeded],
-]);
-export function photoCount(count:number) { return count === 1 ? m.ai_one_photo() : m.ai_photo_count({count}); }
-export function toolLabel(tool: string) { return tools.get(tool)?.() ?? tool; }
-export function stageLabel(stage: string) { return stages.get(stage)?.() ?? stage; }
-export function statusLabel(status: string) { return statuses.get(status)?.() ?? status; }

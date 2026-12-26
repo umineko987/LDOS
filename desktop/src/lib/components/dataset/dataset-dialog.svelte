@@ -180,7 +180,7 @@
           try {
             const nextBrief = bindEntityToTrainingBrief(null, kind, entity);
             const updated = await updateDataset(api, createdId, {
-              config: withTrainingBrief(undefined, nextBrief),
+              config: withTrainingBrief(undefined, nextBrief), expected_config: {},
             });
             client.setQueryData<DatasetDetail>(datasetKeys.detail(createdId), updated);
             void client.invalidateQueries({ queryKey: datasetKeys.list() });

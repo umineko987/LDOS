@@ -4,6 +4,7 @@ import { isApiError } from "./errors.ts";
 
 const CLIENT_MESSAGES: Readonly<Record<string, () => string>> = {
   authorization_legacy_proxy_unselected: m.network_login_proxy_legacy_unselected,
+  dataset_config_changed: m.text_ai_config_conflict,
   http_error: m.api_error_http,
   invalid_response: m.api_error_invalid_response,
   network_error: m.api_error_network,

@@ -9,6 +9,7 @@
   import {
     emptyTrash,
     invalidateLibrary,
+    libraryKeys,
     libraryTrashQuery,
     purgeTrash,
     restoreTrash,
@@ -30,9 +31,36 @@
   const trash = createInfiniteQuery(() => libraryTrashQuery(api));
   const operations = $derived(trash.data?.pages.flatMap((page) => page.operations) ?? []);
 
-  type Confirm = { readonly kind: "one"; readonly operation: LibraryTrashOperation } | { readonly kind: "all" };
+  type Confirm =
+    | { readonly kind: "one"; readonly operation: LibraryTrashOperation }
+    | { readonly kind: "all"; readonly preview: readonly LibraryTrashOperation[] | null };
   let confirming = $state<Confirm | null>(null);
   let busy = $state<string | null>(null);
+  let purging = $state(false);
+  const targets = $derived(confirming?.kind === "one"
+    ? [confirming.operation]
+    : confirming?.kind === "all"
+      ? confirming.preview ?? []
+      : []);
+  const locations = $derived([...new Set(targets.flatMap((op) =>
+    op.source_paths?.length ? op.source_paths : op.source_names ?? [],
+  ))]);
+  // Emptying affects the whole trash, not just the pages visible in the list.
+  const incomplete = $derived(confirming?.kind === "all" && confirming.preview === null
+    && (trash.hasNextPage || trash.isError || trash.isFetching));
+  $effect(() => {
+    if (incomplete && !trash.isFetching && !trash.isError) void trash.fetchNextPage();
+  });
+  $effect(() => {
+    const current = confirming;
+    if (current?.kind !== "all" || current.preview !== null || trash.hasNextPage || trash.isError || trash.isFetching) return;
+    const uniquePreview = [...new Map(operations.map((operation) => [operation.operation_id, operation])).values()];
+    confirming = { ...current, preview: uniquePreview };
+  });
+
+  function confirmEmptyTrash() {
+    confirming = { kind: "all", preview: null };
+  }
 
   async function restore(operation: LibraryTrashOperation) {
     busy = operation.operation_id;
@@ -49,10 +77,12 @@
 
   async function confirmPurge() {
     const target = confirming;
-    if (!target) return;
+    if (!target || !targets.length || incomplete || purging || busy) return;
+    purging = true;
     try {
       if (target.kind === "all") {
-        const result = await emptyTrash(api);
+        const operationIds = targets.map((operation) => operation.operation_id);
+        const result = await emptyTrash(api, operationIds);
         toast.success(m.library_trash_emptied({ count: result.purged_items }));
       } else {
         await purgeTrash(api, target.operation.operation_id);
@@ -61,6 +91,12 @@
       confirming = null;
       void invalidateLibrary(client);
     } catch (error) {
+      if (target.kind === "all" && isApiError(error) && error.code === "trash_changed") {
+        confirming = null;
+        await client.resetQueries({ queryKey: libraryKeys.trash() });
+        toast.error(m.library_trash_changed());
+        return;
+      }
       const details = isApiError(error) ? error.details : null;
       if (target.kind === "all" && details && typeof details === "object"
         && "purged_operations" in details && typeof details.purged_operations === "number"
@@ -71,6 +107,8 @@
       } else {
         toast.error(apiErrorMessage(error));
       }
+    } finally {
+      purging = false;
     }
   }
 
@@ -82,9 +120,7 @@
       group,
       palette: true,
       when: () => operations.length > 0,
-      run: () => {
-        confirming = { kind: "all" };
-      },
+      run: confirmEmptyTrash,
     },
   ]);
 
@@ -97,7 +133,7 @@
       variant="destructive"
       size="sm"
       disabled={operations.length === 0}
-      onclick={() => (confirming = { kind: "all" })}
+      onclick={confirmEmptyTrash}
       data-testid="library-trash-empty"
     >
       {m.library_trash_empty()}
@@ -187,7 +223,7 @@
 <Dialog.Root
   open={confirming !== null}
   onOpenChange={(next) => {
-    if (!next) confirming = null;
+    if (!next && !purging) confirming = null;
   }}
 >
   <Dialog.Content data-testid="library-trash-confirm">
@@ -201,11 +237,33 @@
       </Dialog.Title>
       <Dialog.Description>{m.library_trash_purge_hint()}</Dialog.Description>
     </Dialog.Header>
+    {#if incomplete}
+      {#if trash.isError}
+        <p class="text-xs text-danger" role="alert">{apiErrorMessage(trash.error)}</p>
+      {:else}
+        <p class="text-xs text-fg2" role="status">{m.library_loading()}</p>
+      {/if}
+    {:else if targets.length}
+      <div class="space-y-1 text-xs text-fg2" data-testid="library-trash-impact">
+        <p class="font-medium text-fg">
+          {m.library_trash_impact({ batches: targets.length, count: targets.reduce((sum, op) => sum + op.item_count, 0) })}
+        </p>
+        {#if locations.length}
+          <ul class="max-h-48 overflow-y-auto font-mono break-all select-text" data-testid="library-trash-confirm-paths">
+            {#each locations as location (location)}<li>{location}</li>{/each}
+          </ul>
+        {/if}
+        {#if confirming?.kind === "one" && confirming.operation.sample_names?.length}
+          <p class="break-all">{confirming.operation.sample_names.join(", ")}</p>
+        {/if}
+      </div>
+    {/if}
     <Dialog.Footer>
       <Dialog.Close>
-        {#snippet child({ props })}<Button variant="ghost" {...props}>{m.common_cancel()}</Button>{/snippet}
+        {#snippet child({ props })}<Button variant="ghost" disabled={purging} {...props}>{m.common_cancel()}</Button>{/snippet}
       </Dialog.Close>
-      <Button variant="destructive" onclick={confirmPurge} data-testid="library-trash-confirm-submit">
+      <Button variant="destructive" onclick={confirmPurge} disabled={purging || busy !== null || incomplete || !targets.length}
+        data-testid="library-trash-confirm-submit">
         {confirming?.kind === "all" ? m.library_trash_empty() : m.library_trash_purge()}
       </Button>
     </Dialog.Footer>

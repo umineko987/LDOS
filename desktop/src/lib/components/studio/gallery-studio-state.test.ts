@@ -83,6 +83,20 @@ describe("gallery review actions", () => {
     await expect(actions.undo(restore)).resolves.toBe(false);
   });
 
+  it("undoing an exclusion by toast leaves a later edit on top and cannot restore the exclusion twice", async () => {
+    const actions = createGalleryReviewActions(() => {}, () => {});
+    const exclusion = { kind: "exclude", restore: vi.fn().mockResolvedValue(true) } as const;
+    const edit = { kind: "caption", batchId: "second" } as const;
+    actions.remember(exclusion);
+    actions.remember(edit);
+    expect(await actions.undo(exclusion.restore, exclusion)).toBe(true);
+    expect(await actions.undo(exclusion.restore, exclusion)).toBe(false);
+    expect(exclusion.restore).toHaveBeenCalledTimes(1);
+    const restoreEdit = vi.fn();
+    await actions.undo(restoreEdit);
+    expect(restoreEdit).toHaveBeenCalledWith(edit);
+  });
+
   it("keeps an exact Trash operation retryable on failed undo and starts clean in a new scope", async () => {
     const available = vi.fn();
     const actions = createGalleryReviewActions(() => {}, available);

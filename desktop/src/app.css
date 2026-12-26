@@ -8,6 +8,8 @@
  */
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Register component rules after Tailwind's reset, including on a cold production load. */
+@import "./lib/components/ai/controls.css";
 
 /* 工作台只有深色主题。 */
 @custom-variant dark (&:where(:root, :root *));

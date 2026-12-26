@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import Brush from "@lucide/svelte/icons/brush";
+  import EditedBadge from "#lib/components/ai/edited-badge.svelte";
+  import * as ContextMenu from "#lib/components/ui/context-menu/index.ts";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import SearchIcon from "@lucide/svelte/icons/search";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { apiErrorMessage } from "#lib/api/messages.ts";
@@ -21,7 +24,6 @@
   import { Viewer, type ViewerItem } from "#lib/components/viewer/index.ts";
   import {
     formatCaption,
-    frequencyTable,
     selectionSummary,
     type CaptionOp,
     type CaptionTarget,
@@ -54,6 +56,7 @@
   import TriageView from "./triage-view.svelte";
 
   export interface StudioItem {
+    readonly image_version_id?: string;
     readonly asset_id: string;
     readonly name: string;
     readonly state: string;
@@ -113,7 +116,6 @@
     onrefresh,
     onescapeUp,
     review,
-    search = $bindable(""),
     onfocusAsset,
   }: {
     items: readonly StudioItem[];
@@ -153,17 +155,22 @@
     onrefresh: () => void;
     onescapeUp?: () => void;
     review?: StudioReviewAdapter;
-    search?: string;
     onfocusAsset?: (assetId: string) => void;
   } = $props();
 
-  const assistant = useAssistant();
+  const workspace = useWorkspace();
+  function repair(ids: string[]) {
+    if (dataDataset && ids.length && !saving) {
+      workspace.edit({ dataset_id: dataDataset, asset_id: ids[0], asset_ids: ids, name: workspace.route?.name });
+    }
+  }
   const imageURL = useDatasetMedia(() => dataDataset);
 
   const LEFT = { min: 220, max: 460 };
   const RIGHT = { min: 260, max: 480 };
   let leftWidth = $state(260);
   let rightWidth = $state(284);
+  let search = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let addInput = $state<HTMLInputElement | null>(null);
   let triageInput = $state<HTMLInputElement | null>(null);
@@ -183,6 +190,44 @@
   const status = $derived(review?.status ?? "all");
   const parsed = $derived(parseQuery(search));
   const categoryUnavailable = $derived(!categoryOf && parsed.terms.some((term) => term.kind === "category"));
+  let evidence = $state.raw<Set<string> | null>(null);
+  let original: { search: string; selected: ReadonlySet<string>; focus: number; scroll: number; triage: boolean; current: string | null; hint: number } | null = null;
+  function scrollHost() { return gridHost?.querySelector<HTMLElement>('[data-testid="virtual-grid"]'); }
+  async function inspectEvidence(ids: readonly string[]) {
+    original ??= {search, selected: selection.ids, focus, scroll: scrollHost()?.scrollTop ?? 0, triage, current: triageId, hint: triageHint};
+    triage = false;
+    search = "";
+    evidence = new Set(ids);
+    focus = 0;
+    selection.clear();
+    await tick();
+    selection.selectAll(order);
+    scrollHost()?.scrollTo({top:0});
+  }
+  async function returnToStudio() {
+    const saved = original;
+    if (!saved) return;
+    evidence = null;
+    original = null;
+    search = saved.search;
+    triage = saved.triage;
+    triageId = saved.current;
+    triageHint = saved.hint;
+    focus = saved.focus;
+    await tick();
+    selection.clear();
+    if (saved.selected.size) selection.selectAll(order.filter(id => saved.selected.has(id)));
+    await tick();
+    requestAnimationFrame(() => { const grid = scrollHost(); if (grid) {grid.scrollTop = saved.scroll; grid.focus({preventScroll:true});} });
+  }
+  $effect(() => {
+    const req = workspace.request;
+    if (ready && !saving && req?.to === "studio" && req.dataset === dataDataset && req.ids?.length) {
+      const ids = req.ids;
+      workspace.request = null;
+      untrack(() => void inspectEvidence(ids));
+    }
+  });
   const results = $derived.by(() => {
     const filtered = filterCaptions(
       indexed,
@@ -190,10 +235,10 @@
       approved,
       { triggerWord, categoryOf },
     );
+    if (evidence) return filtered.filter(item => evidence!.has(item.asset_id));
     return review ? filtered.filter((item) => matchesReviewFilter(approved, status, item.asset_id)) : filtered;
   });
   const order = $derived(results.map((item) => item.asset_id));
-  const table = $derived(frequencyTable(results.map((item) => item.tags), { triggerWord, categoryOf }));
   const reviewed = $derived(review ? items.reduce((count, item) => count + Number(approved.has(item.asset_id)), 0) : 0);
 
   $effect(() => selection.retain(order));
@@ -207,17 +252,7 @@
   const scopeIds = $derived(
     !ready || categoryUnavailable ? [] : triage ? (triageItem ? [triageItem.asset_id] : []) : selectedIds.length ? selectedIds : order,
   );
-  $effect(() => {
-    if (!dataDataset) return;
-    const filtered = !!search.trim() || status !== "all";
-    return assistant.setContext({dataset_id:dataDataset, stage:"tag",
-      viewing_id:triage ? triageItem?.asset_id : undefined,
-      asset_ids: !triage && (selectedIds.length || filtered) ? scopeIds : undefined,
-      selectionLabel:filtered && !selectedIds.length ? [search.trim(),m.ai_selection({count:scopeIds.length})].filter(Boolean).join(" · ") : undefined,
-      unavailable:(filtered || triage || !!selectedIds.length) && !scopeIds.length,
-    });
-  });
-  const scopeItems = $derived(scopeIds.flatMap((assetId) => byId.get(assetId) ?? []));
+  const scopeItems = $derived(scopeIds === order ? results : scopeIds.map((assetId) => byId.get(assetId)!));
   const summary = $derived(selectionSummary(scopeItems.map((item) => item.tags), triggerWord));
   const scopeApproved = $derived(review ? scopeItems.filter((item) => approved.has(item.asset_id)).length : 0);
   const hasLatestBatch = $derived(Boolean(latestUndoable(batches)));
@@ -352,6 +387,7 @@
       let skipped = false;
       try {
         await actions.undo(async (last) => {
+          if (last.kind === "exclude") return last.restore();
           if (last.kind === "keep" && review) {
             await review.onundoKeep(last.assetIds, last.kept);
             if (last.focusId) pointAt(last.focusId, triageHint);
@@ -563,7 +599,8 @@
   data-dataset={dataDataset ?? undefined}
 >
   <aside class="flex flex-none flex-col border-r border-line bg-bg1/45" style:width="min({leftWidth}px, 26vw)" aria-label={m.studio_frequency()}>
-    <FrequencyPane {table} query={parsed} {blacklist} ontoggle={toggleTag} {onblacklist} {gallery} {settings} />
+    <FrequencyPane {results} {triggerWord} {categoryOf} query={parsed} {blacklist} ontoggle={toggleTag}
+      oninspect={inspectEvidence} {onblacklist} {gallery} {settings} />
   </aside>
   <PaneGutter bind:width={leftWidth} limits={LEFT} side="left" label={m.studio_resize_left()} />
 
@@ -613,6 +650,12 @@
         </Button>
       </div>
     {/if}
+    {#if evidence}
+      <div class="flex flex-none flex-wrap items-center justify-between gap-1 border-b border-line bg-bg2 px-4 py-1 text-xs text-fg2" data-testid="evidence-filter">
+        <span>{m.ai_temporary({count:results.length})}</span>
+        <Button variant="ghost" size="xs" onclick={returnToStudio} data-testid="evidence-filter-back">{m.ai_studio_back()}</Button>
+      </div>
+    {/if}
     {#if parsed.errors.length || categoryUnavailable}
       <p class="flex-none border-b border-line px-4 py-1 text-2xs text-warn" role="status" data-testid="studio-query-errors">
         {[...parsed.errors.map(queryError), ...(categoryUnavailable ? [categoryUnavailableMessage] : [])].join(" · ")}
@@ -621,6 +664,9 @@
     {#if selectedIds.length > 0 && !triage}
       <div class="flex h-9 flex-none items-center gap-2 border-b border-line px-4 text-xs" data-testid="studio-selection">
         <span class="text-fg2">{m.studio_selected({ count: selectedIds.length })}</span>
+        {#if dataDataset}
+          <Button variant="outline" size="xs" disabled={saving} onclick={() => repair(selectedIds)} data-testid="studio-edit"><Brush />{m.dark_edit()}</Button>
+        {/if}
         <Button variant="ghost" size="xs" onclick={() => selection.clear()}>{m.studio_clear_selection()} <Kbd>Esc</Kbd></Button>
       </div>
     {/if}
@@ -647,6 +693,7 @@
               src={imageURL(triageItem.asset_id)}
               {saving}
               bind:addInput={triageInput}
+              onrepair={dataDataset ? () => repair([triageItem!.asset_id]) : undefined}
               onedit={editCurrent}
               onapprove={review ? () => void keepCurrent() : undefined}
               ontrash={review ? () => void trashCurrent() : undefined}
@@ -675,26 +722,48 @@
           }}
         >
           {#snippet cell({ item })}
-            <div class="flex size-full flex-col">
-              <div class="min-h-0 flex-1">
-                <ThumbCell src={thumb(item.asset_id)} alt={item.name}>
-                  {#snippet topRight()}
-                    {#if approved.has(item.asset_id)}
-                      <CircleCheckIcon class="size-3.5 rounded-full bg-bg0/80 text-ok" aria-hidden="true" data-approved />
-                    {/if}
-                  {/snippet}
-                </ThumbCell>
+            {#snippet tile()}
+              <div class="flex size-full flex-col">
+                <div class="min-h-0 flex-1">
+                  <ThumbCell src={thumb(item.asset_id)} alt={item.name}>
+                    {#snippet bottomLeft()}
+                      {#if item.image_version_id}<EditedBadge />{/if}
+                    {/snippet}
+                    {#snippet topRight()}
+                      {#if approved.has(item.asset_id)}
+                        <CircleCheckIcon class="size-3.5 rounded-full bg-bg0/80 text-ok" aria-hidden="true" data-approved />
+                      {/if}
+                    {/snippet}
+                  </ThumbCell>
+                </div>
+                <p
+                  class={cn(
+                    "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-words",
+                    item.tags.length ? "text-fg2" : "text-fg3 italic",
+                  )}
+                  data-caption
+                >
+                  {item.tags.length ? item.tags.join(", ") : m.studio_no_caption()}
+                </p>
               </div>
-              <p
-                class={cn(
-                  "line-clamp-2 h-8 flex-none border-t border-line/60 bg-bg1/80 px-1.5 pt-1 text-2xs leading-tight break-words",
-                  item.tags.length ? "text-fg2" : "text-fg3 italic",
-                )}
-                data-caption
-              >
-                {item.tags.length ? item.tags.join(", ") : m.studio_no_caption()}
-              </p>
-            </div>
+            {/snippet}
+            {#if dataDataset}
+              <ContextMenu.Root>
+                <ContextMenu.Trigger class="block size-full">{@render tile()}</ContextMenu.Trigger>
+                <ContextMenu.Content>
+                  <ContextMenu.Item disabled={saving} data-testid="studio-context-edit" onclick={() => repair([item.asset_id])}>
+                    <Brush />{m.dark_edit()}
+                  </ContextMenu.Item>
+                  {#if selection.has(item.asset_id) && selectedIds.length > 1}
+                    <ContextMenu.Item disabled={saving} data-testid="studio-context-edit-many" onclick={() => repair(selectedIds)}>
+                      {m.dark_edit_many({ count: selectedIds.length })}
+                    </ContextMenu.Item>
+                  {/if}
+                </ContextMenu.Content>
+              </ContextMenu.Root>
+            {:else}
+              {@render tile()}
+            {/if}
           {/snippet}
           {#snippet empty()}
             {#if search}
@@ -711,7 +780,8 @@
   </section>
 
   <PaneGutter bind:width={rightWidth} limits={RIGHT} side="right" label={m.studio_resize_right()} />
-  <aside class="flex flex-none flex-col border-l border-line bg-bg1/45" style:width="min({rightWidth}px, 29vw)" aria-label={m.studio_inspector()}>
+  <aside class="flex min-h-0 flex-none flex-col border-l border-line bg-bg1/45" style:width={`min(${rightWidth}px, 29vw)`} aria-label={m.studio_inspector()}>
+    <div class="flex min-h-0 flex-1 flex-col">
     {#if batchesError}
       <p class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-danger" role="alert">
         {m.studio_gallery_history_failed({ reason: apiErrorMessage(batchesError) })}
@@ -732,6 +802,7 @@
       onapprove={review ? (kept) => void decide(scopeIds, kept) : undefined}
       onundo={(batchId) => onundoBatch(batchId)}
     />
+    </div>
   </aside>
 </div>
 

@@ -28,7 +28,7 @@ export function currentHashPath(): string {
 }
 
 export function shouldToast(job: Job, isSilenced: (jobId: string) => boolean, currentPath: string): boolean {
-  // The assistant shows its own approval, review and failure states. A worker finishing can mean it is waiting for consent.
+  // Keep historical jobs from retired conversations silent when opening an older library.
   if (job.kind === "agent") return false;
   if (job.status === "failed") return true;
   if (job.status !== "succeeded" || isSilenced(job.id)) return false;

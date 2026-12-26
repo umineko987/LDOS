@@ -12,12 +12,14 @@
   const backfill = $derived(
     parseCollectBackfillParams(
       page.url.search,
-      typeof window !== "undefined" ? window.location.hash : "",
+      page.url.hash,
     ),
   );
 
+  // Gap links include an entity kind. Subscription URLs deliberately use the normal workbench.
+  const directed = $derived(!!backfill.q && backfill.kind !== null);
   function backToCollect() {
-    void goto(resolve("/datasets/[id]/collect", { id }));
+    void goto(directed ? resolve("/datasets/[id]/collect/online", {id}) : resolve("/datasets/[id]/collect", { id }));
   }
 
   function viewCrawl(batchId: string) {
@@ -25,12 +27,15 @@
   }
 </script>
 
-<OnlineWorkbench
-  datasetId={id}
-  datasetKind={dataset.kind}
-  initialQuery={backfill.q || undefined}
-  initialEntityKind={backfill.kind ?? undefined}
-  initialSite={backfill.site ?? undefined}
-  onback={backToCollect}
-  onjobs={viewCrawl}
-/>
+{#key JSON.stringify([id,backfill])}
+  <OnlineWorkbench
+    datasetId={id}
+    datasetKind={dataset.kind}
+    {directed}
+    initialQuery={backfill.q || undefined}
+    initialEntityKind={backfill.kind ?? undefined}
+    initialSite={backfill.site ?? undefined}
+    onback={backToCollect}
+    onjobs={viewCrawl}
+  />
+{/key}

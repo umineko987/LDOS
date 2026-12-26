@@ -57,7 +57,7 @@ export function useCaptionFeedback(
           action: { label: m.common_retry(), onClick: () => void undo(batchId) },
         } : undefined);
       } else if (conflicts) toast.warning(m.captions_undo_partial({ restored, skipped: conflicts }));
-      else toast(m.captions_undone({ count: restored }));
+      else toast(m.captions_undone({ count: restored }), { position: "bottom-left" });
       return result.undone;
     } catch (error) {
       toast.error(m.captions_undo_failed({ reason: apiErrorMessage(error) }));
@@ -79,6 +79,7 @@ export function useCaptionFeedback(
     if (conflicts) details.push(m.captions_conflicts({ count: conflicts }));
     if (failed) details.push(m.captions_write_failed({ count: failed }));
     toast(message, {
+      position: "bottom-left",
       description: details.length ? details.join(" · ") : undefined,
       action: batchId ? { label: m.captions_undo(), onClick: () => void undo(batchId) } : undefined,
     });

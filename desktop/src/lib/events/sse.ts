@@ -73,12 +73,11 @@ function optionalIds<T extends string>(record: Record<string, unknown>, keys: re
 }
 
 const PARSERS: { readonly [K in DomainEventKind]: Parser<K> } = {
-  agent_run_updated: (data) => {
-    const session_id = id(data, "session_id");
-    const run_id = id(data, "run_id");
-    const status = word(data, "status");
-    const revision = boundedCount(ownValue(data, "revision"));
-    return session_id && run_id && status && revision ? { session_id, run_id, status, revision } : null;
+  "text.progress": (data) => {
+    const request_id = id(data, "request_id");
+    const characters = ownValue(data, "characters");
+    return request_id && typeof characters === "number" && Number.isSafeInteger(characters) && characters > 0
+      ? { request_id, characters } : null;
   },
   "job.updated": (data) => {
     try {

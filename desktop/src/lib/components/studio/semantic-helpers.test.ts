@@ -18,7 +18,6 @@ import {
   collectOnlineHref,
   otherNamesTooltip,
   primaryOtherName,
-  quoteSearchTag,
   removeFromTagList,
 } from "./semantic-helpers.ts";
 
@@ -243,9 +242,7 @@ describe("studio semantic helpers", () => {
     expect(atlasClusterMap({ ...atlas, status: "running" })).toBeNull();
   });
 
-  it("quotes studio tags, removes tags from blacklist, and builds Tier 3 personal entity card drafts", () => {
-    expect(quoteSearchTag("chibi")).toBe("chibi");
-    expect(quoteSearchTag("simple background")).toBe('"simple background"');
+  it("removes tags from blacklist and builds Tier 3 personal entity card drafts", () => {
     expect(removeFromTagList("1girl, white_background, blonde_hair", ["white background", "1girl"])).toBe(
       "blonde_hair",
     );

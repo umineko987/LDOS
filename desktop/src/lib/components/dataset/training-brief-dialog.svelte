@@ -296,7 +296,7 @@
       };
 
       const nextConfig = withTrainingBrief(dataset.detail?.config, nextBrief);
-      const updated = await updateDataset(api, dataset.id, { config: nextConfig });
+      const updated = await updateDataset(api, dataset.id, { config: nextConfig, expected_config: dataset.detail?.config ?? {} });
       client.setQueryData<DatasetDetail>(datasetKeys.detail(dataset.id), updated);
       void client.invalidateQueries({ queryKey: datasetKeys.list() });
       toast.success(m.brief_saved_toast());

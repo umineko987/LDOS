@@ -107,6 +107,11 @@ function harness(overrides: Partial<RealtimeOptions> = {}, snapshot?: () => Prom
 }
 
 describe("parseDomainEvent", () => {
+  it("文本请求进度只包含关联 ID 与已收到的字符数", () => {
+    expect(parseDomainEvent("text.progress", '{"request_id":"desktop-a","characters":42,"raw":"private"}')).toEqual({ request_id: "desktop-a", characters: 42 });
+    expect(parseDomainEvent("text.progress", '{"characters":25}')).toBeNull();
+    expect(parseDomainEvent("text.progress", '{"request_id":"desktop-a","characters":-4}')).toBeNull();
+  });
   it("校验 job.updated 并消毒其中的 Job", () => {
     expect(parseDomainEvent("job.updated", JSON.stringify({ job: RAW_JOB }))).toMatchObject({
       job: { id: "crawl:b1", status: "running", ref: { batch_id: "b1" } },
@@ -175,16 +180,10 @@ describe("parseDomainEvent", () => {
     expect(parseDomainEvent("dataset.updated", `{"dataset_id":"d1","pad":"${"x".repeat(300_000)}"}`)).toBeNull();
   });
 
-  it("accepts agent progress metadata and drops untrusted payload fields", () => {
-    const event = {session_id: "s-1", run_id: "r-1", status: "waiting_approval", revision: 3};
-    expect(parseDomainEvent("agent_run_updated", JSON.stringify({...event, prompt: "ignore me"}))).toEqual(event);
-    expect(parseDomainEvent("agent_run_updated", JSON.stringify({...event, run_id: "../r"}))).toBeNull();
-  });
-
   it("覆盖总线里声明的全部事件", () => {
     const kinds: DomainEventKind[] = [
+      "text.progress",
       "job.updated",
-      "agent_run_updated",
       "dataset.updated",
       "dataset.subscriptions.updated",
       "dataset.stage.updated",

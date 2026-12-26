@@ -27,10 +27,12 @@
     from_tagger: m.studio_batch_from_tagger,
     ops: m.studio_batch_ops,
     edit: m.studio_batch_edit,
+    blacklist: m.audit_blacklist_batch,
   };
 
   function batchLabel(batch: CaptionBatchSummary) {
     if (batch.track === "prose" && batch.kind === "ops") {
+      if (batch.params.action === "rewrite") return m.rewrite_batch();
       if (batch.params.action === "import") return m.prose_imported();
       if (batch.params.action === "replace") return m.prose_replace();
       if (batch.params.action === "cleanup") return m.prose_cleanup();
@@ -65,7 +67,7 @@
         <li class="flex h-7 items-center gap-2 text-xs" data-batch={batch.batch_id} data-kind={batch.kind} data-undone={undone}>
           <span class={cn("min-w-0 flex-1 truncate", undone ? "text-fg3 line-through" : "text-fg2")}>
             {batchLabel(batch)}
-            <span class="text-fg3 tabular-nums">· {m.studio_history_changed({ count: batch.changed_count })}</span>
+            <span class="text-fg3 tabular-nums">· {batch.kind === "blacklist" ? m.audit_blacklist_change({count:batch.changed_count}) : m.studio_history_changed({ count: batch.changed_count })}</span>
           </span>
           <span class="text-2xs text-fg3" title={formatTimestamp(batch.created_at, i18n.current)}>
             {formatAgo(now - batch.created_at, i18n.current, m.jobs_just_now())}

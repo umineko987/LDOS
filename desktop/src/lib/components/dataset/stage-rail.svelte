@@ -71,6 +71,7 @@
     {:else}
       {@const item = entry.item}
       {@const status = STATUS[item.status]}
+      {@const statusLabel = item.stage === "tag" && item.status === "done" ? m.dataset_status_scored() : status.label()}
       <a
         href={resolve(`/datasets/[id]/${item.stage}`, { id })}
         data-active={current === item.stage || undefined}
@@ -82,9 +83,9 @@
         <span class="flex h-4 items-center whitespace-nowrap text-xs font-medium">
           {#if index > 0}<ChevronRightIcon class="mr-0.5 -ml-1 size-3 shrink-0 text-fg3 xl:mr-1" aria-hidden="true" />{/if}
           <span class="truncate">{LABELS[item.stage]()}</span><span data-dot-anchor class="ml-[5px] inline-block h-[7px] w-0 shrink-0"></span>
-          <span class={cn("ml-auto inline-flex shrink-0 items-center gap-0.5 pl-1.5 text-2xs font-normal xl:pl-3", status.tone)} title={status.label()}>
+          <span class={cn("ml-auto inline-flex shrink-0 items-center gap-0.5 pl-1.5 text-2xs font-normal xl:pl-3", status.tone)} title={statusLabel}>
             {@render statusIcon(item.status)}
-            <span class="hidden xl:inline">{status.label()}</span>
+            <span class="hidden xl:inline">{statusLabel}</span>
           </span>
         </span>
         <span class="flex items-baseline gap-1.5">

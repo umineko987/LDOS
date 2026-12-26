@@ -149,17 +149,29 @@ export function relinkSource(api: Api, sourceId: string, rootPath: string): Prom
 export type TrashUnregisterAction = "restore" | "purge";
 
 /** 移出图库；`deleteFiles` 时连磁盘上的文件一起删；有未处理回收批时通过 `trashAction` 决定恢复或清除。 */
+export function removeSource(api: Api, sourceId: string, deleteFiles?: boolean): Promise<void>;
+export function removeSource(
+  api: Api,
+  sourceId: string,
+  deleteFiles: boolean,
+  trashAction: TrashUnregisterAction,
+  trashSnapshot: string,
+): Promise<void>;
 export async function removeSource(
   api: Api,
   sourceId: string,
   deleteFiles = false,
   trashAction?: TrashUnregisterAction,
+  trashSnapshot?: string,
 ): Promise<void> {
   await data(
     api.client.DELETE("/api/v1/gallery/sources/{source_id}", {
       params: {
         path: { source_id: sourceId },
-        query: { delete_files: deleteFiles, ...(trashAction ? { trash_action: trashAction } : {}) },
+        query: {
+          delete_files: deleteFiles,
+          ...(trashAction ? { trash_action: trashAction, trash_snapshot: trashSnapshot } : {}),
+        },
       },
     }),
   );
@@ -344,8 +356,10 @@ export function purgeTrash(api: Api, operationId: string): Promise<LibraryFileOp
   return data(api.client.DELETE("/api/v1/gallery/trash/{operation_id}", operationPath(operationId)));
 }
 
-export function emptyTrash(api: Api): Promise<LibraryPurgeAll> {
-  return data(api.client.DELETE("/api/v1/gallery/trash"));
+export function emptyTrash(api: Api, operationIds: string[]): Promise<LibraryPurgeAll> {
+  return data(api.client.DELETE("/api/v1/gallery/trash", {
+    body: { operation_ids: operationIds },
+  }));
 }
 
 // ---- 缓存 ----

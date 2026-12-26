@@ -1,7 +1,6 @@
 <script lang="ts">
-  import MessageSquare from "@lucide/svelte/icons/message-square-text";
   import Brush from "@lucide/svelte/icons/brush";
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import BookOpenIcon from "@lucide/svelte/icons/book-open";
   import DownloadIcon from "@lucide/svelte/icons/download";
   import EllipsisIcon from "@lucide/svelte/icons/ellipsis";
@@ -40,7 +39,7 @@
   let { dataset, showExport, children }: { dataset: DatasetContext; showExport: boolean; children?: Snippet } = $props();
 
   const api = useApi();
-  const assistant = useAssistant();
+  const workspace = useWorkspace();
   const client = useQueryClient();
 
   let menuOpen = $state(false);
@@ -115,7 +114,7 @@
       name: values.name,
       kind: values.kind,
       trigger_word: values.triggerWord,
-      ...(nextConfig ? { config: nextConfig } : {}),
+      ...(nextConfig ? { config: nextConfig, expected_config: dataset.detail?.config ?? {} } : {}),
     });
     client.setQueryData<DatasetDetail>(datasetKeys.detail(dataset.id), updated);
     void client.invalidateQueries({ queryKey: datasetKeys.list() });
@@ -200,11 +199,7 @@
             <DownloadIcon data-icon="inline-start" />{m.dataset_export_direct()}
           </Button>
         {/if}
-        <Button variant="ghost" size="icon-sm" title={m.ai_open()} aria-label={m.ai_open()} data-testid="dataset-assistant"
-          onclick={() => assistant.handoff({ ...assistant.route, ...assistant.workspace, dataset_id: dataset.id, name: dataset.name })}>
-          <MessageSquare />
-        </Button>
-        <Button variant="outline" size="sm" disabled={assistant.workspace?.unavailable || (assistant.workspace?.asset_ids?.length ?? 0) > 5000} data-testid="dataset-editor" onclick={() => assistant.handoff({ ...assistant.route, ...assistant.workspace, dataset_id: dataset.id, name: dataset.name }, "edit")}>
+        <Button variant="outline" size="sm" data-testid="dataset-editor" onclick={() => workspace.edit({ dataset_id: dataset.id, name: dataset.name })}>
           <Brush />{m.ai_studio()}
         </Button>
         <DropdownMenu.Root bind:open={menuOpen}>

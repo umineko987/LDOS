@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import EditedBadge from "#lib/components/ai/edited-badge.svelte";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
   import GlobeIcon from "@lucide/svelte/icons/globe";
@@ -129,17 +129,7 @@
     { value: "176", label: m.collect_size_large() },
   ] as const;
 
-  const assistant = useAssistant();
   const image = useDatasetMedia(() => id);
-  $effect(() => {
-    const picked = order.filter(a => selection.has(a));
-    const filtered = filter !== "all" && !picked.length;
-    return assistant.setContext({dataset_id:id, stage:"collect", name:dataset.name,
-      asset_ids: picked.length ? picked : filtered ? order : undefined, filter:query || undefined,
-      selectionLabel: filtered ? m.ai_loaded_scope({count:order.length}) : undefined,
-      unavailable: filtered && !order.length,
-    });
-  });
   const thumb = (member: DatasetMember) => api.resourceUrl(member.thumbnail_url);
   const viewerItems = $derived<ViewerItem[]>(
     items.map((member) => ({
@@ -362,7 +352,7 @@
 </script>
 
 {#snippet addButtons(size: "sm" | "default")}
-  <Button variant="outline" {size} onclick={pickFolder} data-testid="collect-add-folder">
+  <Button variant={size === "default" ? "primary" : "outline"} {size} onclick={pickFolder} data-testid="collect-add-folder">
     <FolderPlusIcon />{m.collect_add_folder()}
   </Button>
   <Button variant="outline" {size} onclick={() => (libraryOpen = true)} data-testid="collect-add-library">
@@ -392,7 +382,7 @@
       {#if subList.length === 0}
         <p class="max-w-[520px] text-xs text-fg3" data-testid="collect-empty-subs-hint">{m.collect_empty_subs_hint()}</p>
       {/if}
-      <div class="flex gap-2">{@render addButtons("default")}</div>
+      <div class="flex flex-wrap gap-2">{@render addButtons("default")}</div>
     </div>
   {:else}
     <div class="flex items-center gap-3 border-b border-line bg-bg1/25 px-7 py-2">
@@ -403,7 +393,14 @@
           <RootsBar roots={rootList} crawls={crawls.data ?? []} onremove={(root) => (removing = root)} />
         {/if}
       </div>
-      <div class="flex flex-none gap-1.5">{@render addButtons("sm")}</div>
+      <div class="flex flex-none gap-1.5">
+        {@render addButtons("sm")}
+        {#if collect && collect.output > 0 && dataset.stage("clean")?.status === "idle"}
+          <Button size="sm" variant="primary" href={resolve("/datasets/[id]/clean", { id })} data-testid="collect-next">
+            {m.collect_next({ count: collect.output })}
+          </Button>
+        {/if}
+      </div>
     </div>
 
     {#if subList.length > 0 && subSummary}
@@ -510,7 +507,9 @@
               alt={item.name}
               dimmed={excluded}
               stamp={excluded ? m.collect_stamp_excluded() : undefined}
-            />
+            >
+              {#snippet bottomLeft()}{#if item.image_version_id}<EditedBadge />{/if}{/snippet}
+            </ThumbCell>
           {/snippet}
           {#snippet empty()}
             {#if members.isPending}

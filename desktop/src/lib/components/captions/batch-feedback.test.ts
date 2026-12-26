@@ -28,6 +28,7 @@ it.each([null, "batch-1"])("reports conflicts and failures with batch ID %s, off
   await useCaptionFeedback(() => "d", { refresh }).written(result, message);
 
   expect(toast).toHaveBeenLastCalledWith(message, {
+    position: "bottom-left",
     description: `${m.captions_conflicts({ count: 2 })} · ${m.captions_write_failed({ count: 3 })}`,
     action: batchId ? { label: m.captions_undo(), onClick: expect.any(Function) } : undefined,
   });

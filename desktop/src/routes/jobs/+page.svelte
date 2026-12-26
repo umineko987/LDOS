@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { toast } from "svelte-sonner";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import CrawlBatches from "#lib/components/jobs/crawl-batches.svelte";
   import DownloadTasks from "#lib/components/jobs/download-tasks.svelte";
   import JobRow from "#lib/components/jobs/job-row.svelte";
@@ -14,6 +17,24 @@
   const jobs = useJobs();
   const now = useNow();
   let tab = $state<Tab>("live");
+
+  const workspace = useWorkspace();
+  $effect(() => {
+    const req = workspace.request;
+    if (req?.to !== "jobs" || !req.ids?.length) return;
+    tab = "live";
+    workspace.request = null;
+    const id = req.ids[0];
+    void tick().then(() => {
+      // A job ID is only ever a data value, never a selector.
+      const row = [...document.querySelectorAll<HTMLElement>('[data-testid="jobs-live"] [data-job]')]
+        .find(el => el.dataset.job === id);
+      if (!row) { toast.info(m.ai_target_unavailable()); return; }
+      row.tabIndex = -1;
+      row.focus({ preventScroll:true });
+      row.scrollIntoView({block:"center"});
+    });
+  });
 
   const TABS: readonly { value: Tab; label: string }[] = [
     { value: "live", label: m.jobs_tab_live() },

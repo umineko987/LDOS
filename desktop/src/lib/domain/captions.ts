@@ -218,14 +218,46 @@ export function countTags(captions: Iterable<readonly string[]>): Map<string, nu
   return counts;
 }
 
-export function frequencyTable(
-  captions: readonly (readonly string[])[],
-  { triggerWord = "", categoryOf }: { triggerWord?: string; categoryOf?: CategoryLookup } = {},
+interface FrequencyOptions {
+  triggerWord?: string;
+  categoryOf?: CategoryLookup;
+}
+
+export function frequencyTable(captions: readonly (readonly string[])[], options: FrequencyOptions = {}): FrequencyTable {
+  return groupFrequencies(countTags(captions), captions.length, options);
+}
+
+/** Use the same exact spelling and image IDs for the displayed count and every action on that row. */
+export function frequencyScope(items: readonly (CaptionTarget & { readonly state: string })[], options: FrequencyOptions = {}) {
+  const idsByTag = new Map<string, string[]>();
+  for (const item of items) {
+    if (item.state !== "normal") continue;
+    for (const tag of item.tags) {
+      const ids = idsByTag.get(tag);
+      if (!ids) idsByTag.set(tag, [item.asset_id]);
+      else if (ids[ids.length - 1] !== item.asset_id) ids.push(item.asset_id);
+    }
+  }
+  return { table: groupFrequencies(idsByTag, items.length, options), idsByTag };
+}
+
+export function matchingIds(idsByTag: ReadonlyMap<string, readonly string[]>, tags: readonly string[]): readonly string[] {
+  if (tags.length === 1) return idsByTag.get(tags[0]!) ?? [];
+  const ids = new Set<string>();
+  for (const tag of tags) for (const id of idsByTag.get(tag) ?? []) ids.add(id);
+  return [...ids];
+}
+
+function groupFrequencies(
+  counts: ReadonlyMap<string, number | readonly string[]>,
+  total: number,
+  { triggerWord = "", categoryOf }: FrequencyOptions,
 ): FrequencyTable {
   const trigger = triggerWord.trim();
   const groups = new Map<TagCategory, TagCount[]>();
   let triggerRow: TagCount | null = null;
-  for (const [tag, count] of countTags(captions)) {
+  for (const [tag, value] of counts) {
+    const count = typeof value === "number" ? value : value.length;
     if (trigger && tag === trigger) {
       triggerRow = { tag, count };
       continue;
@@ -239,7 +271,7 @@ export function frequencyTable(
     rows.push({ tag, count });
   }
   return {
-    total: captions.length,
+    total,
     trigger: triggerRow,
     groups: TAG_CATEGORIES.flatMap((category) => {
       const rows = groups.get(category);

@@ -217,20 +217,20 @@ describe("library queries", () => {
     await relinkSource(api, "s1", "/q");
     await removeSource(api, "s1", true);
     await removeSource(api, "s2");
-    await removeSource(api, "s3", false, "restore");
+    await removeSource(api, "s3", false, "restore", "snapshot-1");
     await trashItems(api, { asset_ids: ["a1"] });
     await undoOperation(api, "o1");
     await renameAsset(api, "a1", "new");
     await restoreTrash(api, "o1");
     await purgeTrash(api, "o1");
-    await emptyTrash(api);
+    await emptyTrash(api, ["o2", "o1"]);
     expect(requests.map((request) => `${request.method} ${url(request).pathname}${url(request).search}`)).toEqual([
       "POST /api/v1/gallery/sources/s1/scan",
       "POST /api/v1/gallery/imports",
       "POST /api/v1/gallery/sources/s1/relink",
       "DELETE /api/v1/gallery/sources/s1?delete_files=true",
       "DELETE /api/v1/gallery/sources/s2?delete_files=false",
-      "DELETE /api/v1/gallery/sources/s3?delete_files=false&trash_action=restore",
+      "DELETE /api/v1/gallery/sources/s3?delete_files=false&trash_action=restore&trash_snapshot=snapshot-1",
       "POST /api/v1/gallery/file-operations/trash",
       "POST /api/v1/gallery/file-operations/o1/undo",
       "POST /api/v1/gallery/assets/a1/rename",
@@ -242,6 +242,7 @@ describe("library queries", () => {
     expect(await requests[2]!.json()).toEqual({ root_path: "/q" });
     expect(await requests[6]!.json()).toEqual({ asset_ids: ["a1"] });
     expect(await requests[8]!.json()).toEqual({ new_stem: "new" });
+    expect(await requests[11]!.json()).toEqual({ operation_ids: ["o2", "o1"] });
   });
 
   it("invalidateLibrary 让图库的查询全部失效", async () => {

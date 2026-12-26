@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
-  import { note, statusLabel as assistantStatus, toolLabel } from "#lib/components/ai/labels.ts";
   import type { Job } from "#lib/api/queries/jobs.ts";
   import { Progress } from "#lib/components/ui/progress/index.ts";
   import { formatAgo, formatElapsed, formatTimestamp } from "#lib/domain/elapsed.ts";
@@ -16,8 +14,6 @@
   // 活动抽屉和任务页共用；`onnavigate` 让抽屉在跳转时自己关掉。
   let { job, now, onnavigate, class: className }: { job: Job; now: number; onnavigate?: () => void; class?: string } = $props();
 
-  const assistant = useAssistant();
-  const isAgent = $derived(job.kind === "agent" && !!job.ref.session_id);
   const active = $derived(isActiveJob(job));
   const link = $derived(jobLink(job));
   const progress = $derived(jobProgress(job));
@@ -37,13 +33,7 @@
     <StatusIcon status={job.status} />
     <span class="min-w-0 flex-1 truncate text-sm text-fg" title={job.title}>{job.title}</span>
     <span class="flex-none text-2xs text-fg3 tabular-nums" title={timeTitle} data-testid="job-time">{time}</span>
-    {#if isAgent}
-      <button class="flex-none rounded-sm text-xs text-fg2 hover:text-fg" data-testid="job-open" onclick={() => {
-        onnavigate?.();
-        assistant.select(job.ref.session_id);
-        assistant.show();
-      }}>{m.activity_open()}</button>
-    {:else if link}
+    {#if link}
       <a
         href={`#${link}`}
         class="flex-none rounded-sm text-xs text-fg2 transition-colors duration-(--t-color) hover:text-fg"
@@ -55,7 +45,7 @@
   <div class="flex min-w-0 items-center gap-1.5 pl-[22px] text-2xs text-fg3">
     <span class="truncate">{kindLabel(job.kind, job.ref)}</span>
     <span aria-hidden="true">·</span>
-    <span class={cn("flex-none", TONE_TEXT[statusTone(job.status)])} data-testid="job-status">{isAgent && job.message && ["waiting_approval","waiting_review","paused","partial","result_unknown"].includes(job.message) ? assistantStatus(job.message) : statusLabel(job.status)}</span>
+    <span class={cn("flex-none", TONE_TEXT[statusTone(job.status)])} data-testid="job-status">{statusLabel(job.status)}</span>
     {#if job.total !== null && job.total !== undefined && job.total > 0}
       <span class="ml-auto flex-none tabular-nums" data-testid="job-count">{job.current ?? 0}/{job.total}</span>
     {/if}
@@ -65,7 +55,7 @@
   {/if}
   {#if job.message}
     <p class={cn("line-clamp-2 pl-[22px] text-xs break-words", job.status === "failed" ? "text-danger" : "text-fg2")} data-testid="job-message">
-      {isAgent ? note(toolLabel(assistantStatus(job.message))) : job.message}
+      {job.message}
     </p>
   {/if}
 </li>

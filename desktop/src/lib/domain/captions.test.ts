@@ -8,8 +8,10 @@ import {
   dedupe,
   diffTags,
   formatCaption,
+  frequencyScope,
   frequencyTable,
   isTagCategory,
+  matchingIds,
   mergeTaggerTags,
   normalizeTag,
   parseCaption,
@@ -216,6 +218,18 @@ describe("frequencyTable", () => {
     expect(table.trigger).toBeNull();
     expect(table.groups).toHaveLength(1);
     expect(table.groups[0]!.rows[0]).toEqual({ tag: "1girl", count: 2 });
+  });
+
+  it("按原文逐图计数并合并多个标签的命中，不扩大到近似写法或不可读标注", () => {
+    const { table, idsByTag } = frequencyScope([
+      { asset_id: "a", state: "normal", tags: ["海，岸", "海，岸", "gray_hair", "海"] },
+      { asset_id: "b", state: "normal", tags: ["岸", "海", "Gray hair"] },
+      { asset_id: "c", state: "unavailable", tags: ["灰", "gray_hair"] },
+    ]);
+    expect(table.groups[0]?.rows).toContainEqual({ tag: "海，岸", count: 1 });
+    expect(matchingIds(idsByTag, ["海，岸"])).toEqual(["a"]);
+    expect(matchingIds(idsByTag, ["gray_hair"])).toEqual(["a"]);
+    expect(matchingIds(idsByTag, ["海，岸", "海"])).toEqual(["a", "b"]);
   });
 
   it("countTags", () => {

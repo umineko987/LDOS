@@ -34,7 +34,7 @@
     runDatasetSameFaceAudit,
   } from "#lib/api/queries/knowledge.ts";
   import { knowledgeTarget, resolveKnowledgeTagsQuery } from "#lib/api/queries/knowledge-studio.ts";
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
   import AtlasPanel from "#lib/components/atlas/atlas-panel.svelte";
   import AtlasReviewWorkbench from "#lib/components/atlas/atlas-review-workbench.svelte";
@@ -522,10 +522,11 @@
     { value: "style_distance", label: m.atlas_color_style_distance(), disabled: !model?.hasStyleDistance },
   ]);
 
-  const assistant = useAssistant();
-  $effect(() => assistant.setContext({dataset_id:id, stage:"atlas", name:dataset.name,
-    asset_ids:selectedIds.size ? [...selectedIds] : undefined,
-  }));
+  const workspace = useWorkspace();
+  $effect(() => {
+    workspace.lens = lens;
+    return () => { workspace.lens = undefined; };
+  });
   const image = useDatasetMedia(() => id);
   const thumbnailUrl = (index: number) => image(model?.ids[index] ?? "",256);
   const reviewThumbUrl = (index: number, size: 256 | 512 = 512) =>

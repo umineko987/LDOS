@@ -1,6 +1,5 @@
 <script lang="ts">
   import { useDatasetMedia } from "#lib/components/ai/dataset-media.svelte.ts";
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
   import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
@@ -22,6 +21,8 @@
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
   import BatchHistory from "./batch-history.svelte";
+  import {useWorkspace} from "../ai/workspace.svelte.ts";
+  import RewriteDialog from "./rewrite-dialog.svelte";
   import ProseDialog from "./prose-dialog.svelte";
   import { canEditProse, leakagePattern, missingProse, proseEditText } from "./prose.ts";
 
@@ -39,6 +40,13 @@
     locked?: boolean;
   } = $props();
 
+  const workspace = useWorkspace();
+  const session = untrack(()=>gallery ? undefined : workspace.textTools(ownerId));
+  let rewriteOpen = $state(false);
+  $effect(()=>{
+    const req=workspace.request;
+    if(session && req?.to==="rewrite" && req.dataset===ownerId && items && !blocked){workspace.request=null;rewriteOpen=true;}
+  });
   const api = useApi();
   const client = useQueryClient();
   const history = untrack(() => gallery)
@@ -63,12 +71,7 @@
   const order = $derived(filtered.map((item) => item.asset_id));
   const index = $derived(triageCursor(order, selected, hint));
   const current = $derived(draft?.item ?? filtered[index]);
-  const assistant = useAssistant();
   const image = useDatasetMedia(() => gallery ? null : ownerId);
-  $effect(() => {
-    if (gallery) return;
-    return assistant.setContext({dataset_id:ownerId,stage:"tag",viewing_id:current?.asset_id});
-  });
   const latest = $derived(draft ? items?.find((item) => item.asset_id === draft?.item.asset_id) : undefined);
   const changed = $derived(!!draft && (conflict || latest?.version !== draft.item.version));
   const text = $derived(draft?.text ?? current?.text ?? "");
@@ -151,6 +154,7 @@
           <Button variant="outline" size="xs" onclick={() => (dialog = "batch")} data-testid="prose-batch">{m.prose_batch()}</Button>
         {/if}
         {#if !gallery}
+          <Button variant="outline" size="xs" onclick={() => rewriteOpen=true} data-testid="rewrite-open">{m.rewrite_open()}</Button>
           <Button variant="outline" size="xs" onclick={() => (dialog = "import")} data-testid="prose-import">{m.prose_import()}</Button>
         {/if}
       </div>
@@ -235,4 +239,9 @@
   <ProseDialog {ownerId} {gallery} items={dialog === "import" ? items ?? [] : targets}
     importing={dialog === "import"} onclose={() => (dialog = null)}
     onwritten={(result) => feedback.written(result, m.prose_written({ count: result.stats.written }))} />
+{/if}
+
+{#if rewriteOpen && session && items}
+  <RewriteDialog {session} {items} {filtered} {current} {pattern} onclose={()=>rewriteOpen=false}
+    onwritten={(result)=>feedback.written(result,m.prose_written({count:result.stats.written}))}/>
 {/if}

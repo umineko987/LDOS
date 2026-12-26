@@ -35,6 +35,8 @@ export const DEFAULT_COLLECT_SITES: readonly CollectSite[] = ["danbooru"];
 
 export const MOTION_STORAGE_KEY = "ldos.motion";
 export const DENSITY_STORAGE_KEY = "ldos.density";
+const TUTORIAL_KEY = "ldos.tutorial";
+const TEXT_PREFERENCES_KEY = "ldos.ai.includeTextPreferences";
 
 export const DEFAULT_PREFERENCES: Preferences = Object.freeze({ motion: "system", density: "compact", renderer: "auto" });
 
@@ -72,6 +74,26 @@ function write(storage: PreferenceStorage | null, key: string, value: string): v
   }
 }
 
+// Only the default choice is stored here. Instructions stay in the local database.
+export function readTextPreferencesEnabled(storage: PreferenceStorage | null = browserStorage()): boolean {
+  if (!storage) return false;
+  try {
+    const value = storage.getItem(TEXT_PREFERENCES_KEY);
+    return value === null || value === "on";
+  } catch {
+    return false;
+  }
+}
+export function writeTextPreferencesEnabled(enabled: boolean, storage: PreferenceStorage | null = browserStorage()): void {
+  write(storage, TEXT_PREFERENCES_KEY, enabled ? "on" : "off");
+}
+
+// 首次成功加载首页或手动打开教程时记录。不能持久化时只保留手动入口。
+export function takeFirstHomeVisit(storage: PreferenceStorage | null = browserStorage()): boolean {
+  if (!storage || read(storage, TUTORIAL_KEY) !== null) return false;
+  write(storage, TUTORIAL_KEY, "seen");
+  return read(storage, TUTORIAL_KEY) === "seen";
+}
 export function readPreferences(storage: PreferenceStorage | null = browserStorage()): Preferences {
   return Object.freeze({
     motion: parseMotion(read(storage, MOTION_STORAGE_KEY)),

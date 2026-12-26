@@ -18,6 +18,7 @@
     block = true,
     ready = $bindable(false),
     title,
+    optionalHint,
     children,
     class: className,
   }: {
@@ -27,6 +28,7 @@
     /** 只读输出：所有 key 都已安装。 */
     ready?: boolean;
     title?: string;
+    optionalHint?: string;
     children?: Snippet;
     class?: string;
   } = $props();
@@ -58,9 +60,9 @@
     <div class="flex items-center gap-3">
       <div class="flex min-w-0 flex-1 flex-col">
         <h2 id="model-gate-title" class="text-sm font-semibold">{title ?? m.models_gate_title()}</h2>
-        <p class="text-xs text-fg3">{m.models_gate_body()}</p>
+        <p class="text-xs leading-5 text-fg2">{optionalHint ?? m.models_gate_body()}</p>
       </div>
-      <InstallButton {installer} keys={missing} label={m.models_install_all()} variant="primary" />
+      <InstallButton {installer} keys={missing} label={m.models_install_all()} variant={optionalHint ? "outline" : "primary"} />
     </div>
     <ul class="flex flex-col border-t border-line">
       {#each rows as row (row.key)}

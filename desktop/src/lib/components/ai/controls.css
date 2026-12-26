@@ -10,8 +10,6 @@
   .ai-form :where(input[type="checkbox"], input[type="radio"], input[type="range"]) { accent-color: var(--gold); }
   .ai-form label:has(> input[type="checkbox"], > input[type="radio"]) { display: flex; align-items: center; gap: 6px; }
   .ai-field { display: flex; min-width: 0; flex-direction: column; gap: 5px; color: var(--fg2); font-size: 12px; }
-  .ai-code { background: var(--bg0); border: 1px solid var(--line); border-radius: 6px; font: 11px/1.6 var(--font-mono);
-    max-height: 17rem; overflow: auto; padding: 8px; color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere; }
   .ai-disclosure > summary { color: var(--fg2); cursor: pointer; font-size: 12px; padding-block: 6px; overflow-wrap: anywhere; }
   .ai-disclosure > summary:hover { color: var(--fg); }
   .ai-disclosure > summary::marker { color: var(--fg3); }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
@@ -11,6 +11,7 @@
   import { useApi } from "#lib/api/context.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { recommendDatasetAnchors, type AnchorRecommendation } from "#lib/api/queries/knowledge.ts";
+  import { diagnosticsConfigQuery } from "#lib/api/queries/system.ts";
   import { useTriageEvents, useTriageSettled } from "#lib/api/queries/triage-live.svelte.ts";
   import {
     CLEAN_REASONS,
@@ -95,6 +96,7 @@
     }
   }
 
+  const diagnostics = createQuery(() => diagnosticsConfigQuery(api));
   const summary = createQuery(() => triageSummaryQuery(api, id, "clean"));
   useTriageEvents(() => id, "clean");
   const phase = $derived(triagePhase(summary.data));
@@ -121,8 +123,7 @@
   const runIssue = $derived(
     !anyFilter ? m.clean_need_filter() : filters.filter_character && references.length === 0 ? m.clean_need_references() : null,
   );
-  // 没开过滤器时不需要模型（runIssue 会拦住运行）。
-  const canRun = $derived(runIssue === null && (modelKeys.length === 0 || modelsReady));
+  const canRun = $derived(runIssue === null && modelsReady && diagnostics.data?.dedupEnabled === true);
 
   const runBody = $derived<StageRunRequest>({
     options: { ...filters, reference_asset_ids: filters.filter_character ? references : [] },
@@ -198,11 +199,24 @@
     ...CLEAN_REASONS.map((value) => ({ value, label: reasonLabels[value]() })),
   ]);
 
-  const assistant = useAssistant();
-  $effect(() => assistant.setContext({ dataset_id:id, stage:"clean", name:dataset.name,
-    viewing_id: viewerItems[triage.item]?.id,
-    asset_ids: viewerItems.length ? viewerItems.map(v => v.id) : undefined,
-  }));
+  const workspace = useWorkspace();
+  // Navigate by asset ID without changing any review decision.
+  $effect(() => {
+    const req = workspace.request;
+    if (req?.to !== "clean" || req.dataset !== id || !req.ids?.length || summary.isPending || session.busy) return;
+    if (reason !== "all") { reason = "all"; return; }
+    if (ready && (items.isPending || items.isFetching)) return;
+    const asset = req.ids[0]!;
+    const group = batches.findIndex(row => row.items.includes(asset));
+    if (group < 0 && ready && !items.isError && items.hasNextPage) {
+      void items.fetchNextPage();
+      return;
+    }
+    workspace.request = null;
+    if (!ready || group < 0) { toast.info(m.ai_target_unavailable()); return; }
+    session.dispatch({type:"goto", group});
+    session.dispatch({type:"select", index:batches[group]!.items.indexOf(asset)});
+  });
   const viewerItems = $derived<ViewerItem[]>(
     (batch?.members ?? []).map((member) => ({
       id: member.asset_id,
@@ -305,6 +319,12 @@
     {#if modelKeys.length}
       <ModelGate keys={modelKeys} block={false} bind:ready={modelsReady} title={m.clean_models_title()} />
     {/if}
+    {#if diagnostics.isError || diagnostics.data?.dedupEnabled === false}
+      <div class="flex items-center gap-2 text-xs text-warn" role="alert">
+        <span>{diagnostics.isError ? m.dedup_model_status_unknown() : m.triage_disabled()}</span>
+        <Button size="xs" variant="outline" onclick={() => diagnostics.refetch()}>{m.common_retry()}</Button>
+      </div>
+    {/if}
     {#if runIssue}<p class="text-xs text-warn" role="status" data-testid="clean-run-issue">{runIssue}</p>{/if}
   </div>
 {/snippet}
@@ -363,9 +383,12 @@
       {#if finished}
         <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="clean-done">
           <span class="font-medium text-ok">{m.clean_done_title()}</span>
-          <span class="text-fg2">{m.triage_done_body()}</span>
+          {#if counts}
+            {@const removed = counts.rejected + counts.automatic_excluded}
+            <span class="text-fg2">{m.triage_done_body({ kept: counts.input - removed, removed })}</span>
+          {/if}
           <span class="grow"></span>
-          <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/dedup`}>{m.clean_next_stage()}<ArrowRightIcon /></Button>
+          <Button variant="primary" size="sm" href={`#/datasets/${encodeURIComponent(id)}/dedup`}>{m.clean_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
       <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="clean-deckbar">
@@ -379,8 +402,9 @@
         <Button variant="ghost" size="sm" onclick={() => session.undo()} disabled={session.undoing} data-testid="clean-undo">
           <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
         </Button>
-        <Button variant="primary" size="sm" onclick={() => session.adopt()} disabled={!batch || session.undoing} data-testid="clean-adopt">
-          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">Enter</Kbd>
+        <Button variant={finished ? "outline" : "primary"} size="sm" onclick={() => session.adopt()}
+          disabled={!batch || session.undoing || (finished && status === "decided")} data-testid="clean-adopt">
+          {finished ? m.triage_update() : m.triage_adopt()} <Kbd class="border-current/25 bg-transparent text-current shadow-none">Enter</Kbd>
         </Button>
       </div>
       <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>

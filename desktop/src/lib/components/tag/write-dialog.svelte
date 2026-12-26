@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
+  import { isApiError } from "#lib/api/errors.ts";
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import type { CaptionBatchResult, CaptionsFromTaggerRequest } from "#lib/api/queries/captions.ts";
   import TagDiff from "#lib/components/captions/tag-diff.svelte";
@@ -16,11 +17,15 @@
     request: CaptionsFromTaggerRequest | null;
     /** asset_id → 文件名，样例里显示。 */
     nameOf: (assetId: string) => string;
+    refresh: () => Promise<void>;
     preview: (request: CaptionsFromTaggerRequest) => Promise<CaptionBatchResult>;
     apply: (request: CaptionsFromTaggerRequest) => Promise<void>;
   }
 
-  let { open = $bindable(), request, nameOf, preview, apply }: Props = $props();
+  let { open = $bindable(), request, nameOf, refresh, preview, apply }: Props = $props();
+
+  let previewed = $state.raw<CaptionsFromTaggerRequest | null>(null);
+  let refreshed = $state(false);
 
   let result = $state.raw<CaptionBatchResult | null>(null);
   let error = $state<string | null>(null);
@@ -29,17 +34,33 @@
   let token = 0;
 
   const changes = $derived(result ? result.stats.changed + result.stats.new : 0);
+  const stale = $derived(result !== null && request !== previewed);
 
   useOverlay(() => open, { id: "tag-write" });
 
-  async function load(body: CaptionsFromTaggerRequest) {
+  async function load(renew = false) {
     const current = ++token;
     loading = true;
     error = null;
     result = null;
+    previewed = null;
     try {
+      if (renew) await refresh();
+      if (current !== token) return;
+      const body = request;
+      if (!body) {
+        error = m.tag_write_unavailable();
+        return;
+      }
       const next = await preview(body);
-      if (current === token) result = next;
+      if (current !== token) return;
+      if (!next.preview_token) {
+        error = m.tag_write_unavailable();
+        return;
+      }
+      previewed = body;
+      result = next;
+      refreshed = renew;
     } catch (failure) {
       if (current === token) error = apiErrorMessage(failure);
     } finally {
@@ -48,28 +69,38 @@
   }
 
   $effect(() => {
-    if (!open || !request) return;
-    const body = request;
-    untrack(() => void load(body));
+    if (!open) return;
+    untrack(() => void load());
+    return () => {
+      ++token;
+      previewed = null;
+      result = null;
+    };
   });
 
   async function confirm() {
-    if (!request || !result || applying || changes === 0) return;
+    if (stale || !previewed || !result?.preview_token || applying || changes === 0) return;
+    const current = token;
     applying = true;
     error = null;
     try {
-      await apply(request);
-      open = false;
+      await apply({ ...previewed, preview_token: result.preview_token });
+      if (current === token) open = false;
     } catch (failure) {
-      error = apiErrorMessage(failure);
+      if (current !== token) return;
+      if (isApiError(failure) && failure.code === "tagger_preview_changed") {
+        await load(true);
+      } else {
+        error = apiErrorMessage(failure);
+      }
     } finally {
       applying = false;
     }
   }
 </script>
 
-<Dialog.Root bind:open>
-  <Dialog.Content class="sm:max-w-[560px]" data-testid="tag-write-dialog">
+<Dialog.Root {open} onOpenChange={(next) => { if (!applying) open = next; }}>
+  <Dialog.Content class="top-1/2 flex max-h-[calc(100vh-32px)] -translate-y-1/2 flex-col sm:max-w-[560px]" data-testid="tag-write-dialog">
     <Dialog.Header>
       <Dialog.Title>{m.tag_write_title()}</Dialog.Title>
       <Dialog.Description>{m.tag_write_hint()}</Dialog.Description>
@@ -79,6 +110,11 @@
       <p class="text-xs text-fg3" role="status">{m.tag_write_loading()}</p>
     {:else if result}
       {@const stats = result.stats}
+      {#if stale && !applying}
+        <p class="text-xs text-warn" role="alert">{m.tag_write_stale()}</p>
+      {:else if refreshed}
+        <p class="text-xs text-warn" role="status">{m.tag_write_refreshed()}</p>
+      {/if}
       <p class="text-sm text-fg" data-testid="tag-write-stats" data-changes={changes}>
         {m.tag_write_stats({ changed: changes, total: stats.total })}
       </p>
@@ -102,10 +138,14 @@
     {#if error}<p class="text-xs text-danger" role="alert">{error}</p>{/if}
 
     <Dialog.Footer>
-      <Button variant="ghost" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-      <Button variant="primary" disabled={!result || changes === 0 || applying} onclick={confirm} data-testid="tag-write-apply">
-        {changes ? m.tag_write_apply() : m.tag_write_nothing()}
-      </Button>
+      <Button variant="ghost" disabled={applying} onclick={() => (open = false)}>{m.common_cancel()}</Button>
+      {#if stale || error}
+        <Button variant="outline" disabled={applying} onclick={() => load(true)}>{m.tag_sync_review_retry()}</Button>
+      {:else}
+        <Button variant="primary" disabled={!result?.preview_token || changes === 0 || applying} onclick={confirm} data-testid="tag-write-apply">
+          {loading || changes ? m.tag_write_apply() : m.tag_write_nothing()}
+        </Button>
+      {/if}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

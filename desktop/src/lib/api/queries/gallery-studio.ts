@@ -60,6 +60,24 @@ export function galleryStudioDirectoryQuery(api: Api, directoryId: string) {
   });
 }
 
+// Only the backend can verify that the original output directory is still in place.
+export function galleryStudioExportQuery(api: Api, exportId: string) {
+  return queryOptions({
+    queryKey: [...libraryKeys.all, "studio-export", exportId] as const,
+    enabled: Boolean(exportId),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const record = await data(api.client.GET("/api/v1/exports/{export_id}", {
+        params: { path: { export_id: exportId } },
+        signal,
+      }));
+      return record.export_id === exportId && record.status === "succeeded" ? record.gallery_location ?? null : null;
+    },
+  });
+}
+
 export function galleryCaptionBatchesQuery(api: Api, sourceId: string, track: CaptionTrack = "tags") {
   return queryOptions({
     queryKey: galleryStudioKeys.batches(sourceId, track),

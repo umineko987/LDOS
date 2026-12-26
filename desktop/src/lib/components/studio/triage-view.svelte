@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Brush from "@lucide/svelte/icons/brush";
   import CheckIcon from "@lucide/svelte/icons/check";
   import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
@@ -27,6 +28,7 @@
     src,
     saving,
     addInput = $bindable(null),
+    onrepair,
     onedit,
     onapprove,
     ontrash,
@@ -42,6 +44,7 @@
     src: string;
     saving: boolean;
     addInput?: HTMLInputElement | null;
+    onrepair?: () => void;
     onedit: (tags: string[]) => Promise<boolean> | void;
     onapprove?: () => void;
     ontrash?: () => void;
@@ -151,6 +154,9 @@
         <ChevronRightIcon />
       </Button>
       <span class="ml-auto"></span>
+      {#if onrepair}
+        <Button variant="outline" size="sm" disabled={saving} onclick={onrepair} data-testid="studio-triage-edit"><Brush />{m.dark_edit()}</Button>
+      {/if}
       {#if ontrash}
         <Button variant="outline" size="sm" disabled={saving} onclick={ontrash} data-testid="studio-gallery-trash">
           <Trash2Icon data-icon="inline-start" />{m.studio_gallery_trash()} <Kbd>Del</Kbd>

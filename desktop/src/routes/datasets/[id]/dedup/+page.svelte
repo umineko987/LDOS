@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { tick } from "svelte";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
   import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
@@ -44,11 +45,9 @@
   const dataset = useDataset();
   const id = $derived(dataset.id);
 
-  const SIMILARITY_MODELS = ["sscd", "dino"] as const;
   /** 焦点离已加载的末尾还剩这么几组时拉下一页。 */
   const PREFETCH = 3;
 
-  let similarityReady = $state(false);
   let exactDedup = $state(true);
   let compressionDedup = $state(true);
   let similarityGroups = $state(true);
@@ -59,23 +58,29 @@
   let viewerIndex = $state(0);
   let deck = $state<ReturnType<typeof CompareDeck>>();
 
-  const models = createQuery(() => modelsQuery(api));
   const diagnostics = createQuery(() => diagnosticsConfigQuery(api));
+  const models = createQuery(() => modelsQuery(api));
+  const optionalKeys = $derived([
+    ...(diagnostics.data?.sscdEnabled ? ["sscd"] : []),
+    ...(diagnostics.data?.dinoEnabled ? ["dino"] : []),
+  ]);
   const sscdInstalled = $derived(models.data?.items.some((model) => model.key === "sscd" && model.status === "installed"));
   const dinoInstalled = $derived(models.data?.items.some((model) => model.key === "dino" && model.status === "installed"));
-  const canCompression = $derived(sscdInstalled === true && diagnostics.data?.sscdEnabled !== false);
-  const canSimilarity = $derived(dinoInstalled === true && diagnostics.data?.dinoEnabled !== false);
+  const canCompression = $derived(sscdInstalled === true && diagnostics.data?.sscdEnabled === true);
+  const canSimilarity = $derived(dinoInstalled === true && diagnostics.data?.dinoEnabled === true);
   const effectiveCompression = $derived(canCompression && compressionDedup);
   const effectiveSimilarity = $derived(canSimilarity && similarityGroups);
-  const canRunDedup = $derived(exactDedup || effectiveCompression || effectiveSimilarity);
+  const checks = $derived([
+    ...(exactDedup ? [m.dedup_check_exact()] : []),
+    ...(effectiveCompression ? [m.dedup_check_compression()] : []),
+    ...(effectiveSimilarity ? [m.dedup_check_similarity()] : []),
+  ]);
+  const canRunDedup = $derived(diagnostics.data?.dedupEnabled === true && checks.length > 0);
   const sscdIssue = $derived(
-    diagnostics.data?.sscdEnabled === false ? m.dedup_sscd_disabled()
-      : sscdInstalled === false ? m.dedup_sscd_missing()
-      : !diagnostics.data || sscdInstalled === undefined ? m.dedup_model_status_unknown() : null,
+    diagnostics.data?.sscdEnabled === false ? m.dedup_sscd_disabled() : sscdInstalled === false ? m.dedup_sscd_missing() : null,
   );
   const dinoIssue = $derived(
-    dinoInstalled === false ? m.dedup_run_basic_only()
-      : diagnostics.data?.dinoEnabled === false ? m.dedup_dino_disabled() : null,
+    diagnostics.data?.dinoEnabled === false ? m.dedup_dino_disabled() : dinoInstalled === false ? m.dedup_run_basic_only() : null,
   );
 
   const summary = createQuery(() => triageSummaryQuery(api, id, "dedup"));
@@ -119,11 +124,36 @@
     if (triage.group >= groups.length - PREFETCH && manual.hasNextPage && !manual.isFetchingNextPage) void manual.fetchNextPage();
   });
 
-  const assistant = useAssistant();
-  $effect(() => assistant.setContext({ dataset_id:id, stage:"dedup", name:dataset.name,
-    viewing_id: viewerItems[triage.item]?.id,
-    asset_ids: viewerItems.length ? viewerItems.map(v => v.id) : undefined,
-  }));
+  const workspace = useWorkspace();
+  // Navigate by asset ID without changing any review decision.
+  $effect(() => {
+    const req = workspace.request;
+    if (req?.to !== "dedup" || req.dataset !== id || !req.ids?.length || summary.isPending || session.busy) return;
+    const automaticGroup = req.automatic;
+    const mode = automaticGroup ? "auto" : "deck";
+    if (view !== mode) { view = mode; return; }
+    const query = automaticGroup ? automatic : manual;
+    if (ready && (query.isPending || query.isFetching)) return;
+    const asset = req.ids[0];
+    const groupIndex = (automaticGroup ? autoGroups : groups).findIndex(row => row.members.some(member => member.asset_id === asset));
+    if (groupIndex < 0 && ready && !query.isError && query.hasNextPage) {
+      void query.fetchNextPage();
+      return;
+    }
+    workspace.request = null;
+    if (!ready || groupIndex < 0) { toast.info(m.ai_target_unavailable()); return; }
+    if (!automaticGroup) {
+      session.dispatch({type:"goto", group:groupIndex});
+    } else {
+      const groupId = autoGroups[groupIndex]?.group_id;
+      void tick().then(() => {
+        const section = [...document.querySelectorAll<HTMLElement>('[data-testid="dedup-auto-group"]')]
+          .find(row => row.dataset.group === groupId);
+        section?.focus({preventScroll:true});
+        section?.scrollIntoView({block:"center"});
+      });
+    }
+  });
   const viewerItems = $derived<ViewerItem[]>(
     (group?.members ?? []).map((member) => ({
       id: member.asset_id,
@@ -198,7 +228,7 @@
       <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_exact_hint()}</p>
     </div>
     <div class="flex flex-col gap-0.5">
-      <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+      <label class="flex items-center gap-2 {canCompression ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
         <Checkbox
           checked={effectiveCompression}
           disabled={!canCompression}
@@ -210,7 +240,7 @@
       <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_compression_hint()}</p>
     </div>
     <div class="flex flex-col gap-0.5">
-      <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3 opacity-60'}">
+      <label class="flex items-center gap-2 {canSimilarity ? 'cursor-pointer text-fg' : 'cursor-not-allowed text-fg3'}">
         <Checkbox
           checked={effectiveSimilarity}
           disabled={!canSimilarity}
@@ -221,17 +251,29 @@
       </label>
       <p class="pl-6 text-2xs leading-4 text-fg3">{m.dedup_option_similarity_hint()}</p>
     </div>
+    {#if optionalKeys.length}
+      <ModelGate keys={optionalKeys} block={false} title={m.dedup_models_title()} optionalHint={m.dedup_models_hint()} />
+    {/if}
+    {#if diagnostics.isError || diagnostics.data?.dedupEnabled === false}
+      <div class="flex items-center gap-2 text-warn" role="alert">
+        <span>{diagnostics.isError ? m.dedup_model_status_unknown() : m.triage_disabled()}</span>
+        <Button size="xs" variant="outline" onclick={() => diagnostics.refetch()}>{m.common_retry()}</Button>
+      </div>
+    {:else if diagnostics.data}
+      {#if sscdIssue || dinoIssue}
+        <div class="text-fg2" data-testid="dedup-model-capabilities">
+          {#if sscdIssue}<p>{sscdIssue}</p>{/if}
+          {#if dinoIssue}<p>{dinoIssue}</p>{/if}
+        </div>
+      {/if}
+      <p class="font-medium text-fg" role="status" data-testid="dedup-checks">
+        {checks.length ? m.dedup_checks({ checks: checks.join(" · ") }) : m.dedup_need_check()}
+      </p>
+    {/if}
   </div>
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="dedup">
-  <ModelGate keys={SIMILARITY_MODELS} block={false} bind:ready={similarityReady} title={m.dedup_models_title()} class="mx-7 mt-3" />
-  {#if sscdIssue || dinoIssue}
-    <div class="mx-7 mt-2 text-xs text-warn" role="status" data-testid="dedup-model-capabilities">
-      {#if sscdIssue}<p>{sscdIssue}</p>{/if}
-      {#if dinoIssue}<p>{dinoIssue}</p>{/if}
-    </div>
-  {/if}
 
   {#if !ready || summary.isError || configuring}
     <TriageStatus
@@ -253,7 +295,7 @@
     <div class="flex h-10 flex-none items-center gap-3 border-b border-line bg-bg1/30 px-7" data-testid="dedup-toolbar">
       <Segmented
         options={[
-          { value: "deck", label: m.dedup_view_deck({ count: counts?.groups ?? 0 }) },
+          { value: "deck", label: m.dedup_view_deck({ count: counts?.pending_groups ?? 0 }) },
           { value: "auto", label: m.dedup_view_auto({ count: counts?.automatic_excluded ?? 0 }) },
         ]}
         value={view}
@@ -283,7 +325,7 @@
           <span class="text-xs text-fg3">{m.dedup_auto_empty()}</span>
         {/if}
         {#each autoGroups as auto (auto.group_id)}
-          <section class="flex flex-col gap-2" data-testid="dedup-auto-group">
+          <section class="flex flex-col gap-2" data-testid="dedup-auto-group" data-group={auto.group_id} tabindex="-1">
             <h3 class="text-xs text-fg2">
               {auto.kind === "auto_exact" ? m.dedup_auto_kind_exact() : m.dedup_auto_kind_compression()}
               <span class="text-fg3 tabular-nums">· {m.dedup_images({ count: auto.members.length })}</span>
@@ -337,9 +379,12 @@
       {#if finished}
         <div class="flex items-center gap-3 border-b border-ok/25 bg-ok-12/50 px-7 py-2 text-xs" role="status" data-testid="dedup-done">
           <span class="font-medium text-ok">{m.dedup_done_title()}</span>
-          <span class="text-fg2">{m.triage_done_body()}</span>
+          {#if counts}
+            {@const removed = counts.rejected + counts.automatic_excluded}
+            <span class="text-fg2">{m.triage_done_body({ kept: counts.input - removed, removed })}</span>
+          {/if}
           <span class="grow"></span>
-          <Button variant="outline" size="sm" href={`#/datasets/${encodeURIComponent(id)}/tag`}>{m.dedup_next_stage()}<ArrowRightIcon /></Button>
+          <Button variant="primary" size="sm" href={`#/datasets/${encodeURIComponent(id)}/tag`}>{m.dedup_next_stage()}<ArrowRightIcon /></Button>
         </div>
       {/if}
       <div class="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 px-7 pt-2.5 pb-1.5" data-testid="dedup-deckbar">
@@ -355,8 +400,9 @@
         <Button variant="ghost" size="sm" onclick={() => session.undo()} disabled={session.undoing} data-testid="dedup-undo">
           <Undo2Icon />{m.triage_undo()} <Kbd>Z</Kbd>
         </Button>
-        <Button variant="primary" size="sm" onclick={() => session.adopt()} disabled={!group || session.undoing} data-testid="dedup-adopt">
-          {m.triage_adopt()} <Kbd class="border-gold-ink/25 bg-transparent text-current shadow-none">Enter</Kbd>
+        <Button variant={finished ? "outline" : "primary"} size="sm" onclick={() => session.adopt()}
+          disabled={!group || session.undoing || (finished && status === "decided")} data-testid="dedup-adopt">
+          {finished ? m.triage_update() : m.triage_adopt()} <Kbd class="border-current/25 bg-transparent text-current shadow-none">Enter</Kbd>
         </Button>
       </div>
       <div class="px-7 pb-2"><GroupStrip state={triage} ongoto={(index) => session.dispatch({ type: "goto", group: index })} /></div>

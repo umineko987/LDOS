@@ -51,7 +51,6 @@ const TONES: Readonly<Record<string, Tone>> = {
 };
 
 const KINDS: Readonly<Record<string, () => string>> = {
-  agent: m.ai_title,
   "atlas.run": m.jobs_kind_atlas_run,
   "captions.undo": m.jobs_kind_captions_undo,
   "captions.write": m.jobs_kind_captions_write,

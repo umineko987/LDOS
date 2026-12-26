@@ -1,6 +1,6 @@
 <script lang="ts">
-  import MessageIcon from "@lucide/svelte/icons/message-square-text";
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import InspectionIcon from "@lucide/svelte/icons/stethoscope";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import ActivityIcon from "@lucide/svelte/icons/activity";
   import CommandIcon from "@lucide/svelte/icons/command";
   import ImagesIcon from "@lucide/svelte/icons/images";
@@ -25,7 +25,7 @@
   import { useShell } from "./shell-state.svelte.ts";
 
   const shell = useShell();
-  const assistant = useAssistant();
+  const workspace = useWorkspace();
   const keymap = useKeymap();
   const jobs = useJobs();
   const section = $derived(sectionOf(page.route.id));
@@ -116,14 +116,13 @@
         {link.label()}
       </NavItem>
     {/each}
-    <button type="button" data-nav="assistant" title={m.ai_toggle()} aria-expanded={assistant.open}
-      onclick={() => assistant.toggle()}
+    <button type="button" data-nav="inspection" title={m.ai_toggle()} aria-keyshortcuts="Control+i" aria-expanded={workspace.open}
+      onclick={() => workspace.toggle()}
       class="relative flex shrink-0 items-center gap-2.5 rounded-md border border-transparent text-fg2 transition-colors hover:bg-bg2 hover:text-fg aria-expanded:border-line2 aria-expanded:bg-bg2 aria-expanded:text-fg {collapsed ? 'mx-auto size-9 justify-center' : 'h-8 px-2.5'}">
-      <span class="relative flex size-4 items-center justify-center"><MessageIcon class="size-3.5" />
-        {#if assistant.notify}<span class="absolute -top-1 -right-1 size-1.5 rounded-full bg-warn"></span>{/if}
+      <span class="relative flex size-4 items-center justify-center"><InspectionIcon class="size-3.5" />
       </span>
-      <span class={collapsed ? "sr-only" : "shrink-0 whitespace-nowrap"}>{m.ai_title()}</span>
-      {#if !collapsed}<KbdGroup class="ml-auto"><Kbd class="px-1 text-[10px]">{formatChord("mod+shift+a", keymap.isMac).join("+")}</Kbd></KbdGroup>{/if}
+      <span class={collapsed ? "sr-only" : "shrink-0 whitespace-nowrap"}>{m.ai_diagnostics()}</span>
+      {#if !collapsed}<KbdGroup class="ml-auto"><Kbd class="px-1 text-[10px]">{formatChord("mod+i", keymap.isMac).join("+")}</Kbd></KbdGroup>{/if}
     </button>
     {#if collapsed}
       <div class="mx-2 my-2 h-px bg-line"></div>

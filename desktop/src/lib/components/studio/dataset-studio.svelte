@@ -1,6 +1,9 @@
 <script lang="ts">
   import { useQueryClient } from "@tanstack/svelte-query";
-  import { setContext } from "svelte";
+  import { useWorkspace } from "../ai/workspace.svelte.ts";
+  import { localDecisions } from "./text-tools.ts";
+  import TagAudit from "./tag-audit.svelte";
+  import { setContext, untrack } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { useApi } from "#lib/api/context.ts";
@@ -20,7 +23,6 @@
     datasetKeys,
     decideMembers,
     updateDataset,
-    type DatasetDetail,
     type DatasetKind,
   } from "#lib/api/queries/datasets.ts";
   import {
@@ -33,26 +35,23 @@
     type KnowledgeResolvedTag,
   } from "#lib/api/queries/knowledge-studio.ts";
   import { useCaptionFeedback } from "#lib/components/captions/batch-feedback.svelte.ts";
-  import { dedupe, normalizeTag, type CaptionOp, type CategoryLookup } from "#lib/domain/captions.ts";
-  import type { CandidateScoreRow, SubThresholdRepairItem } from "#lib/domain/distill.ts";
+  import { frequencyScope, matchingIds, dedupe, normalizeTag, type CaptionOp, type CategoryLookup } from "#lib/domain/captions.ts";
+  import { distillSemanticTags, type CandidateScoreRow, type DistillInputTag, type SubThresholdRepairItem } from "#lib/domain/distill.ts";
   import type { CharacterPriorProfile, KnowledgeLookup, LoraSlot } from "#lib/domain/knowledge-types.ts";
   import { estimateClipTokens, PREFLIGHT_CLIP_TOKEN_LIMIT } from "#lib/domain/preflight.ts";
   import {
     blacklistOf,
-    EMPTY_DRAFT,
-    expectedVersions,
     toggleBlacklist,
     withBlacklist,
-    type OpDraft,
   } from "#lib/domain/studio.ts";
   import { primaryTargetEntity, readTrainingBrief, type TrainingBrief } from "#lib/domain/training-brief.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   import CaptionStudio, { type StudioItem } from "./caption-studio.svelte";
-  import { setDistillContext } from "./distill-context.ts";
+  import { setDistillContext, type DistillScope } from "./distill-context.ts";
   import { createGalleryReviewActions } from "./gallery-studio-state.ts";
   import OpDialog from "./op-dialog.svelte";
-  import { primaryOtherName, quoteSearchTag } from "./semantic-helpers.ts";
+  import { primaryOtherName } from "./semantic-helpers.ts";
   import SubThresholdRepairDialog, { type RepairCandidateAsset } from "./sub-threshold-repair-dialog.svelte";
 
   interface QueryLike<T> {
@@ -105,7 +104,6 @@
 
   let saving = $state(false);
   let canUndo = $state(false);
-  let studioSearch = $state("");
   const actions = createGalleryReviewActions((busy) => (saving = busy), (available) => (canUndo = available));
   const feedback = useCaptionFeedback(() => datasetId, { runUndo: actions.run });
 
@@ -113,43 +111,84 @@
   const itemById = $derived(new Map(items.map((item) => [item.asset_id, item])));
   const effectiveTrigger = $derived(triggerWord || captions.data?.list.trigger_word || "");
   const effectiveBrief = $derived(brief ?? readTrainingBrief(datasetConfig));
-  const overTokenBudget = $derived(
-    items.some((item) => estimateClipTokens(item.tags) > PREFLIGHT_CLIP_TOKEN_LIMIT),
-  );
   const nameOf = (assetId: string) => itemById.get(assetId)?.name ?? assetId;
 
+  const workspace=useWorkspace();
+  const session=untrack(()=>workspace.textTools(datasetId));
+  let auditOpen=$state(false);
+  $effect(()=>{
+    const req=workspace.request;
+    if(req?.dataset===datasetId && req.to==="audit" && !saving){workspace.request=null;auditOpen=true;}
+  });
+
+  function buildScope(rows: readonly StudioItem[]): DistillScope {
+    const { table, idsByTag } = frequencyScope(rows, { triggerWord: effectiveTrigger, categoryOf });
+    const entries: DistillInputTag[] = [];
+    if (table.trigger) entries.push({ ...table.trigger, category: "character" });
+    for (const { category, rows } of table.groups) {
+      for (const row of rows) entries.push({ ...row, category });
+    }
+    const members = candidateScores?.length && rows !== items
+      ? new Set(rows.map((item) => item.asset_id))
+      : itemById;
+    return {
+      table, idsByTag, entries,
+      captions: rows.map((item) => item.text || item.tags.join(", ")),
+      candidateScores: candidateScores?.filter((row) => members.has(row.assetId)) ?? null,
+      overTokenBudget: rows.some((item) => estimateClipTokens(item.tags) > PREFLIGHT_CLIP_TOKEN_LIMIT),
+    };
+  }
+
+  function summarize({ table, entries, captions, candidateScores, overTokenBudget }: DistillScope) {
+    if (!datasetKind) return null;
+    return distillSemanticTags({
+      kind: datasetKind, total: table.total, entries, captions, brief: effectiveBrief, triggerWord: effectiveTrigger,
+      blacklist, knowledge, characterPrior, clusterOf, candidateScores, activeThreshold, overTokenBudget,
+    });
+  }
+
+  // The audit always reviews the dataset, even when opened from a filtered result.
+  const datasetScope = $derived(buildScope(items));
+  const datasetSummary = $derived(summarize(datasetScope));
+  const rules = $derived(localDecisions(datasetSummary));
   let pendingBlacklist = $state.raw<readonly string[] | null>(null);
   let blacklistEpoch = 0;
-  let blacklistFlushScheduled = false;
-  let blacklistInFlight = Promise.resolve();
+  let blacklistInFlight = Promise.resolve(true);
   const blacklist = $derived(pendingBlacklist ?? blacklistOf(datasetConfig));
 
   function commitBlacklist(next: readonly string[]) {
     const current = pendingBlacklist ?? blacklistOf(datasetConfig);
-    if (next.length === current.length && next.every((item, index) => item === current[index])) return;
+    if (next.length === current.length && next.every((item, index) => item === current[index])) return Promise.resolve(true);
+    if (next.length > 500) { toast.error(m.audit_over_limit()); return Promise.resolve(false); }
+    // A queued click is based on the preceding local click, never on a newly
+    // fetched snapshot whose changes the user could not have seen.
+    const queued = !!pendingBlacklist;
+    const base = pendingBlacklist ? withBlacklist(datasetConfig,pendingBlacklist) : datasetConfig ?? {};
     pendingBlacklist = next;
-    blacklistEpoch += 1;
-    if (blacklistFlushScheduled) return;
-    blacklistFlushScheduled = true;
-    queueMicrotask(() => {
-      blacklistFlushScheduled = false;
-      const target = pendingBlacklist;
-      if (!target) return;
-      const snapshotEpoch = blacklistEpoch;
-      const ownerId = datasetId;
-      blacklistInFlight = blacklistInFlight.then(async () => {
-        try {
-          const latestDetail = client.getQueryData<DatasetDetail>(datasetKeys.detail(ownerId));
-          const updated = await updateDataset(api, ownerId, { config: withBlacklist(latestDetail?.config ?? datasetConfig, target) });
-          client.setQueryData(datasetKeys.detail(ownerId), updated);
-          void client.invalidateQueries({ queryKey: datasetKeys.list() });
-          if (blacklistEpoch === snapshotEpoch) pendingBlacklist = null;
-        } catch (error) {
-          if (blacklistEpoch === snapshotEpoch) pendingBlacklist = null;
-          toast.error(m.studio_blacklist_failed({ reason: apiErrorMessage(error) }));
+    const epoch = ++blacklistEpoch;
+    const ownerId = datasetId;
+    blacklistInFlight = blacklistInFlight.then(async (ok) => {
+      try {
+        if (queued && !ok) return false;
+        const updated = await updateDataset(api, ownerId, { config: withBlacklist(base, next), expected_config: base });
+        client.setQueryData(datasetKeys.detail(ownerId), updated);
+        void client.invalidateQueries({ queryKey: datasetKeys.list() });
+        void client.invalidateQueries({ queryKey: captionKeys.batches(ownerId) });
+        const batch = updated.blacklist_batch_id;
+        if (batch) {
+          actions.remember({kind:"caption",batchId:batch});
+          toast.success(m.text_ai_saved(),{position:"bottom-left",action:{label:m.captions_undo(),onClick:()=>void feedback.undo(batch)}});
         }
-      });
+        return true;
+      } catch (error) {
+        void client.invalidateQueries({queryKey:datasetKeys.detail(ownerId)});
+        toast.error(m.studio_blacklist_failed({reason:apiErrorMessage(error)}));
+        return false;
+      } finally {
+        if (blacklistEpoch === epoch) pendingBlacklist = null;
+      }
     });
+    return blacklistInFlight;
   }
 
   function toggleBlacklisted(tag: string) {
@@ -158,63 +197,38 @@
   }
 
   function addBlacklistTags(tags: readonly string[]) {
-    const current = pendingBlacklist ?? blacklistOf(datasetConfig);
-    const additions = tags.map((tag) => tag.trim()).filter(Boolean);
-    if (!additions.length) return;
-    commitBlacklist(dedupe([...current, ...additions]));
+    return commitBlacklist(dedupe([...blacklist, ...tags]));
+  }
+
+  function versionsFor(ids: readonly string[]) {
+    const versions: Record<string, string> = {};
+    for (const id of ids) versions[id] = itemById.get(id)!.version;
+    return versions;
   }
 
   let distillOpOpen = $state(false);
-  let distillOpDraft = $state.raw<OpDraft>(EMPTY_DRAFT);
-  let distillOpIds = $state.raw<readonly string[]>([]);
-  let distillOpTargets = $state.raw<readonly StudioItem[]>([]);
-  let distillOpVersions = $state.raw<Record<string, string>>({});
+  let removal = $state.raw<{
+    tags: readonly string[];
+    ids: readonly string[];
+    targets: readonly StudioItem[];
+    versions: Record<string, string>;
+    remember: readonly string[];
+  }>();
 
-  function openDistillBatchRemove(tags: readonly string[]) {
-    const cleaned = dedupe(tags.map((tag) => tag.trim()).filter(Boolean));
-    if (saving || !cleaned.length || !items.length) return;
-    const ids = items.map((item) => item.asset_id);
-    distillOpIds = ids;
-    distillOpTargets = items;
-    distillOpVersions = expectedVersions(items, ids);
-    distillOpDraft = { ...EMPTY_DRAFT, kind: "remove", tags: cleaned.join(", ") };
+  function openDistillBatchRemove(tags: readonly string[], ids: readonly string[], remember: readonly string[] = []) {
+    if (saving || !ids.length) return;
+    removal = { tags, ids, targets: ids.map((id) => itemById.get(id)!), versions: versionsFor(ids), remember };
     distillOpOpen = true;
   }
 
-  function assetIdsCarryingTag(tag: string): string[] {
-    const key = normalizeTag(tag);
-    if (!key) return [];
-    const matched: string[] = [];
-    for (const item of items) {
-      if (item.tags.some((t) => normalizeTag(t) === key)) matched.push(item.asset_id);
-    }
-    return matched;
-  }
-
-  async function replaceDeprecatedAlias(from: string, to: string) {
-    const ids = assetIdsCarryingTag(from);
+  async function applyHygiene(ids: readonly string[], op: CaptionOp, message: (count: number) => string) {
     if (saving || !ids.length) return;
-    const versions = expectedVersions(items, ids);
+    const versions = versionsFor(ids);
     try {
       await actions.run(async () => {
-        const result = await opRequest(ids, { op: "replace", from, to }, versions, false);
+        const result = await opRequest(ids, op, versions, false);
         if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
-        await feedback.written(result, m.studio_hygiene_replace_done({ from, to, count: result.stats.written }));
-      });
-    } catch (error) {
-      toast.error(m.studio_hygiene_op_failed({ reason: apiErrorMessage(error) }));
-    }
-  }
-
-  async function mergeNearSynonym(tag: string, target: string) {
-    const ids = assetIdsCarryingTag(tag);
-    if (saving || !ids.length) return;
-    const versions = expectedVersions(items, ids);
-    try {
-      await actions.run(async () => {
-        const result = await opRequest(ids, { op: "merge", tags: [tag], into: target }, versions, false);
-        if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
-        await feedback.written(result, m.studio_hygiene_merge_done({ tag, target, count: result.stats.written }));
+        await feedback.written(result, message(result.stats.written));
       });
     } catch (error) {
       toast.error(m.studio_hygiene_op_failed({ reason: apiErrorMessage(error) }));
@@ -224,18 +238,8 @@
   let repairOpen = $state(false);
   let activeRepair = $state.raw<SubThresholdRepairItem | null>(null);
 
-  const repairAssets = $derived.by((): RepairCandidateAsset[] => {
-    if (!activeRepair) return [];
-    return activeRepair.missedAssetIds.map((assetId) => {
-      const item = itemById.get(assetId);
-      return {
-        assetId,
-        name: item?.name ?? assetId,
-        score: activeRepair!.scores[assetId] ?? 0,
-        captionPreview: item?.tags.slice(0, 8).join(", ") ?? "",
-      };
-    });
-  });
+  let repairAssets = $state.raw<RepairCandidateAsset[]>([]);
+  let repairVersions: Record<string, string> = {};
 
   const repairOtherName = $derived(
     activeRepair ? primaryOtherName(resolvedByTag.get(normalizeTag(activeRepair.tag)), activeRepair.tag) : null,
@@ -244,12 +248,21 @@
   function openSubThresholdRepair(repair: SubThresholdRepairItem) {
     if (saving || !repair.missedAssetIds.length) return;
     activeRepair = repair;
+    repairVersions = versionsFor(repair.missedAssetIds);
+    repairAssets = repair.missedAssetIds.map((assetId) => {
+      const item = itemById.get(assetId)!;
+      return {
+        assetId, name: item.name, score: repair.scores[assetId]!,
+        captionPreview: item.tags.slice(0, 8).join(", "),
+      };
+    });
     repairOpen = true;
   }
 
   async function confirmSubThresholdRepair(tag: string, assetIds: readonly string[]) {
     if (!assetIds.length) return;
-    const versions = expectedVersions(items, assetIds);
+    const versions: Record<string, string> = {};
+    for (const id of assetIds) versions[id] = repairVersions[id]!;
     const applied = await actions.run(async () => {
       const result = await opRequest(assetIds, { op: "add", tags: [tag], position: "back" }, versions, false);
       if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
@@ -259,14 +272,6 @@
     if (!applied) throw new Error(m.studio_gallery_busy());
   }
 
-  function filterStudioByTag(tag: string) {
-    studioSearch = quoteSearchTag(tag);
-  }
-
-  const EXCLUDE_UNDO_PREFIX = "__ldos_tag_exclude__:";
-  let excludeUndoSeq = 0;
-  const excludedUndoMap = new Map<string, { readonly assetIds: readonly string[]; readonly tag: string }>();
-
   const STUDIO_DISTILL_EXTRAS_KEY = Symbol.for("ldos:studio-distill-extras");
 
   const targetEntityTag = $derived(
@@ -275,90 +280,60 @@
       datasetKind === "style" ? "artist" : datasetKind === "character" ? "character" : undefined,
     )?.canonicalTag ?? null,
   );
-  const captionTexts = $derived(items.map((item) => item.text || item.tags.join(", ")));
 
-  async function restoreExcludedImages(
-    assetIds: readonly string[],
-    tag: string,
-    options?: { readonly lockHeld?: boolean },
-  ): Promise<boolean> {
-    if (!assetIds.length) return false;
-    const execute = async (): Promise<boolean> => {
+  async function refreshDecisions(owner: string) {
+    await Promise.all([
+      invalidateCaptions(client, owner),
+      client.invalidateQueries({ queryKey: datasetKeys.membersAll(owner) }),
+      client.invalidateQueries({ queryKey: datasetKeys.list() }),
+    ]);
+  }
+
+  async function excludeAntiPatternImages(tag: string, ids: readonly string[]) {
+    if (saving || !ids.length) return;
+    const owner = datasetId;
+    // Keep the committed prefix, even on a partial failure. Undo advances only after each successful clear.
+    let excluded = 0;
+    let restored = 0;
+    async function decide(decision: "exclude" | "clear") {
+      const excluding = decision === "exclude";
+      const end = excluding ? ids.length : excluded;
+      let cursor = excluding ? excluded : restored;
       try {
-        for (let start = 0; start < assetIds.length; start += DECISION_BATCH) {
-          const result = await decideMembers(api, datasetId, {
-            stage: "tag",
-            asset_ids: assetIds.slice(start, start + DECISION_BATCH),
-            decision: "clear",
-            reason: "",
+        while (cursor < end) {
+          const chunk = ids.slice(cursor, Math.min(cursor + DECISION_BATCH, end));
+          const result = await decideMembers(api, owner, {
+            stage: "tag", asset_ids: chunk, decision, reason: excluding ? "antipattern" : "",
           });
+          cursor += chunk.length;
+          if (excluding) excluded = cursor;
+          else restored = cursor;
           applyFunnel(client, result.funnel);
         }
-        await Promise.all([
-          invalidateCaptions(client, datasetId),
-          client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
-          client.invalidateQueries({ queryKey: datasetKeys.list() }),
-        ]);
-        toast.success(m.studio_hygiene_exclude_undone({ count: assetIds.length, tag }));
-        return true;
       } catch (error) {
         toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
-        return false;
       }
-    };
-    if (options?.lockHeld) return execute();
-    return (await actions.run(execute)) ?? false;
-  }
-
-  async function handleUndoBatch(batchId: string, options?: { lockHeld?: boolean }): Promise<boolean> {
-    if (batchId.startsWith(EXCLUDE_UNDO_PREFIX)) {
-      const entry = excludedUndoMap.get(batchId);
-      if (!entry) return true;
-      excludedUndoMap.delete(batchId);
-      return restoreExcludedImages(entry.assetIds, entry.tag, options);
     }
-    return feedback.undo(batchId, options);
-  }
 
-  async function excludeAntiPatternImages(tag: string) {
-    const matchedIds = assetIdsCarryingTag(tag);
-    if (saving || !matchedIds.length) return;
-    try {
-      await actions.run(async () => {
-        for (let start = 0; start < matchedIds.length; start += DECISION_BATCH) {
-          const result = await decideMembers(api, datasetId, {
-            stage: "tag",
-            asset_ids: matchedIds.slice(start, start + DECISION_BATCH),
-            decision: "exclude",
-            reason: "antipattern",
-          });
-          applyFunnel(client, result.funnel);
-        }
-        const trimmedSearch = studioSearch.trim();
-        if (trimmedSearch === quoteSearchTag(tag) || trimmedSearch === tag.trim()) {
-          studioSearch = "";
-        }
-        const undoToken = `${EXCLUDE_UNDO_PREFIX}${++excludeUndoSeq}`;
-        excludedUndoMap.set(undoToken, { assetIds: matchedIds, tag });
-        actions.remember({ kind: "caption", batchId: undoToken });
-        await Promise.all([
-          invalidateCaptions(client, datasetId),
-          client.invalidateQueries({ queryKey: datasetKeys.membersAll(datasetId) }),
-          client.invalidateQueries({ queryKey: datasetKeys.list() }),
-        ]);
-        toast.success(m.studio_hygiene_exclude_done({ count: matchedIds.length, tag }), {
-          action: {
-            label: m.captions_undo(),
-            onClick: () => {
-              excludedUndoMap.delete(undoToken);
-              void restoreExcludedImages(matchedIds, tag);
-            },
-          },
-        });
+    async function restore() {
+      const previous = restored;
+      await decide("clear");
+      if (restored !== previous) await refreshDecisions(owner);
+      if (restored !== excluded) return false;
+      toast.success(m.studio_hygiene_exclude_undone({ count: restored, tag }));
+      return true;
+    }
+
+    await actions.run(async () => {
+      await decide("exclude");
+      if (!excluded) return;
+      const step = { kind: "exclude", restore } as const;
+      actions.remember(step);
+      await refreshDecisions(owner);
+      toast.success(m.studio_hygiene_exclude_done({ count: excluded, tag }), {
+        action: { label: m.captions_undo(), onClick: () => void actions.undo(restore, step) },
       });
-    } catch (error) {
-      toast.error(m.studio_hygiene_exclude_failed({ reason: apiErrorMessage(error) }));
-    }
+    });
   }
 
   async function rememberTagPreference(
@@ -451,9 +426,6 @@
   }
 
   setContext(STUDIO_DISTILL_EXTRAS_KEY, {
-    get captions() {
-      return captionTexts;
-    },
     get targetEntityTag() {
       return targetEntityTag;
     },
@@ -477,31 +449,21 @@
     get resolvedByTag() {
       return resolvedByTag;
     },
-    get characterPrior() {
-      return characterPrior;
-    },
-    get clusterOf() {
-      return clusterOf;
-    },
-    get candidateScores() {
-      return candidateScores;
-    },
-    get activeThreshold() {
-      return activeThreshold;
-    },
-    get overTokenBudget() {
-      return overTokenBudget;
-    },
+    scopeFor: (results) => results.length === items.length ? datasetScope : buildScope(results),
+    semanticFor: (scope) => scope.table.total === items.length ? datasetSummary : summarize(scope),
     get saving() {
       return saving;
     },
+    onaudit: () => auditOpen = true,
+    get auditCount() {return session.suggestions?.items.length ?? 0;},
     onaddBlacklist: addBlacklistTags,
     onbatchRemove: openDistillBatchRemove,
-    onreplaceAlias: (from, to) => void replaceDeprecatedAlias(from, to),
-    onmergeSynonym: (tag, target) => void mergeNearSynonym(tag, target),
+    onreplaceAlias: (from, to, ids) => void applyHygiene(ids, { op: "replace", from, to },
+      (count) => m.studio_hygiene_replace_done({ from, to, count })),
+    onmergeSynonym: (tag, target, ids) => void applyHygiene(ids, { op: "merge", tags: [tag], into: target },
+      (count) => m.studio_hygiene_merge_done({ tag, target, count })),
     onopenRepair: openSubThresholdRepair,
-    onfilterTag: filterStudioByTag,
-    onexcludeAntiPattern: (tag) => void excludeAntiPatternImages(tag),
+    onexcludeAntiPattern: excludeAntiPatternImages,
     onoverrideSlot: handleOverrideSlot,
   });
 
@@ -528,10 +490,14 @@
   }
 
   async function applyDistillOp(op: CaptionOp) {
+    const { ids, versions, remember } = removal!;
     const applied = await actions.run(async () => {
-      const result = await opRequest(distillOpIds, op, distillOpVersions, false);
+      const result = await opRequest(ids, op, versions, false);
       if (result.batch_id && result.stats.written > 0) actions.remember({ kind: "caption", batchId: result.batch_id });
       await feedback.written(result, m.studio_op_done({ count: result.stats.written }));
+      if (remember.length && result.stats.written === ids.length) {
+        await rememberTagsPreference(remember, "bind_to_trigger");
+      }
       return true;
     });
     if (!applied) throw new Error(m.studio_gallery_busy());
@@ -540,7 +506,6 @@
 
 <CaptionStudio
   {items}
-  bind:search={studioSearch}
   {onfocusAsset}
   ready={captions.isSuccess}
   error={captions.isError ? captions.error : null}
@@ -566,19 +531,34 @@
   onpreviewOp={(assetIds, op, versions) => opRequest(assetIds, op, versions, true)}
   onapplyOp={(assetIds, op, versions) => opRequest(assetIds, op, versions, false)}
   onwritten={feedback.written}
-  onundoBatch={handleUndoBatch}
+  onundoBatch={feedback.undo}
   onrefresh={() => void invalidateCaptions(client, datasetId)}
 />
 
-<OpDialog
-  bind:open={distillOpOpen}
-  initial={distillOpDraft}
-  targets={distillOpTargets}
-  triggerWord={effectiveTrigger}
-  {nameOf}
-  preview={(op) => opRequest(distillOpIds, op, distillOpVersions, true)}
-  apply={applyDistillOp}
-/>
+{#if auditOpen}
+  <TagAudit {session} idsByTag={datasetScope.idsByTag} {blacklist} {rules} {saving} {targetEntityTag}
+    onclose={()=>auditOpen=false}
+    onfocus={(ids)=>{auditOpen=false;workspace.request={dataset:datasetId,to:"studio",ids};}}
+    onremove={(tags) => {
+      auditOpen = false;
+      openDistillBatchRemove(tags, matchingIds(datasetScope.idsByTag, tags));
+    }}
+    onblacklist={addBlacklistTags}
+    onremember={rememberTagsPreference}/>
+{/if}
+
+{#if removal && distillOpOpen}
+  {@const batch = removal}
+  <OpDialog
+    bind:open={distillOpOpen}
+    removeTags={batch.tags}
+    targets={batch.targets}
+    triggerWord={effectiveTrigger}
+    {nameOf}
+    preview={(op) => opRequest(batch.ids, op, batch.versions, true)}
+    apply={applyDistillOp}
+  />
+{/if}
 
 <SubThresholdRepairDialog
   {datasetId}

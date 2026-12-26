@@ -1,14 +1,26 @@
 import { dedupe, isTagCategory, normalizeTag, parseTagInput, type TagCategory } from "#lib/domain/captions.ts";
 
-export function galleryStudioPath(sourceId: string, directoryId?: string | null): string {
+export function galleryStudioPath(sourceId: string, directoryId?: string | null, exportId?: string): string {
   const path = `/library/${encodeURIComponent(sourceId)}/review`;
-  return directoryId ? `${path}?${new URLSearchParams({ directory: directoryId })}` : path;
+  if (!directoryId) return path;
+  const params = new URLSearchParams({ directory: directoryId });
+  if (exportId) params.set("export", exportId);
+  return `${path}?${params}`;
 }
 
 /** SvelteKit uses hash routing: the scope query lives inside the hash. */
-export function galleryStudioDirectory(hash: string): string | null {
-  return new URLSearchParams(hash.split("?", 2)[1]).get("directory") || null;
+function galleryStudioParams(hash: string) {
+  return new URLSearchParams(hash.split("?", 2)[1]);
 }
+
+export function galleryStudioDirectory(hash: string): string | null {
+  return galleryStudioParams(hash).get("directory") || null;
+}
+
+export function galleryStudioExportId(hash: string): string | null {
+  return galleryStudioParams(hash).get("export") || null;
+}
+
 export type ReviewFilter = "all" | "pending" | "reviewed";
 
 export function matchesReviewFilter(kept: ReadonlySet<string>, filter: ReviewFilter, assetId: string): boolean {
@@ -18,6 +30,7 @@ export function matchesReviewFilter(kept: ReadonlySet<string>, filter: ReviewFil
 export type GalleryUndo =
   | { kind: "keep"; assetIds: readonly string[]; kept: boolean; focusId?: string }
   | { kind: "trash"; assetId: string; operationId: string }
+  | { kind: "exclude"; restore: () => Promise<boolean> }
   | { kind: "caption"; batchId: string; assetId?: string };
 
 /** One write at a time. Failed writes neither add nor consume undo entries. */
@@ -43,12 +56,12 @@ export function createGalleryReviewActions(onBusy: (busy: boolean) => void, onUn
     onUndoAvailable(true);
   }
 
-  async function undo(restore: (step: GalleryUndo) => Promise<boolean | void>) {
+  async function undo(restore: (step: GalleryUndo) => Promise<boolean | void>, step = history.at(-1)) {
     return run(async () => {
-      const last = history.at(-1);
-      if (!last) return false;
-      if (await restore(last) === false) return false;
-      history.pop();
+      if (!step) return false;
+      const index = history.lastIndexOf(step);
+      if (index < 0 || await restore(step) === false) return false;
+      history.splice(index, 1);
       onUndoAvailable(history.length > 0);
       return true;
     });

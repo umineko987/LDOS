@@ -60,7 +60,7 @@
   let removing = $state<LibrarySource | null>(null);
   let deleteFiles = $state(false);
   let removingBusy = $state(false);
-  let trashConflict = $state<{ batches: number; items: number } | null>(null);
+  let trashConflict = $state<{ batches: number; items: number; snapshot: string; mixedSources: boolean; stale: boolean } | null>(null);
 
   let now = $state(Date.now() / 1000);
   onMount(() => {
@@ -178,20 +178,43 @@
 
   async function confirmRemove(trashAction?: TrashUnregisterAction) {
     const source = removing;
-    if (!source || removingBusy) return;
+    const conflict = trashConflict;
+    if (!source || removingBusy || (trashAction && (!conflict || conflict.mixedSources))) return;
     removingBusy = true;
     try {
-      await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles, trashAction);
+      if (trashAction && conflict) {
+        await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles, trashAction, conflict.snapshot);
+      } else {
+        await removeSource(api, source.source_id, source.kind === "crawl_batch" && deleteFiles);
+      }
       removing = null;
       trashConflict = null;
       void invalidateLibrary(client);
       toast.success(m.library_removed({ name: source.display_name }));
     } catch (error) {
-      if (!trashAction && isApiError(error) && error.code === "source_has_trashed_items") {
+      if (isApiError(error) && error.code === "trash_changed") {
+        removing = null;
+        trashConflict = null;
+        void invalidateLibrary(client);
+        toast.error(m.library_remove_trash_reset());
+      } else if (isApiError(error) && error.code === "source_has_trashed_items") {
         const details = error.details && typeof error.details === "object" ? (error.details as Record<string, unknown>) : {};
-        const batches = typeof details.active_batch_count === "number" && details.active_batch_count > 0 ? details.active_batch_count : 1;
-        const items = typeof details.active_item_count === "number" && details.active_item_count > 0 ? details.active_item_count : batches;
-        trashConflict = { batches, items };
+        const { trash_batch_count: batches, trash_item_count: items, trash_snapshot: snapshot, mixed_sources: mixedSources } = details;
+        if (typeof batches !== "number" || batches <= 0 || typeof items !== "number" || items <= 0
+          || typeof snapshot !== "string" || !snapshot || typeof mixedSources !== "boolean") {
+          removing = null;
+          trashConflict = null;
+          void invalidateLibrary(client);
+          toast.error(apiErrorMessage(error));
+          return;
+        }
+        trashConflict = {
+          batches,
+          items,
+          snapshot,
+          mixedSources,
+          stale: trashAction !== undefined,
+        };
       } else {
         toast.error(apiErrorMessage(error));
       }
@@ -371,12 +394,26 @@
     <Dialog.Header>
       <Dialog.Title>{m.library_remove_title({ name: removing?.display_name ?? "" })}</Dialog.Title>
       <Dialog.Description>
-        {trashConflict ? m.library_remove_trash_conflict(trashConflict) : m.library_remove_hint()}
+        {#if trashConflict?.mixedSources}
+          {m.library_remove_trash_mixed({ batches: trashConflict.batches, items: trashConflict.items })}
+        {:else if trashConflict?.stale}
+          {m.library_remove_trash_changed({ batches: trashConflict.batches, items: trashConflict.items })}
+        {:else if trashConflict}
+          {m.library_remove_trash_conflict({ batches: trashConflict.batches, items: trashConflict.items })}
+        {:else}
+          {m.library_remove_hint()}
+        {/if}
       </Dialog.Description>
     </Dialog.Header>
+    {#if removing}
+      <p class="text-xs text-fg2">{m.library_source_impact({ count: removing.asset_count })}</p>
+    {/if}
+    {#if removing?.root_path}
+      <p class="font-mono text-xs break-all text-fg2 select-text">{removing.root_path}</p>
+    {/if}
     {#if !trashConflict && removing?.kind === "crawl_batch"}
       <div class="flex items-center gap-2">
-        <Checkbox id="library-remove-files" bind:checked={deleteFiles} />
+        <Checkbox id="library-remove-files" bind:checked={deleteFiles} disabled={removingBusy} />
         <Label for="library-remove-files" class="text-sm">{m.library_remove_files()}</Label>
       </div>
     {/if}
@@ -384,11 +421,25 @@
       <Dialog.Close>
         {#snippet child({ props })}<Button variant="ghost" disabled={removingBusy} {...props}>{m.common_cancel()}</Button>{/snippet}
       </Dialog.Close>
-      {#if trashConflict}
-        <Button variant="outline" disabled={removingBusy} onclick={() => void confirmRemove("restore")} data-testid="library-remove-trash-restore">
+      {#if trashConflict?.mixedSources}
+        <Button variant="outline" disabled={removingBusy} onclick={() => void goto("#/library/trash")} data-testid="library-remove-trash-open">
+          {m.library_remove_trash_open()}
+        </Button>
+      {:else if trashConflict}
+        <Button
+          variant="outline"
+          disabled={removingBusy || !trashConflict.snapshot}
+          onclick={() => void confirmRemove("restore")}
+          data-testid="library-remove-trash-restore"
+        >
           {m.library_remove_trash_restore()}
         </Button>
-        <Button variant="destructive" disabled={removingBusy} onclick={() => void confirmRemove("purge")} data-testid="library-remove-trash-purge">
+        <Button
+          variant="destructive"
+          disabled={removingBusy || !trashConflict.snapshot}
+          onclick={() => void confirmRemove("purge")}
+          data-testid="library-remove-trash-purge"
+        >
           {m.library_remove_trash_purge()}
         </Button>
       {:else}

@@ -4,13 +4,26 @@
   import ImageIcon from "@lucide/svelte/icons/image";
 
   import type { ExportPlan } from "#lib/api/queries/exports.ts";
+  import { Button } from "#lib/components/ui/button/index.ts";
+  import { Checkbox } from "#lib/components/ui/checkbox/index.ts";
   import { captionSample, planRows } from "#lib/domain/export-plan.ts";
   import { formatBytes } from "#lib/domain/models.ts";
   import { i18n } from "#lib/i18n/locale.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
   // 计划预览（dry_run 的结果）：统计、输出位置、不能开始的原因、标注样例、文件树（后端最多列 100 张）。
-  let { plan, stale }: { plan: ExportPlan; stale: boolean } = $props();
+  let { plan, stale, busy, approvedToken = $bindable() }: {
+    plan: ExportPlan;
+    stale: boolean;
+    busy: boolean;
+    approvedToken: string | null;
+  } = $props();
+
+  const pageSize = 50;
+  let page = $state(0);
+  const pages = $derived(Math.ceil(plan.reintroduced_count / pageSize));
+  const review = $derived(pages > 1 ? plan.reintroduced.slice(page * pageSize, (page + 1) * pageSize) : plan.reintroduced);
+  const stageName = (stage: string) => stage === "clean" ? m.stage_clean() : stage === "dedup" ? m.stage_dedup() : stage;
 
   const tree = $derived(planRows(plan));
   const proseItem = $derived(plan.items.find((item) => item.prose_output_relative_path && item.prose_preview));
@@ -52,6 +65,39 @@
   {/each}
   {#if plan.image_count === 0}<p class="text-xs text-warn" role="status">{m.export_plan_empty()}</p>{/if}
   {#if plan.collision_count}<p class="text-xs text-fg2">{m.export_plan_collisions({ count: plan.collision_count })}</p>{/if}
+
+  {#if plan.reintroduced_count}
+    <div class="flex flex-col gap-2 text-xs" data-testid="export-reintroduced">
+      <p class="text-warn tabular-nums" role="status">{m.export_plan_reintroduced({ count: plan.reintroduced_count })}</p>
+      {#key page}
+        <ul class="max-h-40 divide-y divide-line overflow-y-auto border-y border-line select-text">
+          {#each review as item (item.asset_id)}
+            <li class="flex items-baseline justify-between gap-3 py-1.5">
+              <span class="min-w-0 wrap-anywhere font-mono text-fg2" title={item.asset_id}>
+                {item.name}
+                {#if item.source_relative_path !== item.name}
+                  <span class="block text-2xs text-fg3">{item.source_relative_path}</span>
+                {/if}
+              </span>
+              <span class="shrink-0 text-fg2">{item.stages.map(stageName).join(" · ")}</span>
+            </li>
+          {/each}
+        </ul>
+      {/key}
+      {#if pages > 1}
+        <div class="flex items-center gap-2 self-end">
+          <Button size="xs" variant="outline" disabled={!page} onclick={() => page--}>{m.crawl_tasks_previous()}</Button>
+          <span class="tabular-nums" role="status">{page + 1} / {pages}</span>
+          <Button size="xs" variant="outline" disabled={page + 1 >= pages} onclick={() => page++}>{m.crawl_tasks_next()}</Button>
+        </div>
+      {/if}
+      <label class="flex items-center gap-2">
+        <Checkbox checked={!stale && approvedToken === plan.preview_token} disabled={stale || busy || !plan.preview_token}
+          onCheckedChange={(checked) => (approvedToken = checked ? plan.preview_token : null)} data-testid="export-approve-reintroduced" />
+        {m.export_plan_reintroduced_confirm({ count: plan.reintroduced_count })}
+      </label>
+    </div>
+  {/if}
 
   {#if sample}
     <div class="flex flex-col gap-1">

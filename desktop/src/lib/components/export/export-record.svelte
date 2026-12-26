@@ -89,7 +89,7 @@
   data-export={record.export_id}
 >
   <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-    <span class={cn("rounded-full border px-2 py-px text-2xs font-medium", tone)} data-testid="export-status">
+    <span class={cn("rounded-full border px-2 py-px text-2xs font-medium", tone)} aria-live={prominent ? "polite" : undefined} data-testid="export-status">
       {STATUS[record.status]()}
     </span>
     <span class="min-w-0 truncate font-mono text-xs font-medium text-fg" title={record.output_path}>{record.folder_name}</span>
@@ -119,7 +119,7 @@
       {/if}
     {/if}
   </div>
-  <p class="truncate font-mono text-2xs text-fg3" title={record.output_path}>{record.output_path}</p>
+  <p class={cn("font-mono text-2xs", prominent ? "line-clamp-2 break-all text-fg2" : "truncate text-fg3")} title={record.output_path} data-testid="export-output">{record.output_path}</p>
   {#if active || (prominent && record.status !== "succeeded")}
     <div class="flex items-center gap-3">
       {#if progress.fraction !== null}
@@ -130,7 +130,7 @@
       </span>
     </div>
   {:else if record.status === "succeeded"}
-    <p class="text-2xs text-fg2 tabular-nums">
+    <p class="text-2xs text-fg2 tabular-nums" data-testid="export-result-stats">
       {m.export_done_stats({ count: record.total_items, size: formatBytes(record.total_bytes, i18n.current) ?? "" })}
     </p>
   {/if}

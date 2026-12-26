@@ -9,7 +9,7 @@
   import * as Dialog from "#lib/components/ui/dialog/index.ts";
   import { Input } from "#lib/components/ui/input/index.ts";
   import { previewOps, type CaptionOp, type CaptionOpKind, type CaptionTarget } from "#lib/domain/captions.ts";
-  import { draftOp, type OpDraft } from "#lib/domain/studio.ts";
+  import { draftOp, EMPTY_DRAFT, type OpDraft } from "#lib/domain/studio.ts";
   import { useOverlay } from "#lib/keys/bindings.svelte.ts";
   import { m } from "#lib/paraglide/messages.js";
 
@@ -19,7 +19,9 @@
   interface Props {
     open: boolean;
     /** 打开时的初始表单（从检查器里点的那一行带过来）。 */
-    initial: OpDraft;
+    initial?: OpDraft;
+    /** Already selected exact tags, not user-entered comma-separated text. */
+    removeTags?: readonly string[];
     targets: readonly CaptionTarget[];
     triggerWord: string;
     nameOf: (assetId: string) => string;
@@ -27,7 +29,7 @@
     apply: (op: CaptionOp) => Promise<void>;
   }
 
-  let { open = $bindable(), initial, targets, triggerWord, nameOf, preview, apply }: Props = $props();
+  let { open = $bindable(), initial = EMPTY_DRAFT, removeTags, targets, triggerWord, nameOf, preview, apply }: Props = $props();
 
   const DEBOUNCE_MS = 250;
 
@@ -38,7 +40,7 @@
   let applying = $state(false);
   let token = 0;
 
-  const op = $derived(draftOp(draft));
+  const op = $derived<CaptionOp | null>(removeTags ? { op: "remove", tags: removeTags } : draftOp(draft));
   const key = $derived(op ? JSON.stringify(op) : "");
   const local = $derived(op ? previewOps(targets, [op], triggerWord) : null);
   const fresh = $derived(result !== null && resultFor === key);
@@ -111,7 +113,7 @@
     escapeKeydownBehavior={applying ? "ignore" : "close"} interactOutsideBehavior={applying ? "ignore" : "close"}>
     <Dialog.Header>
       <Dialog.Title>{m.studio_op_title({ count: targets.length })}</Dialog.Title>
-      <Dialog.Description>{m.studio_op_hint()}</Dialog.Description>
+      <Dialog.Description>{removeTags ? m.studio_op_remove_hint() : m.studio_op_hint()}</Dialog.Description>
     </Dialog.Header>
 
     <form
@@ -121,6 +123,13 @@
         void confirm();
       }}
     >
+      {#if removeTags}
+        <ul class="flex max-h-24 flex-wrap gap-x-3 gap-y-1 overflow-y-auto text-sm text-fg" data-testid="studio-op-tags">
+          {#each removeTags as tag (tag)}
+            <li class="wrap-anywhere whitespace-pre-wrap">{tag}</li>
+          {/each}
+        </ul>
+      {:else}
       <fieldset disabled={applying} class="flex flex-col gap-3">
         <legend class="sr-only">{m.studio_op_kind()}</legend>
         <Segmented options={kinds} value={draft.kind} onchange={(kind) => (draft.kind = kind)} label={m.studio_op_kind()} size="sm" data-testid="studio-op-kind" />
@@ -139,6 +148,7 @@
           {/if}
         {/if}
       </fieldset>
+      {/if}
       <div class="flex flex-col gap-1.5" aria-live="polite">
         {#if !op}
           <p class="text-xs text-fg3">{m.studio_op_incomplete()}</p>

@@ -8,7 +8,7 @@
   import { apiErrorMessage } from "#lib/api/messages.ts";
   import { datasetDetailQuery } from "#lib/api/queries/datasets.ts";
   import { useDatasetEvents } from "#lib/api/queries/datasets-live.svelte.ts";
-  import { useAssistant } from "#lib/components/ai/state.svelte.ts";
+  import { useWorkspace } from "#lib/components/ai/workspace.svelte.ts";
   import { setDataset, type DatasetContext } from "#lib/components/dataset/context.ts";
   import DatasetHeader from "#lib/components/dataset/dataset-header.svelte";
   import StageRail from "#lib/components/dataset/stage-rail.svelte";
@@ -68,12 +68,10 @@
     stage: (name) => stages.find((item) => item.stage === name),
   };
   setDataset(dataset);
-  const assistant = useAssistant();
+  const workspace = useWorkspace();
   $effect(() => {
-    const segment = page.route.id?.split("/")[3];
-    const stage = current ?? (segment === "atlas" || segment === "review" ? segment : "overview");
-    assistant.route = { dataset_id: id, name: dataset.name, stage };
-    return () => { assistant.route = {}; };
+    workspace.route = { dataset_id: id, name: dataset.name };
+    return () => { workspace.route = undefined; };
   });
 
   // 连按 [ / ] 只在同一轮未完成的导航中累积；提交下一页后以可见路由为准。

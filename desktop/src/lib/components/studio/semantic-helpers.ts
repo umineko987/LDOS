@@ -81,16 +81,6 @@ export function biasGuardBackfillQuery(
   }
 }
 
-/** 将 studio 搜索框的单个标签安全加引号（避免含空格或括号时被解析为多词）。 */
-export function quoteSearchTag(tag: string): string {
-  const trimmed = tag.trim();
-  if (!trimmed) return "";
-  if (/[\s()":-]/.test(trimmed)) {
-    return `"${trimmed.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  }
-  return trimmed;
-}
-
 /** 筛选最适合在英语标签旁紧贴展示的一条中文/日文别名；无知识包或无别名时返回 null。 */
 export function primaryOtherName(
   resolved: KnowledgeResolvedTag | null | undefined,

@@ -11,11 +11,14 @@
   import type { DatasetFormValues } from "#lib/components/dataset/context.ts";
   import DatasetCard from "#lib/components/dataset/dataset-card.svelte";
   import DatasetDialog from "#lib/components/dataset/dataset-dialog.svelte";
+  import FirstRun from "#lib/components/dataset/first-run.svelte";
   import PageHeader from "#lib/components/shell/page-header.svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
   import { Kbd } from "#lib/components/ui/kbd/index.ts";
   import { useBindings } from "#lib/keys/bindings.svelte.ts";
+  import { useKeymap } from "#lib/keys/context.ts";
   import { m } from "#lib/paraglide/messages.js";
+  import { takeFirstHomeVisit } from "#lib/prefs/prefs.ts";
 
   // 首页：数据集列表。每行一张卡片（封面、名称、迷你漏斗、可导出张数），↑/↓ 或 J/K 移动，Enter 打开，N 新建。
   const api = useApi();
@@ -25,9 +28,17 @@
 
   const datasets = $derived(list.data ?? []);
   let createOpen = $state(false);
+  const keymap = useKeymap();
+  let tutorialOpen = $state(false);
   let focus = $state(-1);
   const cards: (HTMLAnchorElement | null | undefined)[] = $state([]);
 
+  $effect(() => {
+    // 列表尚未返回时，手动打开也算看过，避免关闭后又被空列表触发。
+    if (!list.isSuccess && !tutorialOpen) return;
+    if (!takeFirstHomeVisit() || tutorialOpen) return;
+    if (!datasets.length && !createOpen && !keymap.overlayOpen) tutorialOpen = true;
+  });
   $effect(() => {
     if (focus >= datasets.length) focus = datasets.length - 1;
   });
@@ -82,8 +93,8 @@
       keys: "enter",
       label: m.home_key_open,
       group,
-      // 焦点已经在卡片（链接）上时让浏览器自己打开。
-      when: () => focus >= 0 && document.activeElement !== cards[focus],
+      // 链接和按钮上的 Enter 由浏览器处理，包括从卡片切到教程入口的情况。
+      when: () => focus >= 0 && document.activeElement === document.body,
       run: () => cards[focus]?.click(),
     },
   ]);
@@ -91,6 +102,7 @@
 
 <PageHeader title={m.nav_datasets()} subtitle={list.data ? m.home_count({ count: datasets.length }) : undefined}>
   {#snippet actions()}
+    <FirstRun bind:open={tutorialOpen} oncreate={() => (createOpen = true)} />
     <Button variant="primary" onclick={() => (createOpen = true)} data-testid="dataset-create">
       <PlusIcon />{m.home_create()} <Kbd class="ml-1 border-gold-ink/20 bg-gold-ink/12 text-gold-ink shadow-none">N</Kbd>
     </Button>
