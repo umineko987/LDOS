@@ -15,11 +15,6 @@ skills-lock.json
 *.swp
 *.tmp
 
-# Local AOCI index and runtime assets
-/.aoci/
-/aoci.txt
-/aoci.*.txt
-
 # Python caches, environments, coverage and build output (repository-wide)
 **/__pycache__/
 **/*.py[cod]
@@ -110,7 +105,7 @@ skills-lock.json
 /*_Clash_*.yml
 /subscriptions/
 
-# Keep development notes local; publish READMEs, legal notices and development guides
+# Keep development notes local; publish READMEs, legal notices and user/developer guides
 *.[mM][dD]
 ![Rr][Ee][Aa][Dd][Mm][Ee]*.[mM][dD]
 ![Ll][Ii][Cc][Ee][Nn][Ss][Ee]*.[mM][dD]
@@ -119,6 +114,17 @@ skills-lock.json
 /docs/*
 !/docs/development.md
 !/docs/development.en.md
+!/docs/quick-start.md
+!/docs/quick-start.en.md
+!/docs/assistant.md
+!/docs/assistant.en.md
+!/docs/screenshots/
+/docs/screenshots/*
+!/docs/screenshots/studio.webp
+!/docs/screenshots/compare.webp
+!/docs/screenshots/atlas-review.webp
+!/docs/screenshots/collect-online.webp
+!/docs/screenshots/export.webp
 
 # Tagger local models and result cache
 tagger/.models/

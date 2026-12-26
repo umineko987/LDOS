@@ -1,6 +1,6 @@
 # Linux development guide
 
-[简体中文](development.md)
+[简体中文](development.md) · [Installation and first use](quick-start.en.md)
 
 ## Quick Start
 
@@ -58,11 +58,22 @@ npm run build
 npm run desktop:start
 ```
 
-The outputs are `backend/build/ldos-backend` and `desktop/build/linux-amd64/ldos`. Running from source requires the project directory and configuration; model features also need the Python environment.
+The build updates `backend/build/ldos-backend`, `desktop/dist` and `desktop/build/linux-amd64/ldos` with the embedded frontend. The sandbox runs the compiled binaries directly. For Go backend changes alone, run `npm run build:backend` in `desktop/`. After changing the OpenAPI contract, run `python3 scripts/export_openapi.py` and `npm --prefix desktop run api:gen` from the repository root before the full build. Running from source requires the project directory and configuration. Local tagging and other inference features also need Python.
 
 The artwork lives in [`desktop/static/ldos.svg`](../desktop/static/ldos.svg). The two registration edges (`outer`, `inner`) and selected sample (`proof`) form the `mark`. The `wordmark` is separate. Keep these IDs and coordinate systems intact: the launch screen and sidebar reference the layers directly. After editing, run `npm run brand:generate` from `desktop/` with Playwright Chromium installed or `LDOS_CHROMIUM_PATH` set. Include the regenerated `src-mygo/icon.svg`, `src-mygo/icon.png` and `static/favicon.png` in the change, then run `npm run build`. Normal builds use the checked-in exports.
 
-Use `python3 scripts/desktop_release.py build` to assemble a standalone archive from a clean checkout. Standalone mygo packages and AppImage distribution have not completed release validation. CI, desktop builds and release targets support Linux x86_64 only.
+## Standalone release archive
+
+Run from the root of a clean checkout. Packaging also requires `patchelf` and `zstd`. Headless smoke tests require Xvfb, xauth and D-Bus.
+
+```sh
+python3 scripts/desktop_release.py build
+xvfb-run -a dbus-run-session -- python3 scripts/smoke-mygo-linux.py --bundle desktop/build/linux-amd64/*.tar.gz
+```
+
+Omit `xvfb-run -a dbus-run-session --` in a graphical session. Omitting `--bundle` tests the source runtime, not the archive. The archive test extracts the app, creates a dataset in an isolated profile, imports images, runs exact dedup without weights and repeats the run after moving the app. It checks configuration, dataset persistence and shutdown. On the target machine, also verify the window, model installation and inference, upgrades and export.
+
+The [desktop release workflow](../.github/workflows/desktop-release.yml) targets Linux x86_64. Manual runs only upload tested candidates. After manual acceptance, set the repository Actions variable `LDOS_RELEASE_APPROVED_SHA` to the full commit SHA, then push a new `vX.Y.Z` tag for that commit. The version must match `mygo.json`, `package.json` and `package-lock.json` in `desktop/`. A tag run rebuilds and tests the archive and publishes only its own verified artifact, not the earlier manual candidate.
 
 ## Tests
 
@@ -79,4 +90,6 @@ python3 scripts/export_openapi.py --check
 
 The Go backend still uses `gallery-dl-backend/` for local configuration and data. Maintain Python dependency groups in the root `pyproject.toml` and check the locks with `./scripts/lock-dependencies.sh --check`. The `dedup` coverage command runs all tests under `tests/`, including the OpenAPI snapshot checks. It measures coverage for `dedup/dedup_*.py`. Live site permissions and model quality require separate validation.
 
-See the [Go backend README](../backend/README.md) for runtime boundaries and the [E2E README](../desktop/e2e/README.md) for browser tests.
+Test [Local inspection, text tools and the Darkroom](assistant.en.md) with an isolated library. Browser tests use mock endpoints. Golden tests run a real Go backend with local stand-ins for AI services. Neither suite requires a live AI account. See the [E2E instructions](../desktop/e2e/README.md#本机体检文字工具与修图暗房) for commands.
+
+See the [Go backend README](../backend/README.md) for module boundaries.

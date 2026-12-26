@@ -7,17 +7,19 @@
 | 业务 | 原生实现 |
 | --- | --- |
 | 配置、来源校验、HTTP 错误、诊断、OpenAPI | `internal/config`、`httpapi`、`diagnostics` |
-| SQLite v19、FTS5、历史升级、共享单写入器 | `internal/store` |
+| SQLite、FTS5、[版本与迁移](internal/store/schema.go)、共享单写入器 | [internal/store](internal/store/README.md) |
 | 活动、日志、SSE、任务、取消与重试 | `internal/activity`、`tasks`、`scheduler` |
-| 下载设置、站点策略、托管凭据 | `internal/downloads`、`policy`、`credentials` |
-| 代理来源、解析、租约、探活、冷却、Mihomo、认证转发与加密 DNS | `internal/proxy*`、`network` |
+| 下载设置、站点策略、托管凭据 | `internal/downloads`、`policy`、[credentials](internal/credentials/README.md) |
+| 代理来源、解析、租约、探活、冷却、Mihomo、认证转发与加密 DNS | [proxysources](internal/proxysources/README.md)、`proxyparse`、`proxypool`、`proxytransport`、`proxyapi`、`network` |
 | 站点发现、别名与证据、搜索、账号补全、顺序抓取 | `internal/discovery*`、`search`、`crawls` |
 | 浏览器/CDP 登录、Pixiv OAuth、授权保险库 | `internal/authorization`、`authbrowser`、`pixivauth` |
-| 图库扫描、检索、图片/TXT、缩略图、文件操作、回收与恢复 | `internal/gallerycatalog` |
+| 图库扫描、检索、图片与 `.txt` / `.caption`、缩略图、文件操作、回收与恢复 | `internal/gallerycatalog` |
 | 抓取/图库审核、过滤器、预设、决定及可恢复文件应用 | `internal/reviews` |
-| 数据集、成员、阶段、打标、caption、撤销、续传导出 | `internal/datasets`、`datasetstages`、`captions` |
-| 模型安装与状态、推理进程、Atlas | `internal/modelservice`、`atlas` |
-| 五站图片搜索与采集 | `internal/nativesites`、`internal/collect`、`internal/gallery` |
+| 数据集、成员、阶段、打标、双轨标注、撤销、续传导出 | `internal/datasets`、`datasetstages`、`captions` |
+| 模型安装与状态、推理进程、图谱、离线词库 | `internal/modelservice`、`atlas`、`knowledge` |
+| 五站图片搜索与采集、订阅与待审箱 | `internal/nativesites`、`collect`、[gallery](internal/gallery/README.md)、`subscriptions` |
+| 本机体检、文字工具、AI 服务与凭据管理 | `internal/inspection`、`aiworkbench`、`aigateway` |
+| 修图暗房、像素处理、数据集私有图片版本 | `internal/darkroom`、`imageedit`、`datasetimages` |
 
 `cmd/ldos-backend` 装配全部模块。抓取完成后登记图库并挂入数据集；审核、图库和导出共享安全文件入口与来源锁。关闭服务时先取消并等待采集任务结束，随后才关闭数据库。数据集阶段的完成回调、caption 缓存代次及模型环境更新均接入同一生命周期。
 

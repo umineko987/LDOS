@@ -1,6 +1,6 @@
 # Linux 开发指南
 
-[English](development.en.md)
+[English](development.en.md) · [安装与首次使用](quick-start.md)
 
 ## 快速开始
 
@@ -58,11 +58,22 @@ npm run build
 npm run desktop:start
 ```
 
-构建输出为 `backend/build/ldos-backend` 和 `desktop/build/linux-amd64/ldos`。源码运行模式仍需要项目目录和配置；模型功能另需 Python 环境。只移动桌面二进制不会带上这些资源。
+构建会更新 `backend/build/ldos-backend`、`desktop/dist` 和内嵌前端的 `desktop/build/linux-amd64/ldos`。沙箱直接运行编译好的文件。只改 Go 后端时可在 `desktop/` 运行 `npm run build:backend`。修改 OpenAPI 契约后，先在仓库根目录执行 `python3 scripts/export_openapi.py` 和 `npm --prefix desktop run api:gen`，再完整构建。源码模式仍需项目目录和配置，本机打标等功能另需 Python 环境。
 
 品牌母版是 [`desktop/static/ldos.svg`](../desktop/static/ldos.svg)。`mark` 由两道 L 形套准边（`outer`、`inner`）和选中的金色样片（`proof`）组成，`wordmark` 是独立字标。启动画面和侧栏按这些 ID 引用图层，编辑时请保留 ID 和坐标系。改图后在 `desktop/` 执行 `npm run brand:generate`（需要 Playwright Chromium，也可设置 `LDOS_CHROMIUM_PATH`），同步提交生成的 `src-mygo/icon.svg`、`src-mygo/icon.png` 和 `static/favicon.png`，再执行 `npm run build`。普通构建不需要重新导图。
 
-独立发行归档使用 `python3 scripts/desktop_release.py build` 从干净工作区组装。mygo 独立发行包和 AppImage 尚未完成发布验收。CI、桌面构建和发行目标仅维护 Linux x86_64。
+## 独立发行包
+
+在干净工作区的仓库根目录执行。除源码构建工具外还需 `patchelf` 和 `zstd`，无头验收另需 Xvfb、xauth、D-Bus。
+
+```sh
+python3 scripts/desktop_release.py build
+xvfb-run -a dbus-run-session -- python3 scripts/smoke-mygo-linux.py --bundle desktop/build/linux-amd64/*.tar.gz
+```
+
+已有图形会话可省去 `xvfb-run -a dbus-run-session --`。不带 `--bundle` 测的是源码路径，不能代替发行包验收。归档测试使用临时用户目录，解压后建集、导入、执行无权重精确去重，移动程序目录再运行，核对配置、数据和退出清理。另在目标机器上验证实际窗口、模型安装与推理、升级及导出。
+
+[桌面发行工作流](../.github/workflows/desktop-release.yml)只面向 Linux x86_64。手动运行只上传已通过自动检查的候选包。人工验收后，把仓库 Actions 变量 `LDOS_RELEASE_APPROVED_SHA` 设为该提交的完整 SHA，再为同一提交推送新标签 `vX.Y.Z`。版本需与 `desktop/` 下的 `mygo.json`、`package.json` 和 `package-lock.json` 一致。标签运行会重新构建和验证，只发布本次运行通过检查的归档，不直接复用手动候选包。
 
 ## 测试
 
@@ -79,4 +90,6 @@ python3 scripts/export_openapi.py --check
 
 `gallery-dl-backend/` 仍是 Go 后端的配置和数据目录。Python 依赖组在仓库根目录的 `pyproject.toml` 中维护，使用 `./scripts/lock-dependencies.sh --check` 校验锁文件。`dedup` 覆盖率命令运行 `tests/` 下的全部测试，包括 OpenAPI 快照检查，覆盖率只统计 `dedup/dedup_*.py`。真实站点授权及模型效果需单独验证。
 
-后端模块与运行边界见 [Go 后端 README](../backend/README.md)，桌面浏览器测试入口见 [E2E README](../desktop/e2e/README.md)。
+[本机体检、文字工具与修图暗房](assistant.md)可用隔离图库测试。常规浏览器测试使用模拟接口，黄金路径使用真实 Go 后端和本机服务替身，两组都无需真实 AI 账号。具体命令见 [E2E 回归说明](../desktop/e2e/README.md#本机体检文字工具与修图暗房)。
+
+后端模块与运行边界见 [Go 后端 README](../backend/README.md)。
